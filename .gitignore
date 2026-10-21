@@ -1,0 +1,5 @@
+/debian/.debhelper/
+/debian/freehold-identity/
+/debian/files
+/debian/*.substvars
+/debian/*.debhelper.log

@@ -1,0 +1,5 @@
+freehold-identity (0.1.0) unstable; urgency=medium
+
+  * Host-Wrapper für die Samba-Werkzeuge (ADR 0017).
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Thu, 22 Oct 2026 00:46:12 +0200

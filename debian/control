@@ -1,0 +1,23 @@
+Source: freehold-identity
+Section: admin
+Priority: optional
+Maintainer: Thorsten Spille <thorsten.spille@gmail.com>
+Build-Depends: debhelper-compat (= 13)
+Standards-Version: 4.7.2
+Homepage: https://code.bashclub.org/freehold-office/freehold-identity
+Vcs-Git: https://code.bashclub.org/freehold-office/freehold-identity.git
+Vcs-Browser: https://code.bashclub.org/freehold-office/freehold-identity
+Rules-Requires-Root: no
+
+Package: freehold-identity
+Architecture: all
+Depends: podman, ${misc:Depends}
+Conflicts: ldb-tools, python3-samba, samba, samba-ad-dc, samba-common-bin, winbind
+Description: Freehold Office – Verzeichnisdienst (Samba AD DC)
+ Samba AD DC im rootless Container des Dienstnutzers fo-identity.
+ .
+ Dieses Paket liefert die Host-Wrapper für die Samba-Werkzeuge
+ (samba-tool, smbstatus, smbcontrol, testparm, ldb*, wbinfo, net, pdbedit,
+ smbpasswd, samba_dnsupdate, samba_kcc, samba_spnupdate, samba_upgradedns)
+ an ihren gewohnten Debian-Pfaden. Die Aufrufe laufen per podman exec im
+ Container. Deshalb schließt es die entsprechenden Debian-Pakete aus.

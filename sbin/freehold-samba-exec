@@ -1,0 +1,54 @@
+#!/bin/sh
+# Führt ein Samba-Werkzeug im Container des Samba AD DC aus (ADR 0017).
+#
+# Aufruf über Symlinks an den Debian-Pfaden (samba-tool, smbstatus, …) oder
+# direkt: freehold-samba-exec <werkzeug> [argumente]
+# /etc/samba, /var/lib/samba und /var/cache/samba sind im Container unter
+# denselben Pfaden eingehängt, Pfadargumente gelten deshalb unverändert.
+#
+# Hinweis: stdin wird vollständig in den Container gereicht. In Schleifen,
+# die selbst von stdin lesen, den Aufruf mit </dev/null abschließen.
+set -eu
+
+FREEHOLD_IDENTITY_USER=fo-identity
+FREEHOLD_IDENTITY_CONTAINER=samba-dc
+# shellcheck source=/dev/null
+[ -r /etc/default/freehold-identity ] && . /etc/default/freehold-identity
+
+tool=$(basename "$0")
+if [ "$tool" = freehold-samba-exec ]; then
+	[ $# -ge 1 ] || { echo "Aufruf: freehold-samba-exec <werkzeug> [argumente]" >&2; exit 2; }
+	tool=$1
+	shift
+fi
+
+case $tool in
+samba-tool | smbstatus | smbcontrol | testparm | ldbsearch | ldbedit | ldbmodify | ldbadd | ldbdel | ldbrename | wbinfo | net | pdbedit | smbpasswd | samba_dnsupdate | samba_kcc | samba_spnupdate | samba_upgradedns) ;;
+*)
+	echo "$tool: kein unterstütztes Samba-Werkzeug" >&2
+	exit 2
+	;;
+esac
+
+if [ "$(id -u)" -ne 0 ]; then
+	echo "$tool: nur als root (läuft im Container von $FREEHOLD_IDENTITY_USER)" >&2
+	exit 1
+fi
+
+uid=$(id -u "$FREEHOLD_IDENTITY_USER" 2>/dev/null) || {
+	echo "$tool: Dienstnutzer $FREEHOLD_IDENTITY_USER fehlt (freehold apply ausgeführt?)" >&2
+	exit 1
+}
+runtime=/run/user/$uid
+[ -d "$runtime" ] || {
+	echo "$tool: $runtime fehlt (Linger für $FREEHOLD_IDENTITY_USER aktiv?)" >&2
+	exit 1
+}
+
+tty=
+[ -t 0 ] && [ -t 1 ] && tty=-t
+
+# Arbeitsverzeichnis von root ist für den Dienstnutzer nicht lesbar
+cd /
+exec runuser -u "$FREEHOLD_IDENTITY_USER" -- env XDG_RUNTIME_DIR="$runtime" \
+	podman exec -i $tty "$FREEHOLD_IDENTITY_CONTAINER" "$tool" "$@"

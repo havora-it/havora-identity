@@ -1,0 +1,2 @@
+sbin/freehold-samba-exec usr/sbin
+etc/default/freehold-identity etc/default

@@ -1,0 +1,50 @@
+.TH FREEHOLD-SAMBA-EXEC 8 2026-10-22 "freehold-identity" "Freehold Office"
+.SH NAME
+freehold-samba-exec \- Samba-Werkzeuge im Container des Samba AD DC ausführen
+.SH ÜBERSICHT
+.B samba-tool
+|
+.B smbstatus
+|
+.B testparm
+| … [\fIargumente\fR]
+.br
+.B freehold-samba-exec
+.I werkzeug
+[\fIargumente\fR]
+.SH BESCHREIBUNG
+Freehold Office betreibt den Samba AD DC in einem rootless Podman-Container
+des Dienstnutzers \fBfo-identity\fR (ADR 0017).
+Die Samba-Werkzeuge liegen deshalb nicht auf dem Host, sondern als
+Verweise auf \fBfreehold-samba-exec\fR an ihren gewohnten Debian-Pfaden.
+Jeder Aufruf läuft per \fBpodman exec\fR im Container.
+.PP
+\fI/etc/samba\fR, \fI/var/lib/samba\fR und \fI/var/cache/samba\fR sind im
+Container unter denselben Pfaden eingehängt; Pfadargumente gelten
+unverändert, z. B.
+.B ldbsearch \-H /var/lib/samba/private/sam.ldb
+.PP
+Unterstützt: samba-tool, smbstatus, smbcontrol, testparm, ldbsearch, ldbedit,
+ldbmodify, ldbadd, ldbdel, ldbrename, wbinfo, net, pdbedit, smbpasswd,
+samba_dnsupdate, samba_kcc, samba_spnupdate, samba_upgradedns.
+.PP
+Die Hilfe der Werkzeuge selbst zeigt \fIwerkzeug\fR \fB\-\-help\fR; die
+vollständigen Samba-Handbuchseiten stehen unter
+https://www.samba.org/samba/docs/current/man-html/.
+.SH HINWEISE
+Nur root darf die Werkzeuge aufrufen.
+.PP
+stdin wird vollständig in den Container gereicht. In Schleifen, die selbst
+von stdin lesen, den Aufruf mit \fB</dev/null\fR abschließen:
+.PP
+.nf
+  while read u; do samba-tool user disable "$u" </dev/null; done < liste
+.fi
+.SH DATEIEN
+.TP
+.I /etc/default/freehold-identity
+Abweichender Dienstnutzer (\fBFREEHOLD_IDENTITY_USER\fR, Vorgabe fo-identity)
+oder Containername (\fBFREEHOLD_IDENTITY_CONTAINER\fR, Vorgabe samba-dc).
+.SH EXIT-STATUS
+Exit-Status des Werkzeugs; 1, wenn nicht als root aufgerufen oder der
+Dienstnutzer fehlt; 2 bei unbekanntem Werkzeug.

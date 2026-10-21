@@ -1,0 +1,22 @@
+#!/bin/sh
+# Lint, Tests und Paketbau in einem frischen debian:trixie-Container.
+set -eu
+cd "$(dirname "$0")/.."
+exec podman run --rm -v "$PWD:/src:ro,Z" docker.io/library/debian:trixie sh -euc '
+	apt-get update -qq
+	DEBIAN_FRONTEND=noninteractive apt-get install -qq -y --no-install-recommends \
+		build-essential shellcheck python3-pytest debhelper devscripts lintian fakeroot >/dev/null
+	cp -a /src /build && cd /build
+	shellcheck sbin/freehold-samba-exec tests/*.sh
+	dpkg-buildpackage -us -uc -b >/dev/null
+	lintian --fail-on error,warning ../freehold-identity_*.deb
+	# Installation: Wrapper an den Debian-Pfaden, Debian-Samba wird verdrängt
+	DEBIAN_FRONTEND=noninteractive apt-get install -qq -y ../freehold-identity_*.deb >/dev/null
+	test "$(readlink -f /usr/bin/samba-tool)" = /usr/sbin/freehold-samba-exec
+	test -f /etc/default/freehold-identity
+	samba-tool --version 2>&1 | grep -q "Dienstnutzer fo-identity fehlt"
+	apt-get install -s samba-common-bin | grep -q "^Remv freehold-identity"
+	echo "Installationstest OK"
+	# legt Dienstnutzer und /run/user an, deshalb nach dem Installationstest
+	FREEHOLD_TEST_CONTAINER=1 python3 -m pytest -q tests
+'
