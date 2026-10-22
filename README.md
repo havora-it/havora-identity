@@ -11,7 +11,7 @@ Stand: erste Bausteine. Enthalten ist bisher nur der **Host-Wrapper für die Sam
 ```
 samba-tool user list
 ldbsearch -H /var/lib/samba/private/sam.ldb '(sAMAccountName=anna)'
-echo 'Neu1!Passwort' | samba-tool user setpassword anna
+printf '%s\n' 'Neu1!Passwort' 'Neu1!Passwort' | samba-tool user setpassword anna   # fragt zweimal
 ```
 
 - Nur root. stdin geht vollständig in den Container: in Schleifen `</dev/null` anhängen (siehe `man freehold-samba-exec`).
@@ -26,7 +26,7 @@ tests/run-in-container.sh
 
 Frischer `debian:trixie`-Container: shellcheck, Paketbau mit `dpkg-buildpackage`, lintian (Fehler und Warnungen brechen ab), Installation samt `Conflicts`, pytest mit Attrappen für `runuser` und `podman`.
 
-Offen: Integrationstest gegen einen echten rootless DC (Szenario S10 in `freehold-vm`).
+Integrationstest von Hand auf dem Spike-DC (rootless, Samba 4.22, 2026-10-22) ✅: Installation verdrängt `python3-samba` und `samba-common-bin` (sonst nichts, `smbclient` bleibt); `samba-tool domain level show`, `testparm`, `smbstatus`, `ldbsearch -H /var/lib/samba/private/sam.ldb`, `samba-tool ntacl get <Host-Pfad>`, `wbinfo -p`, `net ads info`, `pdbedit -L`, Passwort per Pipe, Schleife mit `</dev/null`, Abweisung als Nicht-root, `man samba-tool`. Automatisiert folgt er als Szenario S10 in `freehold-vm`.
 
 ## Lizenz
 
