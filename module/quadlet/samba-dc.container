@@ -1,0 +1,49 @@
+{% set addresses = ["127.0.0.1", facts.service_ip, facts.wireguard_ip] | unique | list -%}
+[Unit]
+Description=Freehold: Samba AD DC
+Requires=samba-provision.service
+After=samba-provision.service
+
+[Container]
+Image=registry.freehold-office.de/freehold-samba:4.25
+ContainerName=samba-dc
+HostName=dc
+# Samba sieht nur die interne Adresse und trägt sie ins DNS ein; ohne -a
+# übernähme pasta die Adresse der Standardroute (auf einem VPS öffentlich)
+Network=pasta:-a,{{ facts.service_ip }}
+DNS=127.0.0.1
+Volume=%h/etc:/etc/samba
+Volume=%h/lib:/var/lib/samba
+Volume=%h/cache:/var/cache/samba
+{% for address in addresses %}
+{% for port, proto in [(53, "udp"), (53, "tcp"), (88, "udp"), (88, "tcp"), (135, "tcp"), (389, "udp"), (389, "tcp"), (445, "tcp"), (464, "udp"), (464, "tcp"), (636, "tcp")] %}
+PublishPort={{ address }}:{{ 10000 + port }}:{{ port }}/{{ proto }}
+{% endfor %}
+PublishPort={{ address }}:13268:3268/tcp
+PublishPort={{ address }}:13269:3269/tcp
+PublishPort={{ address }}:50000-50100:50000-50100/tcp
+{% endfor %}
+Exec=samba --foreground --no-process-group --debug-stdout
+# LDAP und SMB: direkt nach dem Start nahm SMB kurz keine Verbindungen an,
+# obwohl LDAP schon antwortete (Spike A)
+HealthCmd=sh -c 'ldbsearch -H ldap://127.0.0.1 -s base -b "" defaultNamingContext >/dev/null && timeout 3 bash -c "</dev/tcp/127.0.0.1/445"'
+HealthInterval=30s
+HealthStartPeriod=90s
+HealthRetries=3
+Notify=healthy
+HealthOnFailure=kill
+AutoUpdate=registry
+
+[Service]
+ExecStartPre=mkdir -p %h/etc %h/lib %h/cache
+# chrony auf dem Host braucht den ntp_signd-Socket (ADR 0013, Spike A);
+# Home und lib sind 0750, _chrony darf nur hindurch (x)
+ExecStartPost=-setfacl -m u:_chrony:x %h %h/lib %h/lib/ntp_signd
+Restart=on-failure
+RestartSec=10s
+TimeoutStartSec=300
+MemoryHigh=768M
+MemoryMax=1G
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,21 @@
+# Erzeugt von freehold (freehold-identity) – nicht von Hand ändern.
+# Samba AD nur intern: WireGuard und access.internal_networks (CLAUDE.md).
+{% set addresses = ["127.0.0.1", facts.service_ip, facts.wireguard_ip] | unique | list -%}
+# Podman veröffentlicht die hohen Ports auf {{ addresses | join(", ") }};
+# die Standardports leitet nftables dorthin um.
+{% set tcp = "53 : 10053, 88 : 10088, 135 : 10135, 389 : 10389, 445 : 10445, 464 : 10464, 636 : 10636, 3268 : 13268, 3269 : 13269" -%}
+{% set udp = "53 : 10053, 88 : 10088, 389 : 10389, 464 : 10464" -%}
+add element inet host internal_tcp { 53, 88, 135, 389, 445, 464, 636, 3268, 3269, 50000-50100 }
+add element inet host internal_udp { 53, 88, 389, 464 }
+
+# Von außen: nur über interne Schnittstellen bzw. aus internen Netzen
+add rule inet host nat_prerouting iifname @internal_ifaces fib daddr type local redirect to :tcp dport map { {{ tcp }} }
+add rule inet host nat_prerouting iifname @internal_ifaces fib daddr type local redirect to :udp dport map { {{ udp }} }
+add rule inet host nat_prerouting ip saddr @internal_v4 fib daddr type local redirect to :tcp dport map { {{ tcp }} }
+add rule inet host nat_prerouting ip saddr @internal_v4 fib daddr type local redirect to :udp dport map { {{ udp }} }
+
+# Vom Server selbst (Authelia, Stalwart): redirect führt auf 127.0.0.1, dort
+# veröffentlicht Podman ebenfalls. Loopback bleibt ausgenommen, sonst landete
+# z. B. ein lokaler Resolver auf 127.0.0.53 bei Samba.
+add rule inet host nat_output ip daddr != 127.0.0.0/8 fib daddr type local redirect to :tcp dport map { {{ tcp }} }
+add rule inet host nat_output ip daddr != 127.0.0.0/8 fib daddr type local redirect to :udp dport map { {{ udp }} }

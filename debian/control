@@ -11,12 +11,15 @@ Rules-Requires-Root: no
 
 Package: freehold-identity
 Architecture: all
-Depends: podman, ${misc:Depends}
+Depends: acl, freehold-core (>= 0.3.0), freehold-host (>= 0.3.0), podman, ${misc:Depends}
 Conflicts: ldb-tools, python3-samba, samba, samba-ad-dc, samba-common-bin, winbind
 Description: Freehold Office – Verzeichnisdienst (Samba AD DC)
  Samba AD DC im rootless Container des Dienstnutzers fo-identity.
  .
- Dieses Paket liefert die Host-Wrapper für die Samba-Werkzeuge
+ Modul identity für freehold: Provisionierung und DC als Quadlets,
+ smb.conf mit Härtung, Firewall nur intern, signiertes NTP über chrony.
+ .
+ Dazu die Host-Wrapper für die Samba-Werkzeuge
  (samba-tool, smbstatus, smbcontrol, testparm, ldb*, wbinfo, net, pdbedit,
  smbpasswd, samba_dnsupdate, samba_kcc, samba_spnupdate, samba_upgradedns)
  an ihren gewohnten Debian-Pfaden. Die Aufrufe laufen per podman exec im

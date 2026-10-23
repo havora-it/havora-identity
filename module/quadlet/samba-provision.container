@@ -1,0 +1,31 @@
+# Einmalig: legt die Domäne an, solange es noch keine sam.ldb gibt.
+[Unit]
+Description=Freehold: Samba AD provisionieren (einmalig)
+ConditionPathExists=!%h/lib/private/sam.ldb
+
+[Container]
+Image=registry.freehold-office.de/freehold-samba:4.25
+ContainerName=samba-provision
+HostName=dc
+Network=pasta:-a,{{ facts.service_ip }}
+Volume=%h/etc:/etc/samba
+Volume=%h/lib:/var/lib/samba
+EnvironmentFile=%h/provision.env
+# Eigene, leere Konfigurationsdatei: /etc/samba/smb.conf verwaltet freehold,
+# die Werte kommen über Parameter und --option.
+# $$ schützt die Variable vor systemd, ausgewertet wird sie im Container.
+Exec=sh -c ': > /var/lib/samba/provision-smb.conf && \
+  samba-tool domain provision --configfile=/var/lib/samba/provision-smb.conf \
+  --use-rfc2307 --server-role=dc --dns-backend=SAMBA_INTERNAL \
+  --realm={{ config.identity.realm | upper }} --domain={{ config.identity.netbios_domain }} \
+  --host-name=dc --host-ip={{ facts.service_ip }} --function-level={{ config.identity.functional_level }} \
+  --adminpass="$$ADMINPASS" \
+  --option="acl_xattr:security_acl_name = user.NTACL" \
+  --option="ad dc functional level = {{ config.identity.functional_level }}" \
+  --option="dns forwarder = {{ facts.dns_forwarder }}"'
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=mkdir -p %h/etc %h/lib %h/cache
+TimeoutStartSec=600

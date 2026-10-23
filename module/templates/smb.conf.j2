@@ -1,0 +1,42 @@
+# Von freehold verwaltet (freehold-identity) – nicht von Hand ändern.
+# Härtung nach freehold-docs/betrieb/dc-haertung.md; nur im Spike geprüfte
+# Werte (✅), die übrigen Empfehlungen folgen nach Tests.
+[global]
+	netbios name = DC
+	realm = {{ config.identity.realm | upper }}
+	workgroup = {{ config.identity.netbios_domain }}
+	server role = active directory domain controller
+	ad dc functional level = {{ config.identity.functional_level }}
+	dns forwarder = {{ facts.dns_forwarder }}
+	idmap_ldb:use rfc2307 = yes
+	# Rootless: security.*-xattrs sind im User-Namespace nicht schreibbar (Spike A)
+	acl_xattr:security_acl_name = user.NTACL
+	# Feste RPC-Ports, in der Firewall nur intern offen
+	rpc server dynamic port range = 50000-50100
+
+	# SMB (dc-haertung.md, Abschnitt 2)
+	server min protocol = SMB3_11
+	server smb encrypt = required
+	server signing = mandatory
+	server smb3 encryption algorithms = AES-256-GCM AES-256-CCM
+
+	# Kerberos nur AES (Abschnitt 3)
+	kdc supported enctypes = aes256-cts-hmac-sha1-96 aes128-cts-hmac-sha1-96
+	kdc default domain supported enctypes = aes256-cts-hmac-sha1-96 aes128-cts-hmac-sha1-96
+
+	# LDAP (Abschnitt 5): Simple Bind nur über TLS
+	ldap server require strong auth = yes
+
+	# Kein Druckdienst auf dem DC
+	load printers = no
+	printing = bsd
+	printcap name = /dev/null
+	disable spoolss = yes
+
+[sysvol]
+	path = /var/lib/samba/sysvol
+	read only = No
+
+[netlogon]
+	path = /var/lib/samba/sysvol/{{ config.identity.realm | lower }}/scripts
+	read only = No

@@ -3,8 +3,9 @@
 #
 # Aufruf über Symlinks an den Debian-Pfaden (samba-tool, smbstatus, …) oder
 # direkt: freehold-samba-exec <werkzeug> [argumente]
-# /etc/samba, /var/lib/samba und /var/cache/samba sind im Container unter
-# denselben Pfaden eingehängt, Pfadargumente gelten deshalb unverändert.
+# Pfadargumente gelten im Container: /etc/samba, /var/lib/samba und
+# /var/cache/samba liegen auf dem Host unter /srv/fo/identity/{etc,lib,cache}
+# (Produktstandard, ADR 0017).
 #
 # Hinweis: stdin wird vollständig in den Container gereicht. In Schleifen,
 # die selbst von stdin lesen, den Aufruf mit </dev/null abschließen.
@@ -50,5 +51,8 @@ tty=
 
 # Arbeitsverzeichnis von root ist für den Dienstnutzer nicht lesbar
 cd /
+# Ohne den Session-Bus fällt Podman auf cgroupfs zurück, und exec scheitert
+# an den Rechten der vom Dienste-Manager angelegten cgroup
 exec runuser -u "$FREEHOLD_IDENTITY_USER" -- env XDG_RUNTIME_DIR="$runtime" \
+	DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus" \
 	podman exec -i $tty "$FREEHOLD_IDENTITY_CONTAINER" "$tool" "$@"

@@ -1,0 +1,5 @@
+# Von freehold verwaltet (freehold-identity): signiertes NTP für
+# Domänenmitglieder über den ntp_signd-Socket von Samba (ADR 0013).
+# Zugriff für _chrony: ACL (nur Durchgang), die samba-dc.service nach dem
+# Start setzt, und die AppArmor-Regel in /etc/apparmor.d/local/usr.sbin.chronyd.
+ntpsigndsocket {{ home }}/lib/ntp_signd

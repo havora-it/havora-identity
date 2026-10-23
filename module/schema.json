@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Samba AD DC (Basismodul freehold-identity)",
+      "properties": {
+        "realm": {
+          "$ref": "#/$defs/fqdn",
+          "description": "AD-Domäne (Kerberos-Realm in Großbuchstaben); Standard: ad.<domain.primary> (ADR 0018)"
+        },
+        "netbios_domain": {
+          "type": "string",
+          "pattern": "^[A-Z][A-Z0-9-]{0,14}$",
+          "description": "NetBIOS-Domänenname (max. 15 Zeichen); Standard: aus customer.id abgeleitet"
+        },
+        "certificates": {
+          "enum": [
+            "letsencrypt",
+            "internal-ca"
+          ],
+          "default": "letsencrypt",
+          "description": "LDAPS-Zertifikat des DC: Let's-Encrypt-Wildcard *.<realm> per DNS-01 (Standard) oder eigene CA mit Verteilung per GPO/RMM (Fallback, ADR 0018)"
+        },
+        "functional_level": {
+          "enum": [
+            "2016"
+          ],
+          "default": "2016",
+          "description": "Domänen- und Gesamtstruktur-Funktionsebene"
+        }
+      }
+    },
+    "clients": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Endgeräte der Kunden (ADR 0014)",
+      "properties": {
+        "domain_join": {
+          "type": "boolean",
+          "default": false,
+          "description": "Windows-Clients treten der Samba-Domäne bei. Standard bei VPS: false (lokale Konten, Verwaltung per RMM)."
+        }
+      }
+    }
+  }
+}

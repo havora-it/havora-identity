@@ -1,0 +1,6 @@
+# Von freehold verwaltet (freehold-identity): chronyd darf den
+# ntp_signd-Socket von Samba am Produktpfad öffnen (Debian erlaubt nur
+# /var/lib/samba/ntp_signd/socket). Unter Debian 13 prüft AppArmor die
+# Verbindung zum Socket noch nicht (feste Feature-ABI, auf VM geprüft); die
+# Regel hält signiertes NTP auch nach einer Umstellung am Laufen.
+{{ home }}/lib/ntp_signd/socket rw,

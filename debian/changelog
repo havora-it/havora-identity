@@ -1,3 +1,12 @@
+freehold-identity (0.2.0) unstable; urgency=medium
+
+  * Modul identity: Samba AD DC als rootless Quadlet (Provisionierung
+    einmalig, DC mit Healthcheck), smb.conf mit Härtung, Firewall nur
+    intern mit Umleitung der Standardports, signiertes NTP über chrony.
+  * Wrapper: Session-Bus für podman exec; Pfade nach Produktstandard.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Fri, 23 Oct 2026 10:00:00 +0200
+
 freehold-identity (0.1.0) unstable; urgency=medium
 
   * Host-Wrapper für die Samba-Werkzeuge (ADR 0017).

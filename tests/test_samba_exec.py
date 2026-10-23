@@ -34,6 +34,7 @@ json.dump({
     "argv": sys.argv[1:],
     "user": os.environ.get("FAKE_RUNUSER_USER"),
     "runtime": os.environ.get("XDG_RUNTIME_DIR"),
+    "bus": os.environ.get("DBUS_SESSION_BUS_ADDRESS"),
     "cwd": os.getcwd(),
     "stdin": sys.stdin.read(),
 }, sys.stdout)
@@ -86,6 +87,8 @@ def test_symlink_ruft_werkzeug_im_container(env, service_user):
     assert out["argv"] == ["exec", "-i", "samba-dc", "samba-tool", "user", "list"]
     assert out["user"] == "fo-identity"
     assert out["runtime"] == f"/run/user/{service_user}"
+    # ohne Session-Bus fiele Podman auf cgroupfs zurück, exec scheiterte (VM-Test)
+    assert out["bus"] == f"unix:path=/run/user/{service_user}/bus"
     assert out["cwd"] == "/"
 
 

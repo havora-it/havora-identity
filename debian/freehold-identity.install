@@ -1,2 +1,3 @@
 sbin/freehold-samba-exec usr/sbin
 etc/default/freehold-identity etc/default
+module/* usr/share/freehold/modules/identity

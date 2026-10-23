@@ -2,11 +2,41 @@
 
 Verzeichnisdienst von Freehold Office: Samba AD DC (rootless, Upstream-Stable im Image `freehold-samba`), später SAMADCON und Authelia.
 
-Stand: erste Bausteine. Enthalten ist bisher nur der **Host-Wrapper für die Samba-Werkzeuge** (ADR 0017). Quadlet-Units, Templates (`smb.conf` mit Härtung nach `freehold-docs/betrieb/dc-haertung.md`), GPOs und `module.yaml` folgen.
+Stand 0.2.0: Modul `identity` für `freehold` (Samba AD DC als rootless Quadlet, auf VM geprüft) und Host-Wrapper für die Samba-Werkzeuge (ADR 0017). Noch offen:
+- **Image:** `freehold-samba` mit Upstream-Stable entsteht in `freehold-images`. Bis dahin ein lokal gebautes Image aus Debians Samba 4.22 unter demselben Tag (nur Sandbox).
+- **Zertifikat** für LDAPS (Let's Encrypt, ADR 0018).
+- **GPOs** „Freehold Zeit“ und „Freehold Sicherheit“, Passwortrichtlinie.
+- **Weitere Härtung** aus `dc-haertung.md` (nur die im Spike geprüften Werte sind aktiv).
+- **Selfhosting mit IPv6** im LAN.
+
+## Modul identity
+
+`/usr/share/freehold/modules/identity/`. `freehold apply` legt an:
+
+| Was | Wo |
+|---|---|
+| Dataset, Dienstnutzer `fo-identity` mit 4 194 304 subuids (Samba vergibt IDs ab 3 Mio.) | `rpool/fo/identity` → `/srv/fo/identity` |
+| `smb.conf` mit Härtung (SMB 3.1.1 nur verschlüsselt, Kerberos nur AES, LDAP nur mit TLS, kein Druckdienst), Funktionsebene 2016 | `/srv/fo/identity/etc/smb.conf`, im Container `/etc/samba/smb.conf` |
+| Samba-Daten und Cache | `/srv/fo/identity/{lib,cache}`, im Container `/var/lib/samba`, `/var/cache/samba` |
+| Quadlet `samba-provision` (einmalig, solange `sam.ldb` fehlt) und `samba-dc` | `/etc/containers/systemd/users/<UID>/` |
+| Firewall: Samba-Ports nur intern, Umleitung der Standardports auf die hohen Ports | `/etc/freehold/firewall.d/30-identity.nft` |
+| chrony: `ntpsigndsocket` und AppArmor-Regel | `/etc/chrony/conf.d/samba.conf`, `/etc/apparmor.d/local/usr.sbin.chronyd` |
+
+- **Netz:** Der Container sieht per `Network=pasta:-a,<IP>` nur die interne Adresse des Servers und trägt sie als A-Record von `dc.<realm>` ein. Das ist die LAN-IP in `access.internal_networks`, sonst die WireGuard-IP. Ohne das übernähme pasta die Adresse der Standardroute, auf einem VPS die öffentliche. Podman veröffentlicht die hohen Ports (10053, 10088 …, 13268/13269, RPC 50000–50100) auf dieser Adresse, der WireGuard-IP und `127.0.0.1`. nftables leitet die Standardports nur aus internen Netzen bzw. über interne Schnittstellen um, lokal erzeugten Verkehr ebenso. Loopback bleibt ausgenommen, sonst landete ein lokaler Resolver auf `127.0.0.53` bei Samba.
+- **Provisionierung:** mit leerer eigener Konfigurationsdatei, Werte über Parameter und `--option` (`user.NTACL`, Funktionsebene, DNS-Forwarder aus `/etc/resolv.conf` bzw. systemd-resolved). Das Admin-Passwort kommt aus dem Secret `samba_admin` über eine Env-Datei (0600).
+- **Healthcheck:** LDAP und SMB-Port. Pflichtregeln für Container erfüllt (`Notify=healthy`, `HealthOnFailure=kill`, Restart, `MemoryHigh=768M`, `MemoryMax=1G`).
+- **Signiertes NTP:** Nach dem Start setzt `samba-dc.service` eine ACL `u:_chrony:x` auf Home, `lib` und `ntp_signd`, nur zum Durchgehen. Unter Debian 13 prüft AppArmor die Verbindung von chronyd zum Socket noch nicht; die Regel steht trotzdem, damit eine Umstellung der Feature-ABI signiertes NTP nicht still abschaltet.
+
+**VM-Test** auf `spike-zbm` (Sandbox, 2026-10-23) ✅, Realm `AD.SANDBOX.EXAMPLE.ORG`, Client `spike-client` im internen Netz:
+- **Provisionierung:** über `apply`, Funktionsebene 2016 sofort, Härtung aktiv (`testparm`), `apply -n` danach ohne Änderungen.
+- **Vom Client:** DNS (SRV, A = LAN-IP, Forwarder, TCP), Kerberos (Ticket AES256), LDAPS Simple Bind, SMB 3.1.1 auf `netlogon`, SMB2 abgewiesen.
+- **Signiertes NTP:** MS-SNTP-Anfrage im Windows-Format mit RID 1000 (`DC$`) → Antwort 68 Byte mit MAC.
+- **Neustart:** entsperrt nach 10 s, `samba-provision` übersprungen, `samba-dc` nach 46 s healthy, Checkmk-Status grün.
+- **Wrapper:** braucht `DBUS_SESSION_BUS_ADDRESS`, sonst scheitert `podman exec` an den cgroup-Rechten.
 
 ## Host-Wrapper
 
-`samba-tool`, `smbstatus`, `smbcontrol`, `testparm`, `ldb*`, `wbinfo`, `net`, `pdbedit`, `smbpasswd`, `samba_dnsupdate`, `samba_kcc`, `samba_spnupdate` und `samba_upgradedns` liegen an ihren Debian-Pfaden als Verweise auf `/usr/sbin/freehold-samba-exec`. Der Wrapper führt das Werkzeug als root per `podman exec` im Container `samba-dc` des Dienstnutzers `fo-identity` aus; `/etc/samba`, `/var/lib/samba` und `/var/cache/samba` sind innen und außen gleich eingehängt.
+`samba-tool`, `smbstatus`, `smbcontrol`, `testparm`, `ldb*`, `wbinfo`, `net`, `pdbedit`, `smbpasswd`, `samba_dnsupdate`, `samba_kcc`, `samba_spnupdate` und `samba_upgradedns` liegen an ihren Debian-Pfaden als Verweise auf `/usr/sbin/freehold-samba-exec`. Der Wrapper führt das Werkzeug als root per `podman exec` im Container `samba-dc` des Dienstnutzers `fo-identity` aus. **Pfadargumente gelten im Container** (`/var/lib/samba/…`). Auf dem Host liegen die Daten nach Produktstandard unter `/srv/fo/identity/{etc,lib,cache}` (ADR 0017, Punkt 2).
 
 ```
 samba-tool user list
