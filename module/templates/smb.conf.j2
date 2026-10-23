@@ -7,7 +7,9 @@
 	workgroup = {{ config.identity.netbios_domain }}
 	server role = active directory domain controller
 	ad dc functional level = {{ config.identity.functional_level }}
-	dns forwarder = {{ facts.dns_forwarder }}
+	# unbound auf dem Host (DNSSEC, DNS-over-TLS); pasta bildet 169.254.1.3
+	# auf 127.0.0.1 des Hosts ab (--map-host-loopback im Quadlet)
+	dns forwarder = 169.254.1.3
 	idmap_ldb:use rfc2307 = yes
 	# Rootless: security.*-xattrs sind im User-Namespace nicht schreibbar (Spike A)
 	acl_xattr:security_acl_name = user.NTACL

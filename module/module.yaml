@@ -9,6 +9,7 @@ user: fo-identity
 subids: 4194304
 datasets:
   - name: identity
+# host: unbound als DNS-Forwarder, Firewall, chrony
 requires: [host]
 secrets:
   - {name: samba_admin, type: password}
