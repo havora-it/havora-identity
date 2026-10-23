@@ -1,8 +1,10 @@
 #!/bin/sh
-# Lint, Tests und Paketbau in einem frischen debian:trixie-Container.
+# Lint, Tests und Paketbau in einem frischen Container debian:$SUITE
+# (Standard trixie; die CI setzt SUITE je unterstützter Debian-Version).
 set -eu
+SUITE=${SUITE:-trixie}
 cd "$(dirname "$0")/.."
-exec podman run --rm -v "$PWD:/src:ro,Z" docker.io/library/debian:trixie sh -euc '
+exec podman run --rm -v "$PWD:/src:ro,Z" "docker.io/library/debian:$SUITE" sh -euc '
 	apt-get update -qq
 	DEBIAN_FRONTEND=noninteractive apt-get install -qq -y --no-install-recommends \
 		build-essential shellcheck python3-pytest debhelper devscripts lintian fakeroot >/dev/null
