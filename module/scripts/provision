@@ -1,0 +1,29 @@
+#!/bin/sh
+# Legt die Domäne an (im Container samba-provision, einmalig).
+#
+# Das Admin-Passwort steht nie auf einer Kommandozeile, denn die sieht jeder
+# lokale Nutzer des Hosts: provision ohne --adminpass (Samba erzeugt ein
+# Zufallspasswort), danach setpassword über stdin. Die Zeile mit dem
+# Zufallspasswort gelangt nicht ins Journal.
+# Werte aus der Umgebung (Quadlet): REALM DOMAIN HOST_IP LEVEL FORWARDER ADMINPASS
+set -eu
+
+conf=/var/lib/samba/provision-smb.conf
+# Eigene, leere Konfigurationsdatei: /etc/samba/smb.conf verwaltet freehold
+: >"$conf"
+log=$(mktemp)
+rc=0
+samba-tool domain provision --configfile="$conf" \
+	--use-rfc2307 --server-role=dc --dns-backend=SAMBA_INTERNAL \
+	--realm="$REALM" --domain="$DOMAIN" --host-name=dc --host-ip="$HOST_IP" \
+	--function-level="$LEVEL" \
+	--option="acl_xattr:security_acl_name = user.NTACL" \
+	--option="ad dc functional level = $LEVEL" \
+	--option="dns forwarder = $FORWARDER" >"$log" 2>&1 || rc=$?
+grep -iv 'admin password' "$log" || true
+rm -f "$log"
+[ "$rc" -eq 0 ] || exit "$rc"
+
+printf '%s\n%s\n' "$ADMINPASS" "$ADMINPASS" |
+	samba-tool user setpassword administrator --configfile="$conf" >/dev/null
+echo "Domäne $REALM angelegt, Administrator-Passwort gesetzt"

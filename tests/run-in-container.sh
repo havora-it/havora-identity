@@ -7,7 +7,7 @@ exec podman run --rm -v "$PWD:/src:ro,Z" docker.io/library/debian:trixie sh -euc
 	DEBIAN_FRONTEND=noninteractive apt-get install -qq -y --no-install-recommends \
 		build-essential shellcheck python3-pytest debhelper devscripts lintian fakeroot >/dev/null
 	cp -a /src /build && cd /build
-	shellcheck sbin/freehold-samba-exec tests/*.sh
+	shellcheck sbin/freehold-samba-exec module/scripts/provision tests/*.sh
 	dpkg-buildpackage -us -uc -b >/dev/null
 	lintian --fail-on error,warning ../freehold-identity_*.deb
 	# Platzhalter für freehold-core und freehold-host (eigene Repos)

@@ -3,7 +3,7 @@
 Verzeichnisdienst von Freehold Office: Samba AD DC (rootless, Upstream-Stable im Image `freehold-samba`), später SAMADCON und Authelia.
 
 Stand 0.2.0: Modul `identity` für `freehold` (Samba AD DC als rootless Quadlet, auf VM geprüft) und Host-Wrapper für die Samba-Werkzeuge (ADR 0017). Noch offen:
-- **Image:** `freehold-samba` mit Upstream-Stable entsteht in `freehold-images`. Bis dahin ein lokal gebautes Image aus Debians Samba 4.22 unter demselben Tag (nur Sandbox).
+- **Image:** `freehold-samba:4.24` aus `freehold-images` (Samba aus trixie-backports). Bis die eigene Registry steht, wird es in der Sandbox lokal gebaut.
 - **Zertifikat** für LDAPS (Let's Encrypt, ADR 0018).
 - **GPOs** „Freehold Zeit“ und „Freehold Sicherheit“, Passwortrichtlinie.
 - **Weitere Härtung** aus `dc-haertung.md` (nur die im Spike geprüften Werte sind aktiv).
@@ -23,11 +23,11 @@ Stand 0.2.0: Modul `identity` für `freehold` (Samba AD DC als rootless Quadlet,
 | chrony: `ntpsigndsocket` und AppArmor-Regel | `/etc/chrony/conf.d/samba.conf`, `/etc/apparmor.d/local/usr.sbin.chronyd` |
 
 - **Netz:** Der Container sieht per `Network=pasta:-a,<IP>` nur die interne Adresse des Servers und trägt sie als A-Record von `dc.<realm>` ein. Das ist die LAN-IP in `access.internal_networks`, sonst die WireGuard-IP. Ohne das übernähme pasta die Adresse der Standardroute, auf einem VPS die öffentliche. Podman veröffentlicht die hohen Ports (10053, 10088 …, 13268/13269, RPC 50000–50100) auf dieser Adresse, der WireGuard-IP und `127.0.0.1`. nftables leitet die Standardports nur aus internen Netzen bzw. über interne Schnittstellen um, lokal erzeugten Verkehr ebenso. Loopback bleibt ausgenommen, sonst landete ein lokaler Resolver auf `127.0.0.53` bei Samba.
-- **Provisionierung:** mit leerer eigener Konfigurationsdatei, Werte über Parameter und `--option` (`user.NTACL`, Funktionsebene, DNS-Forwarder aus `/etc/resolv.conf` bzw. systemd-resolved). Das Admin-Passwort kommt aus dem Secret `samba_admin` über eine Env-Datei (0600).
+- **Provisionierung:** Skript `scripts/provision`, schreibgeschützt in den Container eingehängt. Leere eigene Konfigurationsdatei, Werte über die Umgebung und `--option` (`user.NTACL`, Funktionsebene, DNS-Forwarder). Das Admin-Passwort aus dem Secret `samba_admin` steht **nie auf einer Kommandozeile**, die jeder lokale Nutzer sehen könnte. Ablauf: `provision` ohne `--adminpass`, dann `setpassword` über stdin. Die Zeile mit Sambas Zufallspasswort wird aus der Ausgabe gefiltert und landet nicht im Journal. Übergabe per Env-Datei (0600).
 - **Healthcheck:** LDAP und SMB-Port. Pflichtregeln für Container erfüllt (`Notify=healthy`, `HealthOnFailure=kill`, Restart, `MemoryHigh=768M`, `MemoryMax=1G`).
 - **Signiertes NTP:** Nach dem Start setzt `samba-dc.service` eine ACL `u:_chrony:x` auf Home, `lib` und `ntp_signd`, nur zum Durchgehen. Unter Debian 13 prüft AppArmor die Verbindung von chronyd zum Socket noch nicht; die Regel steht trotzdem, damit eine Umstellung der Feature-ABI signiertes NTP nicht still abschaltet.
 
-**VM-Test** auf `spike-zbm` (Sandbox, 2026-10-23) ✅, Realm `AD.SANDBOX.EXAMPLE.ORG`, Client `spike-client` im internen Netz:
+**VM-Test** auf `spike-zbm` (Sandbox, 2026-10-23) ✅, Realm `AD.SANDBOX.EXAMPLE.ORG`, Client `spike-client` im internen Netz. Erst mit Samba 4.22, dann mit 4.24.7: Domäne verworfen und neu provisioniert, keine Passwortzeile im Journal. Vorher lief eine 4.22-Domäne unverändert mit dem 4.24-Image an.
 - **Provisionierung:** über `apply`, Funktionsebene 2016 sofort, Härtung aktiv (`testparm`), `apply -n` danach ohne Änderungen.
 - **Vom Client:** DNS (SRV, A = LAN-IP, Forwarder, TCP), Kerberos (Ticket AES256), LDAPS Simple Bind, SMB 3.1.1 auf `netlogon`, SMB2 abgewiesen.
 - **Signiertes NTP:** MS-SNTP-Anfrage im Windows-Format mit RID 1000 (`DC$`) → Antwort 68 Byte mit MAC.

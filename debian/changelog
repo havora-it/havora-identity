@@ -4,6 +4,8 @@ freehold-identity (0.2.0) unstable; urgency=medium
     einmalig, DC mit Healthcheck), smb.conf mit Härtung, Firewall nur
     intern mit Umleitung der Standardports, signiertes NTP über chrony.
   * Wrapper: Session-Bus für podman exec; Pfade nach Produktstandard.
+  * Provisionierung als Skript: Admin-Passwort nur über stdin, nie auf
+    der Kommandozeile oder im Journal. Image freehold-samba:4.24.
 
  -- Thorsten Spille <thorsten.spille@gmail.com>  Fri, 23 Oct 2026 10:00:00 +0200
 

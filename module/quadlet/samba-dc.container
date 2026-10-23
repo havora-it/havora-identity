@@ -5,7 +5,7 @@ Requires=samba-provision.service
 After=samba-provision.service
 
 [Container]
-Image=registry.freehold-office.de/freehold-samba:4.25
+Image=registry.freehold-office.de/freehold-samba:4.24
 ContainerName=samba-dc
 HostName=dc
 # Samba sieht nur die interne Adresse und trägt sie ins DNS ein; ohne -a

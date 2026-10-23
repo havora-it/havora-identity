@@ -4,25 +4,21 @@ Description=Freehold: Samba AD provisionieren (einmalig)
 ConditionPathExists=!%h/lib/private/sam.ldb
 
 [Container]
-Image=registry.freehold-office.de/freehold-samba:4.25
+Image=registry.freehold-office.de/freehold-samba:4.24
 ContainerName=samba-provision
 HostName=dc
 Network=pasta:-a,{{ facts.service_ip }}
 Volume=%h/etc:/etc/samba
 Volume=%h/lib:/var/lib/samba
 EnvironmentFile=%h/provision.env
-# Eigene, leere Konfigurationsdatei: /etc/samba/smb.conf verwaltet freehold,
-# die Werte kommen über Parameter und --option.
-# $$ schützt die Variable vor systemd, ausgewertet wird sie im Container.
-Exec=sh -c ': > /var/lib/samba/provision-smb.conf && \
-  samba-tool domain provision --configfile=/var/lib/samba/provision-smb.conf \
-  --use-rfc2307 --server-role=dc --dns-backend=SAMBA_INTERNAL \
-  --realm={{ config.identity.realm | upper }} --domain={{ config.identity.netbios_domain }} \
-  --host-name=dc --host-ip={{ facts.service_ip }} --function-level={{ config.identity.functional_level }} \
-  --adminpass="$$ADMINPASS" \
-  --option="acl_xattr:security_acl_name = user.NTACL" \
-  --option="ad dc functional level = {{ config.identity.functional_level }}" \
-  --option="dns forwarder = {{ facts.dns_forwarder }}"'
+# Skript aus dem Modul, schreibgeschützt; Passwort nur über die Umgebung
+Volume=/usr/share/freehold/modules/identity/scripts/provision:/usr/local/sbin/freehold-provision:ro
+Environment=REALM={{ config.identity.realm | upper }}
+Environment=DOMAIN={{ config.identity.netbios_domain }}
+Environment=HOST_IP={{ facts.service_ip }}
+Environment=LEVEL={{ config.identity.functional_level }}
+Environment=FORWARDER={{ facts.dns_forwarder }}
+Exec=/usr/local/sbin/freehold-provision
 
 [Service]
 Type=oneshot
