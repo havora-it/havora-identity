@@ -8,7 +8,12 @@ user: fo-identity
 # scheitert die Provisionierung (Spike A)
 subids: 4194304
 datasets:
+  # Home: Konfiguration, Podman-Speicher (Images), Vorgabe 128K
   - name: identity
+  # /var/lib/samba im Container: sam.ldb und Co. (TDB, kleine zufällige
+  # Schreibzugriffe), sysvol mit kleinen Dateien
+  - name: identity/lib
+    properties: {recordsize: 16K}
 # host: unbound als DNS-Forwarder, Firewall, chrony
 requires: [host]
 secrets:

@@ -7,6 +7,8 @@ freehold-identity (0.2.0) unstable; urgency=medium
   * Provisionierung als Skript: Admin-Passwort nur über stdin, nie auf
     der Kommandozeile oder im Journal. Image freehold-samba:4.24.
   * DNS-Forwarder: unbound des Hosts über pasta --map-host-loopback.
+  * Eigenes Dataset identity/lib (recordsize 16K); Provisionierung und DC
+    nur mit eingehängtem Dataset.
 
  -- Thorsten Spille <thorsten.spille@gmail.com>  Fri, 23 Oct 2026 10:00:00 +0200
 

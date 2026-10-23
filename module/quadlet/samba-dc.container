@@ -3,6 +3,9 @@
 Description=Freehold: Samba AD DC
 Requires=samba-provision.service
 After=samba-provision.service
+# Nur mit eingehängtem Dataset identity/lib: Ein leerer Mountpoint ließe
+# sonst still eine neue Domäne provisionieren (in der Sandbox passiert)
+ConditionPathIsMountPoint=%h/lib
 
 [Container]
 Image=registry.freehold-office.de/freehold-samba:4.24
