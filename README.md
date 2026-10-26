@@ -2,7 +2,7 @@
 
 Verzeichnisdienst von Freehold Office: Samba AD DC (rootless, Upstream-Stable im Image `freehold-samba`), später SAMADCON und Authelia.
 
-Stand 0.2.0: Modul `identity` für `freehold` (Samba AD DC als rootless Quadlet, auf VM geprüft) und Host-Wrapper für die Samba-Werkzeuge (ADR 0017). Noch offen:
+Stand 0.2.1: Modul `identity` für `freehold` (Samba AD DC als rootless Quadlet, auf VM geprüft) und Host-Wrapper für die Samba-Werkzeuge (ADR 0017). Noch offen:
 - **Image:** `freehold-samba:4.24` aus `freehold-images` (Samba aus trixie-backports). Bis die eigene Registry steht, wird es in der Sandbox lokal gebaut.
 - **Zertifikat** für LDAPS (Let's Encrypt, ADR 0018).
 - **GPOs** „Freehold Zeit“ und „Freehold Sicherheit“, Passwortrichtlinie.

@@ -11,7 +11,7 @@ Rules-Requires-Root: no
 
 Package: freehold-identity
 Architecture: all
-Depends: acl, freehold-core (>= 0.3.0), freehold-host (>= 0.3.0), podman, ${misc:Depends}
+Depends: acl, apparmor, freehold-core (>= 0.3.0), freehold-host (>= 0.3.0), podman, ${misc:Depends}
 Conflicts: ldb-tools, python3-samba, samba, samba-ad-dc, samba-common-bin, winbind
 Description: Freehold Office – Verzeichnisdienst (Samba AD DC)
  Samba AD DC im rootless Container des Dienstnutzers fo-identity.

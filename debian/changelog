@@ -1,3 +1,11 @@
+freehold-identity (0.2.1) unstable; urgency=medium
+
+  * Abhängigkeit apparmor: Das Modul passt das AppArmor-Profil von chronyd
+    an und prüft es mit apparmor_parser. Auf Systemen ohne apparmor
+    (bashclub OS installiert ohne Empfehlungen) scheiterte freehold apply.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Mon, 26 Oct 2026 15:24:00 +0100
+
 freehold-identity (0.2.0) unstable; urgency=medium
 
   * Modul identity: Samba AD DC als rootless Quadlet (Provisionierung
