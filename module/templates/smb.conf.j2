@@ -25,6 +25,9 @@
 	# Kerberos nur AES (Abschnitt 3)
 	kdc supported enctypes = aes256-cts-hmac-sha1-96 aes128-cts-hmac-sha1-96
 	kdc default domain supported enctypes = aes256-cts-hmac-sha1-96 aes128-cts-hmac-sha1-96
+	# „Dollar-Ticket“ (Abschnitt 10): Ein Name ohne „$“ passt nicht mehr
+	# stillschweigend auf das Computerkonto „name$“ (Standard ist noch yes)
+	kdc name match implicit dollar without canonicalization = no
 
 	# LDAP (Abschnitt 5): Simple Bind nur über TLS
 	ldap server require strong auth = yes
