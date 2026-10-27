@@ -6,7 +6,8 @@
 # Jinja-Vorlagen (*.j2) sind noch kein Shell/Python und bleiben außen vor.
 set -eu
 cd "$(dirname "$0")/.."
-files() { find . -path ./.git -prune -o -type f ! -name '*.j2' -print; }
+# Versteckte Verzeichnisse (.git, .ci mit geklontem bashclub-ci, Caches) nicht
+files() { find . -name '.?*' -type d -prune -o -type f ! -name '*.j2' -print; }
 # shellcheck disable=SC2016 # awk-Programme
 sh_files=$(files | xargs awk 'FNR == 1 { if (/^#!.*[\/ ](ba|da)?sh( |$)/) print FILENAME; nextfile }')
 # shellcheck disable=SC2016
@@ -19,8 +20,9 @@ if [ -n "$py_files" ]; then
 	# shellcheck disable=SC2086
 	pyflakes3 $py_files
 fi
-# Caches nicht prüfen: .pyc enthalten Testwerte aus den Tests im Klartext
+# Caches (.pyc enthalten Testwerte im Klartext), .git und .ci (geklontes
+# bashclub-ci) nicht prüfen
 cfg=$(mktemp --suffix=.toml)
 trap 'rm -f "$cfg"' EXIT
-printf '[extend]\nuseDefault = true\n[allowlist]\npaths = ["__pycache__/", "[.]pytest_cache/"]\n' >"$cfg"
+printf '[extend]\nuseDefault = true\n[allowlist]\npaths = ["__pycache__/", "[.]pytest_cache/", "(^|/)[.]git/", "(^|/)[.]ci/"]\n' >"$cfg"
 gitleaks detect --no-git --redact --no-banner --log-level warn -v -c "$cfg" -s .
