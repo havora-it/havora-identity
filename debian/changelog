@@ -1,3 +1,12 @@
+freehold-identity (0.2.2) unstable; urgency=medium
+
+  * Härtung: kdc name match implicit dollar without canonicalization = no.
+    Ohne die Option stellt der KDC für einen Namen ohne „$“ auch ein Ticket
+    für das gleichnamige Computerkonto aus („Dollar-Ticket“); Samba 4.24
+    hat noch den unsicheren Standard yes.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Tue, 27 Oct 2026 00:30:00 +0100
+
 freehold-identity (0.2.1) unstable; urgency=medium
 
   * Abhängigkeit apparmor: Das Modul passt das AppArmor-Profil von chronyd
