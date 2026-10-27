@@ -1,9 +1,9 @@
 # Samba AD DC (Paket havora-identity), rootless im Container des
-# Dienstnutzers fo-identity (Spike A, ADR 0017).
+# Dienstnutzers hv-identity (Spike A, ADR 0017).
 name: identity
 package: havora-identity
 tier: base
-user: fo-identity
+user: hv-identity
 # Samba vergibt Unix-IDs ab 3 000 000 (idmap.ldb); mit kleinerem Bereich
 # scheitert die Provisionierung (Spike A)
 subids: 4194304
@@ -23,13 +23,13 @@ files:
   - template: smb.conf.j2
     dest: "{{ home }}/etc/smb.conf"
     mode: "0640"
-    owner: fo-identity
+    owner: hv-identity
     reload: [samba-dc.service]
   # Nur für die einmalige Provisionierung (EnvironmentFile), 0600
   - template: provision.env.j2
     dest: "{{ home }}/provision.env"
     mode: "0600"
-    owner: fo-identity
+    owner: hv-identity
   - template: identity.nft.j2
     dest: /etc/havora/firewall.d/30-identity.nft
     check: [nft, -c, -f, /usr/share/havora-firewall/host.nft]

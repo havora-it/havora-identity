@@ -1,5 +1,7 @@
 # havora-identity
 
+Repo `freehold-identity` (interner Codename, siehe `freehold-docs/architektur/repos.md`).
+
 Verzeichnisdienst von Havora Workspace: Samba AD DC (rootless, Upstream-Stable im Image `havora-samba`), später SAMADCON und Authelia.
 
 Stand 0.2.1: Modul `identity` für `havora` (Samba AD DC als rootless Quadlet, auf VM geprüft) und Host-Wrapper für die Samba-Werkzeuge (ADR 0017). Noch offen:
@@ -15,10 +17,10 @@ Stand 0.2.1: Modul `identity` für `havora` (Samba AD DC als rootless Quadlet, a
 
 | Was | Wo |
 |---|---|
-| Dataset, Dienstnutzer `fo-identity` mit 4 194 304 subuids (Samba vergibt IDs ab 3 Mio.) | `rpool/fo/identity` → `/srv/fo/identity` |
-| `smb.conf` mit Härtung (SMB 3.1.1 nur verschlüsselt, Kerberos nur AES, LDAP nur mit TLS, kein Druckdienst), Funktionsebene 2016 | `/srv/fo/identity/etc/smb.conf`, im Container `/etc/samba/smb.conf` |
-| Samba-Daten | eigenes Dataset `rpool/fo/identity/lib` (recordsize 16K: TDB-Datenbanken, kleine Dateien) → `/srv/fo/identity/lib`, im Container `/var/lib/samba` |
-| Cache | `/srv/fo/identity/cache`, im Container `/var/cache/samba` |
+| Dataset, Dienstnutzer `hv-identity` mit 4 194 304 subuids (Samba vergibt IDs ab 3 Mio.) | `rpool/hv/identity` → `/srv/hv/identity` |
+| `smb.conf` mit Härtung (SMB 3.1.1 nur verschlüsselt, Kerberos nur AES, LDAP nur mit TLS, kein Druckdienst), Funktionsebene 2016 | `/srv/hv/identity/etc/smb.conf`, im Container `/etc/samba/smb.conf` |
+| Samba-Daten | eigenes Dataset `rpool/hv/identity/lib` (recordsize 16K: TDB-Datenbanken, kleine Dateien) → `/srv/hv/identity/lib`, im Container `/var/lib/samba` |
+| Cache | `/srv/hv/identity/cache`, im Container `/var/cache/samba` |
 | Quadlet `samba-provision` (einmalig, solange `sam.ldb` fehlt) und `samba-dc` | `/etc/containers/systemd/users/<UID>/` |
 | Firewall: Samba-Ports nur intern, Umleitung der Standardports auf die hohen Ports | `/etc/havora/firewall.d/30-identity.nft` |
 | chrony: `ntpsigndsocket` und AppArmor-Regel | `/etc/chrony/conf.d/samba.conf`, `/etc/apparmor.d/local/usr.sbin.chronyd` |
@@ -27,7 +29,7 @@ Stand 0.2.1: Modul `identity` für `havora` (Samba AD DC als rootless Quadlet, a
 - **DNS-Forwarder:** unbound des Hosts über `169.254.1.3` (pasta `--map-host-loopback`), mit DNSSEC und DNS-over-TLS. Bei kaputtem DNSSEC antwortet Samba mit `NOERROR` ohne Daten statt `SERVFAIL`.
 - **Provisionierung:** Skript `scripts/provision`, schreibgeschützt in den Container eingehängt. Leere eigene Konfigurationsdatei, Werte über die Umgebung und `--option` (`user.NTACL`, Funktionsebene, DNS-Forwarder). Das Admin-Passwort aus dem Secret `samba_admin` steht **nie auf einer Kommandozeile**, die jeder lokale Nutzer sehen könnte. Ablauf: `provision` ohne `--adminpass`, dann `setpassword` über stdin. Die Zeile mit Sambas Zufallspasswort wird aus der Ausgabe gefiltert und landet nicht im Journal. Übergabe per Env-Datei (0600).
 - **Schutz vor neuer Domäne:** Provisionierung und DC starten nur mit eingehängtem `identity/lib` (`ConditionPathIsMountPoint`). Ein leerer Mountpoint provisionierte sonst still eine neue Domäne; in der Sandbox ist das bei einem Umzug passiert. `apply` meldet ein nicht eingehängtes Dataset ohnehin als Fehler.
-- **Umzug bestehender Installationen** (vor 0.2.0 lag `lib` im Home): DC stoppen, `mv lib lib.alt`, `zfs create -o recordsize=16K <pool>/fo/identity/lib`, `rsync -aAXH --numeric-ids lib.alt/ lib/` (erhält `user.NTACL` und ACLs), `havora apply`. In der Sandbox geprüft: dieselbe Domäne (`whenCreated`), NT-ACLs auf sysvol intakt. `apply` verweigert das Dataset, solange `lib` noch Daten enthält.
+- **Umzug bestehender Installationen** (vor 0.2.0 lag `lib` im Home): DC stoppen, `mv lib lib.alt`, `zfs create -o recordsize=16K <pool>/hv/identity/lib`, `rsync -aAXH --numeric-ids lib.alt/ lib/` (erhält `user.NTACL` und ACLs), `havora apply`. In der Sandbox geprüft: dieselbe Domäne (`whenCreated`), NT-ACLs auf sysvol intakt. `apply` verweigert das Dataset, solange `lib` noch Daten enthält.
 - **Healthcheck:** LDAP und SMB-Port. Pflichtregeln für Container erfüllt (`Notify=healthy`, `HealthOnFailure=kill`, Restart, `MemoryHigh=768M`, `MemoryMax=1G`).
 - **Signiertes NTP:** Nach dem Start setzt `samba-dc.service` eine ACL `u:_chrony:x` auf Home, `lib` und `ntp_signd`, nur zum Durchgehen. Unter Debian 13 prüft AppArmor die Verbindung von chronyd zum Socket noch nicht; die Regel steht trotzdem, damit eine Umstellung der Feature-ABI signiertes NTP nicht still abschaltet.
 
@@ -40,7 +42,7 @@ Stand 0.2.1: Modul `identity` für `havora` (Samba AD DC als rootless Quadlet, a
 
 ## Host-Wrapper
 
-`samba-tool`, `smbstatus`, `smbcontrol`, `testparm`, `ldb*`, `wbinfo`, `net`, `pdbedit`, `smbpasswd`, `samba_dnsupdate`, `samba_kcc`, `samba_spnupdate` und `samba_upgradedns` liegen an ihren Debian-Pfaden als Verweise auf `/usr/sbin/havora-samba-exec`. Der Wrapper führt das Werkzeug als root per `podman exec` im Container `samba-dc` des Dienstnutzers `fo-identity` aus. **Pfadargumente gelten im Container** (`/var/lib/samba/…`). Auf dem Host liegen die Daten nach Produktstandard unter `/srv/fo/identity/{etc,lib,cache}` (ADR 0017, Punkt 2).
+`samba-tool`, `smbstatus`, `smbcontrol`, `testparm`, `ldb*`, `wbinfo`, `net`, `pdbedit`, `smbpasswd`, `samba_dnsupdate`, `samba_kcc`, `samba_spnupdate` und `samba_upgradedns` liegen an ihren Debian-Pfaden als Verweise auf `/usr/sbin/havora-samba-exec`. Der Wrapper führt das Werkzeug als root per `podman exec` im Container `samba-dc` des Dienstnutzers `hv-identity` aus. **Pfadargumente gelten im Container** (`/var/lib/samba/…`). Auf dem Host liegen die Daten nach Produktstandard unter `/srv/hv/identity/{etc,lib,cache}` (ADR 0017, Punkt 2).
 
 ```
 samba-tool user list

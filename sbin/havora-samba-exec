@@ -4,14 +4,14 @@
 # Aufruf über Symlinks an den Debian-Pfaden (samba-tool, smbstatus, …) oder
 # direkt: havora-samba-exec <werkzeug> [argumente]
 # Pfadargumente gelten im Container: /etc/samba, /var/lib/samba und
-# /var/cache/samba liegen auf dem Host unter /srv/fo/identity/{etc,lib,cache}
+# /var/cache/samba liegen auf dem Host unter /srv/hv/identity/{etc,lib,cache}
 # (Produktstandard, ADR 0017).
 #
 # Hinweis: stdin wird vollständig in den Container gereicht. In Schleifen,
 # die selbst von stdin lesen, den Aufruf mit </dev/null abschließen.
 set -eu
 
-HAVORA_IDENTITY_USER=fo-identity
+HAVORA_IDENTITY_USER=hv-identity
 HAVORA_IDENTITY_CONTAINER=samba-dc
 # shellcheck source=/dev/null
 [ -r /etc/default/havora-identity ] && . /etc/default/havora-identity
