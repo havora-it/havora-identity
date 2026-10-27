@@ -1,4 +1,0 @@
-# Wird von freehold-samba-exec gelesen. Nur ändern, wenn Dienstnutzer oder
-# Containername von der Freehold-Vorgabe abweichen.
-#FREEHOLD_IDENTITY_USER=fo-identity
-#FREEHOLD_IDENTITY_CONTAINER=samba-dc

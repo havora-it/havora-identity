@@ -9,7 +9,7 @@
 set -eu
 
 conf=/var/lib/samba/provision-smb.conf
-# Eigene, leere Konfigurationsdatei: /etc/samba/smb.conf verwaltet freehold
+# Eigene, leere Konfigurationsdatei: /etc/samba/smb.conf verwaltet havora
 : >"$conf"
 log=$(mktemp)
 rc=0

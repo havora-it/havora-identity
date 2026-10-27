@@ -1,6 +1,6 @@
-.TH FREEHOLD-SAMBA-EXEC 8 2026-10-22 "freehold-identity" "Freehold Office"
+.TH HAVORA-SAMBA-EXEC 8 2026-10-22 "havora-identity" "Havora Workspace"
 .SH NAME
-freehold-samba-exec \- Samba-Werkzeuge im Container des Samba AD DC ausführen
+havora-samba-exec \- Samba-Werkzeuge im Container des Samba AD DC ausführen
 .SH ÜBERSICHT
 .B samba-tool
 |
@@ -9,14 +9,14 @@ freehold-samba-exec \- Samba-Werkzeuge im Container des Samba AD DC ausführen
 .B testparm
 | … [\fIargumente\fR]
 .br
-.B freehold-samba-exec
+.B havora-samba-exec
 .I werkzeug
 [\fIargumente\fR]
 .SH BESCHREIBUNG
-Freehold Office betreibt den Samba AD DC in einem rootless Podman-Container
+Havora Workspace betreibt den Samba AD DC in einem rootless Podman-Container
 des Dienstnutzers \fBfo-identity\fR (ADR 0017).
 Die Samba-Werkzeuge liegen deshalb nicht auf dem Host, sondern als
-Verweise auf \fBfreehold-samba-exec\fR an ihren gewohnten Debian-Pfaden.
+Verweise auf \fBhavora-samba-exec\fR an ihren gewohnten Debian-Pfaden.
 Jeder Aufruf läuft per \fBpodman exec\fR im Container.
 .PP
 \fI/etc/samba\fR, \fI/var/lib/samba\fR und \fI/var/cache/samba\fR sind im
@@ -42,9 +42,9 @@ von stdin lesen, den Aufruf mit \fB</dev/null\fR abschließen:
 .fi
 .SH DATEIEN
 .TP
-.I /etc/default/freehold-identity
-Abweichender Dienstnutzer (\fBFREEHOLD_IDENTITY_USER\fR, Vorgabe fo-identity)
-oder Containername (\fBFREEHOLD_IDENTITY_CONTAINER\fR, Vorgabe samba-dc).
+.I /etc/default/havora-identity
+Abweichender Dienstnutzer (\fBHAVORA_IDENTITY_USER\fR, Vorgabe hv-identity)
+oder Containername (\fBHAVORA_IDENTITY_CONTAINER\fR, Vorgabe samba-dc).
 .SH EXIT-STATUS
 Exit-Status des Werkzeugs; 1, wenn nicht als root aufgerufen oder der
 Dienstnutzer fehlt; 2 bei unbekanntem Werkzeug.

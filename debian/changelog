@@ -1,3 +1,16 @@
+havora-identity (0.3.0) unstable; urgency=medium
+
+  * Produkt heißt jetzt Havora Workspace (ADR 0022); das Repo behält den
+    Codenamen freehold-identity. Paket havora-identity (hängt von
+    havora-core und havora-host ab), Wrapper havora-samba-exec,
+    /etc/default/havora-identity mit HAVORA_IDENTITY_USER und
+    HAVORA_IDENTITY_CONTAINER, Modul unter /usr/share/havora/modules.
+  * Dienstnutzer hv-identity, Daten unter <pool>/hv/identity bzw.
+    /srv/hv/identity, Image registry.havora-it.de/havora-samba:4.24.
+    Keine Übergangspakete (noch keine Kundenserver).
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Tue, 27 Oct 2026 12:00:00 +0100
+
 freehold-identity (0.2.2) unstable; urgency=medium
 
   * Härtung: kdc name match implicit dollar without canonicalization = no.

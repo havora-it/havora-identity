@@ -1,4 +1,4 @@
-"""Tests für sbin/freehold-samba-exec.
+"""Tests für sbin/havora-samba-exec.
 
 Verändern das System (Nutzer, /run/user, /etc/default) und laufen deshalb
 nur in einem Wegwerf-Container als root: tests/run-in-container.sh
@@ -11,11 +11,11 @@ from pathlib import Path
 
 import pytest
 
-WRAPPER = Path(__file__).resolve().parent.parent / "sbin" / "freehold-samba-exec"
-DEFAULTS = Path("/etc/default/freehold-identity")
+WRAPPER = Path(__file__).resolve().parent.parent / "sbin" / "havora-samba-exec"
+DEFAULTS = Path("/etc/default/havora-identity")
 
 pytestmark = pytest.mark.skipif(
-    os.environ.get("FREEHOLD_TEST_CONTAINER") != "1" or os.geteuid() != 0,
+    os.environ.get("HAVORA_TEST_CONTAINER") != "1" or os.geteuid() != 0,
     reason="nur im Test-Container als root",
 )
 
@@ -44,10 +44,10 @@ json.dump({
 @pytest.fixture(scope="session")
 def service_user():
     try:
-        pwd.getpwnam("fo-identity")
+        pwd.getpwnam("hv-identity")
     except KeyError:
-        subprocess.run(["useradd", "--system", "--no-create-home", "fo-identity"], check=True)
-    uid = pwd.getpwnam("fo-identity").pw_uid
+        subprocess.run(["useradd", "--system", "--no-create-home", "hv-identity"], check=True)
+    uid = pwd.getpwnam("hv-identity").pw_uid
     Path(f"/run/user/{uid}").mkdir(parents=True, exist_ok=True)
     return uid
 
@@ -85,7 +85,7 @@ def test_symlink_ruft_werkzeug_im_container(env, service_user):
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout)
     assert out["argv"] == ["exec", "-i", "samba-dc", "samba-tool", "user", "list"]
-    assert out["user"] == "fo-identity"
+    assert out["user"] == "hv-identity"
     assert out["runtime"] == f"/run/user/{service_user}"
     # ohne Session-Bus fiele Podman auf cgroupfs zurück, exec scheiterte (VM-Test)
     assert out["bus"] == f"unix:path=/run/user/{service_user}/bus"
@@ -127,13 +127,13 @@ def test_nicht_root_wird_abgewiesen(env):
 
 
 def test_defaults_ueberschreiben_container(env):
-    DEFAULTS.write_text("FREEHOLD_IDENTITY_CONTAINER=dc1\n")
+    DEFAULTS.write_text("HAVORA_IDENTITY_CONTAINER=dc1\n")
     r = run([env["links"] / "smbstatus"], env)
     assert json.loads(r.stdout)["argv"][:3] == ["exec", "-i", "dc1"]
 
 
 def test_fehlender_dienstnutzer(env):
-    DEFAULTS.write_text("FREEHOLD_IDENTITY_USER=fo-gibtsnicht\n")
+    DEFAULTS.write_text("HAVORA_IDENTITY_USER=hv-gibtsnicht\n")
     r = run([env["links"] / "smbstatus"], env)
     assert r.returncode == 1
-    assert "Dienstnutzer fo-gibtsnicht fehlt" in r.stderr
+    assert "Dienstnutzer hv-gibtsnicht fehlt" in r.stderr

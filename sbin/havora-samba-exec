@@ -2,23 +2,23 @@
 # Führt ein Samba-Werkzeug im Container des Samba AD DC aus (ADR 0017).
 #
 # Aufruf über Symlinks an den Debian-Pfaden (samba-tool, smbstatus, …) oder
-# direkt: freehold-samba-exec <werkzeug> [argumente]
+# direkt: havora-samba-exec <werkzeug> [argumente]
 # Pfadargumente gelten im Container: /etc/samba, /var/lib/samba und
-# /var/cache/samba liegen auf dem Host unter /srv/fo/identity/{etc,lib,cache}
+# /var/cache/samba liegen auf dem Host unter /srv/hv/identity/{etc,lib,cache}
 # (Produktstandard, ADR 0017).
 #
 # Hinweis: stdin wird vollständig in den Container gereicht. In Schleifen,
 # die selbst von stdin lesen, den Aufruf mit </dev/null abschließen.
 set -eu
 
-FREEHOLD_IDENTITY_USER=fo-identity
-FREEHOLD_IDENTITY_CONTAINER=samba-dc
+HAVORA_IDENTITY_USER=hv-identity
+HAVORA_IDENTITY_CONTAINER=samba-dc
 # shellcheck source=/dev/null
-[ -r /etc/default/freehold-identity ] && . /etc/default/freehold-identity
+[ -r /etc/default/havora-identity ] && . /etc/default/havora-identity
 
 tool=$(basename "$0")
-if [ "$tool" = freehold-samba-exec ]; then
-	[ $# -ge 1 ] || { echo "Aufruf: freehold-samba-exec <werkzeug> [argumente]" >&2; exit 2; }
+if [ "$tool" = havora-samba-exec ]; then
+	[ $# -ge 1 ] || { echo "Aufruf: havora-samba-exec <werkzeug> [argumente]" >&2; exit 2; }
 	tool=$1
 	shift
 fi
@@ -32,17 +32,17 @@ samba-tool | smbstatus | smbcontrol | testparm | ldbsearch | ldbedit | ldbmodify
 esac
 
 if [ "$(id -u)" -ne 0 ]; then
-	echo "$tool: nur als root (läuft im Container von $FREEHOLD_IDENTITY_USER)" >&2
+	echo "$tool: nur als root (läuft im Container von $HAVORA_IDENTITY_USER)" >&2
 	exit 1
 fi
 
-uid=$(id -u "$FREEHOLD_IDENTITY_USER" 2>/dev/null) || {
-	echo "$tool: Dienstnutzer $FREEHOLD_IDENTITY_USER fehlt (freehold apply ausgeführt?)" >&2
+uid=$(id -u "$HAVORA_IDENTITY_USER" 2>/dev/null) || {
+	echo "$tool: Dienstnutzer $HAVORA_IDENTITY_USER fehlt (havora apply ausgeführt?)" >&2
 	exit 1
 }
 runtime=/run/user/$uid
 [ -d "$runtime" ] || {
-	echo "$tool: $runtime fehlt (Linger für $FREEHOLD_IDENTITY_USER aktiv?)" >&2
+	echo "$tool: $runtime fehlt (Linger für $HAVORA_IDENTITY_USER aktiv?)" >&2
 	exit 1
 }
 
@@ -53,6 +53,6 @@ tty=
 cd /
 # Ohne den Session-Bus fällt Podman auf cgroupfs zurück, und exec scheitert
 # an den Rechten der vom Dienste-Manager angelegten cgroup
-exec runuser -u "$FREEHOLD_IDENTITY_USER" -- env XDG_RUNTIME_DIR="$runtime" \
+exec runuser -u "$HAVORA_IDENTITY_USER" -- env XDG_RUNTIME_DIR="$runtime" \
 	DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus" \
-	podman exec -i $tty "$FREEHOLD_IDENTITY_CONTAINER" "$tool" "$@"
+	podman exec -i $tty "$HAVORA_IDENTITY_CONTAINER" "$tool" "$@"

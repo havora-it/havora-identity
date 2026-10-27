@@ -1,13 +1,13 @@
 # Einmalig: legt die Domäne an, solange es noch keine sam.ldb gibt.
 [Unit]
-Description=Freehold: Samba AD provisionieren (einmalig)
+Description=Havora: Samba AD provisionieren (einmalig)
 ConditionPathExists=!%h/lib/private/sam.ldb
 # Nur mit eingehängtem Dataset identity/lib: Ein leerer Mountpoint ließe
 # sonst still eine neue Domäne provisionieren (in der Sandbox passiert)
 ConditionPathIsMountPoint=%h/lib
 
 [Container]
-Image=registry.freehold-office.de/freehold-samba:4.24
+Image=registry.havora-it.de/havora-samba:4.24
 ContainerName=samba-provision
 HostName=dc
 Network=pasta:-a,{{ facts.service_ip }},--map-host-loopback,169.254.1.3
@@ -15,13 +15,13 @@ Volume=%h/etc:/etc/samba
 Volume=%h/lib:/var/lib/samba
 EnvironmentFile=%h/provision.env
 # Skript aus dem Modul, schreibgeschützt; Passwort nur über die Umgebung
-Volume=/usr/share/freehold/modules/identity/scripts/provision:/usr/local/sbin/freehold-provision:ro
+Volume=/usr/share/havora/modules/identity/scripts/provision:/usr/local/sbin/havora-provision:ro
 Environment=REALM={{ config.identity.realm | upper }}
 Environment=DOMAIN={{ config.identity.netbios_domain }}
 Environment=HOST_IP={{ facts.service_ip }}
 Environment=LEVEL={{ config.identity.functional_level }}
 Environment=FORWARDER=169.254.1.3
-Exec=/usr/local/sbin/freehold-provision
+Exec=/usr/local/sbin/havora-provision
 
 [Service]
 Type=oneshot
