@@ -7,9 +7,9 @@ set -eu
 src=$(cd "${1:-$(dirname "$0")/..}" && pwd)
 apt-get update -qq
 DEBIAN_FRONTEND=noninteractive apt-get install -qq -y --no-install-recommends \
-	build-essential shellcheck python3-pytest debhelper devscripts lintian fakeroot >/dev/null
+	build-essential shellcheck pyflakes3 gitleaks python3-pytest debhelper devscripts lintian fakeroot >/dev/null
 cp -a "$src" /build && cd /build
-shellcheck sbin/freehold-samba-exec module/scripts/provision tests/*.sh
+sh tests/lint.sh
 dpkg-buildpackage -us -uc -b >/dev/null
 lintian --fail-on error,warning ../freehold-identity_*.deb
 # Platzhalter für freehold-core und freehold-host (eigene Repos)
