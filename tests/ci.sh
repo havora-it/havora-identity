@@ -15,7 +15,7 @@ lintian --fail-on error,warning ../havora-identity_*.deb
 # Platzhalter für havora-core und havora-host (eigene Repos)
 for p in havora-core havora-host; do
 	mkdir -p /tmp/$p/DEBIAN
-	printf "Package: %s\nVersion: 0.3.0\nArchitecture: all\nMaintainer: Test <test@example.org>\nDescription: Platzhalter\n" $p > /tmp/$p/DEBIAN/control
+	printf "Package: %s\nVersion: 0.5.0\nArchitecture: all\nMaintainer: Test <test@example.org>\nDescription: Platzhalter\n" $p > /tmp/$p/DEBIAN/control
 	dpkg-deb -b /tmp/$p /tmp/$p.deb >/dev/null
 done
 DEBIAN_FRONTEND=noninteractive apt-get install -qq -y /tmp/havora-core.deb /tmp/havora-host.deb >/dev/null
@@ -25,7 +25,7 @@ test "$(readlink -f /usr/bin/samba-tool)" = /usr/sbin/havora-samba-exec
 test -f /etc/default/havora-identity
 test -f /usr/share/havora/modules/identity/module.yaml
 test -f /usr/share/havora/modules/identity/quadlet/samba-dc.container
-samba-tool --version 2>&1 | grep -q "Dienstnutzer fo-identity fehlt"
+samba-tool --version 2>&1 | grep -q "Dienstnutzer hv-identity fehlt"
 apt-get install -s samba-common-bin | grep -q "^Remv havora-identity"
 echo "Installationstest OK"
 # legt Dienstnutzer und /run/user an, deshalb nach dem Installationstest
