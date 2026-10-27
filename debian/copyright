@@ -1,5 +1,5 @@
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
-Upstream-Name: freehold-identity
+Upstream-Name: havora-identity
 Source: https://code.bashclub.org/freehold-office/freehold-identity
 
 Files: *

@@ -4,7 +4,7 @@
     "identity": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Samba AD DC (Basismodul freehold-identity)",
+      "description": "Samba AD DC (Basismodul havora-identity)",
       "properties": {
         "realm": {
           "$ref": "#/$defs/fqdn",

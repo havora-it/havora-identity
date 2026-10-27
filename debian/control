@@ -1,4 +1,4 @@
-Source: freehold-identity
+Source: havora-identity
 Section: admin
 Priority: optional
 Maintainer: Thorsten Spille <thorsten.spille@gmail.com>
@@ -9,14 +9,14 @@ Vcs-Git: https://code.bashclub.org/freehold-office/freehold-identity.git
 Vcs-Browser: https://code.bashclub.org/freehold-office/freehold-identity
 Rules-Requires-Root: no
 
-Package: freehold-identity
+Package: havora-identity
 Architecture: all
-Depends: acl, apparmor, freehold-core (>= 0.3.0), freehold-host (>= 0.3.0), podman, ${misc:Depends}
+Depends: acl, apparmor, havora-core (>= 0.3.0), havora-host (>= 0.3.0), podman, ${misc:Depends}
 Conflicts: ldb-tools, python3-samba, samba, samba-ad-dc, samba-common-bin, winbind
-Description: Freehold Office – Verzeichnisdienst (Samba AD DC)
+Description: Havora Workspace – Verzeichnisdienst (Samba AD DC)
  Samba AD DC im rootless Container des Dienstnutzers fo-identity.
  .
- Modul identity für freehold: Provisionierung und DC als Quadlets,
+ Modul identity für havora: Provisionierung und DC als Quadlets,
  smb.conf mit Härtung, Firewall nur intern, signiertes NTP über chrony.
  .
  Dazu die Host-Wrapper für die Samba-Werkzeuge

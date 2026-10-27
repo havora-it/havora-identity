@@ -1,6 +1,6 @@
 {% set addresses = ["127.0.0.1", facts.service_ip, facts.wireguard_ip] | unique | list -%}
 [Unit]
-Description=Freehold: Samba AD DC
+Description=Havora: Samba AD DC
 Requires=samba-provision.service
 After=samba-provision.service
 # Nur mit eingehängtem Dataset identity/lib: Ein leerer Mountpoint ließe
@@ -8,7 +8,7 @@ After=samba-provision.service
 ConditionPathIsMountPoint=%h/lib
 
 [Container]
-Image=registry.freehold-office.de/freehold-samba:4.24
+Image=registry.havora-it.de/havora-samba:4.24
 ContainerName=samba-dc
 HostName=dc
 # Samba sieht nur die interne Adresse und trägt sie ins DNS ein; ohne -a

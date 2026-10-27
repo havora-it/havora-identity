@@ -1,7 +1,7 @@
-# Samba AD DC (Paket freehold-identity), rootless im Container des
+# Samba AD DC (Paket havora-identity), rootless im Container des
 # Dienstnutzers fo-identity (Spike A, ADR 0017).
 name: identity
-package: freehold-identity
+package: havora-identity
 tier: base
 user: fo-identity
 # Samba vergibt Unix-IDs ab 3 000 000 (idmap.ldb); mit kleinerem Bereich
@@ -31,9 +31,9 @@ files:
     mode: "0600"
     owner: fo-identity
   - template: identity.nft.j2
-    dest: /etc/freehold/firewall.d/30-identity.nft
-    check: [nft, -c, -f, /usr/share/freehold-firewall/host.nft]
-    reload: [freehold-firewall.service]
+    dest: /etc/havora/firewall.d/30-identity.nft
+    check: [nft, -c, -f, /usr/share/havora-firewall/host.nft]
+    reload: [havora-firewall.service]
   # Vor dem chrony-Snippet: Ohne die Regel weist AppArmor den Socket ab
   - template: apparmor-chronyd.j2
     dest: /etc/apparmor.d/local/usr.sbin.chronyd

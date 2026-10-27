@@ -1,5 +1,5 @@
 /debian/.debhelper/
-/debian/freehold-identity/
+/debian/havora-identity/
 /debian/files
 /debian/*.substvars
 /debian/*.debhelper.log

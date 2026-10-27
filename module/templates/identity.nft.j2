@@ -1,4 +1,4 @@
-# Erzeugt von freehold (freehold-identity) – nicht von Hand ändern.
+# Erzeugt von havora (havora-identity) – nicht von Hand ändern.
 # Samba AD nur intern: WireGuard und access.internal_networks (CLAUDE.md).
 {% set addresses = ["127.0.0.1", facts.service_ip, facts.wireguard_ip] | unique | list -%}
 # Podman veröffentlicht die hohen Ports auf {{ addresses | join(", ") }};
