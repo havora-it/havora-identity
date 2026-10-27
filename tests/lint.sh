@@ -19,4 +19,8 @@ if [ -n "$py_files" ]; then
 	# shellcheck disable=SC2086
 	pyflakes3 $py_files
 fi
-gitleaks detect --no-git --redact --no-banner --log-level warn -v -s .
+# Caches nicht prüfen: .pyc enthalten Testwerte aus den Tests im Klartext
+cfg=$(mktemp --suffix=.toml)
+trap 'rm -f "$cfg"' EXIT
+printf '[extend]\nuseDefault = true\n[allowlist]\npaths = ["__pycache__/", "[.]pytest_cache/"]\n' >"$cfg"
+gitleaks detect --no-git --redact --no-banner --log-level warn -v -c "$cfg" -s .
