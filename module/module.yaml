@@ -18,13 +18,13 @@ datasets:
 requires: [host]
 secrets:
   - {name: samba_admin, type: password}
-healthchecks: [samba-dc]
+healthchecks: [havora-identity-samba]
 files:
   - template: smb.conf.j2
     dest: "{{ home }}/etc/smb.conf"
     mode: "0640"
     owner: hv-identity
-    reload: [samba-dc.service]
+    reload: [havora-identity-samba.service]
   # Nur für die einmalige Provisionierung (EnvironmentFile), 0600
   - template: provision.env.j2
     dest: "{{ home }}/provision.env"
@@ -44,5 +44,5 @@ files:
     check: [chronyd, -p, -f, /etc/chrony/chrony.conf]
     reload: [chrony.service]
 quadlets:
-  - file: samba-provision.container
-  - file: samba-dc.container
+  - file: havora-identity-samba-provision.container
+  - file: havora-identity-samba.container

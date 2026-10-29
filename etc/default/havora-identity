@@ -1,4 +1,4 @@
 # Wird von havora-samba-exec gelesen. Nur ändern, wenn Dienstnutzer oder
 # Containername von der Havora-Vorgabe abweichen.
 #HAVORA_IDENTITY_USER=hv-identity
-#HAVORA_IDENTITY_CONTAINER=samba-dc
+#HAVORA_IDENTITY_CONTAINER=havora-identity-samba

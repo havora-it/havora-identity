@@ -1,15 +1,15 @@
 {% set addresses = ["127.0.0.1", facts.service_ip, facts.wireguard_ip] | unique | list -%}
 [Unit]
 Description=Havora: Samba AD DC
-Requires=samba-provision.service
-After=samba-provision.service
+Requires=havora-identity-samba-provision.service
+After=havora-identity-samba-provision.service
 # Nur mit eingehängtem Dataset identity/lib: Ein leerer Mountpoint ließe
 # sonst still eine neue Domäne provisionieren (in der Sandbox passiert)
 ConditionPathIsMountPoint=%h/lib
 
 [Container]
-Image=registry.havora-it.de/havora-samba:4.24
-ContainerName=samba-dc
+Image=registry.havora-it.de/havora-identity/samba:4.24
+ContainerName=havora-identity-samba
 HostName=dc
 # Samba sieht nur die interne Adresse und trägt sie ins DNS ein; ohne -a
 # übernähme pasta die Adresse der Standardroute (auf einem VPS öffentlich).

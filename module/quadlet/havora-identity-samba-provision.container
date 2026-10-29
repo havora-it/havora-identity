@@ -7,8 +7,8 @@ ConditionPathExists=!%h/lib/private/sam.ldb
 ConditionPathIsMountPoint=%h/lib
 
 [Container]
-Image=registry.havora-it.de/havora-samba:4.24
-ContainerName=samba-provision
+Image=registry.havora-it.de/havora-identity/samba:4.24
+ContainerName=havora-identity-samba-provision
 HostName=dc
 Network=pasta:-a,{{ facts.service_ip }},--map-host-loopback,169.254.1.3
 Volume=%h/etc:/etc/samba

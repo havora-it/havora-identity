@@ -24,7 +24,7 @@ DEBIAN_FRONTEND=noninteractive apt-get install -qq -y ../havora-identity_*.deb >
 test "$(readlink -f /usr/bin/samba-tool)" = /usr/sbin/havora-samba-exec
 test -f /etc/default/havora-identity
 test -f /usr/share/havora/modules/identity/module.yaml
-test -f /usr/share/havora/modules/identity/quadlet/samba-dc.container
+test -f /usr/share/havora/modules/identity/quadlet/havora-identity-samba.container
 samba-tool --version 2>&1 | grep -q "Dienstnutzer hv-identity fehlt"
 apt-get install -s samba-common-bin | grep -q "^Remv havora-identity"
 echo "Installationstest OK"

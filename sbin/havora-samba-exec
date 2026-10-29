@@ -12,7 +12,7 @@
 set -eu
 
 HAVORA_IDENTITY_USER=hv-identity
-HAVORA_IDENTITY_CONTAINER=samba-dc
+HAVORA_IDENTITY_CONTAINER=
 # shellcheck source=/dev/null
 [ -r /etc/default/havora-identity ] && . /etc/default/havora-identity
 
@@ -53,6 +53,18 @@ tty=
 cd /
 # Ohne den Session-Bus fällt Podman auf cgroupfs zurück, und exec scheitert
 # an den Rechten der vom Dienste-Manager angelegten cgroup
-exec runuser -u "$HAVORA_IDENTITY_USER" -- env XDG_RUNTIME_DIR="$runtime" \
-	DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus" \
-	podman exec -i $tty "$HAVORA_IDENTITY_CONTAINER" "$tool" "$@"
+podman_as_user() {
+	runuser -u "$HAVORA_IDENTITY_USER" -- env XDG_RUNTIME_DIR="$runtime" \
+		DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus" podman "$@"
+}
+
+container=${HAVORA_IDENTITY_CONTAINER:-havora-identity-samba}
+# Übergang: Bis havora apply nach dem Update auf 0.4.0 gelaufen ist, heißt
+# der Container noch samba-dc (Namensschema havora-<dienst>-<komponente>)
+if [ -z "$HAVORA_IDENTITY_CONTAINER" ] &&
+	! podman_as_user container exists "$container" </dev/null >/dev/null 2>&1 &&
+	podman_as_user container exists samba-dc </dev/null >/dev/null 2>&1; then
+	container=samba-dc
+fi
+
+podman_as_user exec -i $tty "$container" "$tool" "$@"

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Legt die Domäne an (im Container samba-provision, einmalig).
+# Legt die Domäne an (im Container havora-identity-samba-provision, einmalig).
 #
 # Das Admin-Passwort steht nie auf einer Kommandozeile, denn die sieht jeder
 # lokale Nutzer des Hosts: provision ohne --adminpass (Samba erzeugt ein
