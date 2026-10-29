@@ -104,7 +104,7 @@ check "Idempotenz: apply -n leer" sut "havora apply -n | grep -qx 'Keine Änderu
 check "Samba, Authelia, SAMADCON healthy (havora status --json)" healthy "samba authelia samadcon"
 if [ -n "$alt" ]; then
 	check "Umstieg: AD-Nutzer e2e-umstieg mit derselben objectGUID" sut "samba-tool user show e2e-umstieg --attributes=objectGUID | grep '^objectGUID:' | cmp - /root/e2e-umstieg.guid"
-	check "Umstieg: Samba im Pod havora-identity" sut "runuser -u hv-identity -- env XDG_RUNTIME_DIR=/run/user/\$(id -u hv-identity) podman inspect havora-identity-samba --format '{{.PodName}}' | grep -qx havora-identity"
+	check "Umstieg: Samba im Pod havora-identity" sut "runuser -u hv-identity -- env XDG_RUNTIME_DIR=/run/user/\$(id -u hv-identity) podman ps --filter name=^havora-identity-samba\$ --format '{{.PodName}}' | grep -qx havora-identity"
 fi
 sut "havora status" >"$out-status.txt" 2>&1
 sed 's/^/       /' "$out-status.txt"
