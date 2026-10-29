@@ -1,0 +1,172 @@
+# Von havora verwaltet (havora-identity) – nicht von Hand ändern.
+# Authelia: Anmeldung mit AD-Konto, 2FA Pflicht, OIDC für die Module,
+# Forward-Auth für havora-proxy. Enthält Secrets (0600).
+{% set authelia = config.identity.authelia -%}
+{% set realm = config.identity.realm | lower -%}
+{% set base_dn = 'DC=' ~ realm.split('.') | join(',DC=') -%}
+{% set sso = hostname('sso') -%}
+theme: auto
+# CA des DC (selbst signiert, von Samba erzeugt) für LDAPS
+certificates_directory: /etc/havora/certs
+default_2fa_method: totp
+
+server:
+  address: tcp://:9091/
+  endpoints:
+    authz:
+      forward-auth:
+        implementation: ForwardAuth
+
+log:
+  level: {{ authelia.log_level }}
+  format: text
+
+totp:
+  issuer: {{ sso }}
+  # Vorgaben der Authenticator-Apps (SHA1, 6 Stellen, 30 s)
+  algorithm: SHA1
+  digits: 6
+  period: 30
+
+webauthn:
+  disable: false
+  enable_passkey_login: false
+  display_name: {{ config.customer.name | tojson }}
+  attestation_conveyance_preference: indirect
+  timeout: 60s
+
+identity_validation:
+  # Einrichtung von TOTP/WebAuthn: Code per Mail an die Adresse aus dem AD
+  elevated_session:
+    code_lifespan: 5m
+    elevation_lifespan: 10m
+  reset_password:
+    jwt_secret: {{ secret('authelia_jwt') | tojson }}
+
+authentication_backend:
+  # Passwörter verwaltet das AD (SAMADCON, Windows); das Dienstkonto darf
+  # nur lesen
+  password_reset:
+    disable: true
+  password_change:
+    disable: true
+  refresh_interval: 5m
+  ldap:
+    implementation: activedirectory
+    # Im Pod ist dc.<realm> der DC selbst (gleiche Adresse, Samba-DNS)
+    address: ldaps://dc.{{ realm }}:636
+    timeout: 5s
+    tls:
+      server_name: dc.{{ realm }}
+      minimum_version: TLS1.2
+    base_dn: {{ base_dn }}
+    user: CN=havora-authelia,CN=Users,{{ base_dn }}
+    password: {{ secret('authelia_ldap') | tojson }}
+
+access_control:
+  # 2FA Pflicht für alle
+  default_policy: two_factor
+  rules:
+    # Verwaltung (SAMADCON u. a.): nur Mitglieder der Admin-Gruppen
+    - domain: {{ hostname('admin') }}
+      policy: two_factor
+      subject:
+{%- for group in authelia.admin_groups %}
+        - {{ ('group:' ~ group) | tojson }}
+{%- endfor %}
+    - domain: {{ hostname('admin') }}
+      policy: deny
+
+session:
+  name: havora_session
+  secret: {{ secret('authelia_session') | tojson }}
+  cookies:
+    - domain: {{ config.domain.primary }}
+      authelia_url: https://{{ sso }}
+
+regulation:
+  max_retries: 5
+  find_time: 2m
+  ban_time: 10m
+
+storage:
+  encryption_key: {{ secret('authelia_storage') | tojson }}
+  local:
+    path: /config/db.sqlite3
+
+notifier:
+  # Ein nicht erreichbares Relay soll die Anmeldung nicht verhindern
+  disable_startup_check: true
+{%- if authelia.smtp is defined %}
+{%- set smtp = authelia.smtp %}
+{%- set scheme = {'starttls': 'submission', 'tls': 'submissions', 'none': 'smtp'}[smtp.encryption] %}
+{%- set port = smtp.port | default({'starttls': 587, 'tls': 465, 'none': 25}[smtp.encryption]) %}
+  smtp:
+    address: {{ scheme }}://{{ smtp.host }}:{{ port }}
+{%- if smtp.username is defined %}
+    username: {{ smtp.username | tojson }}
+{%- endif %}
+{%- if smtp.password is defined %}
+    password: {{ secret(smtp.password[7:]) | tojson }}
+{%- endif %}
+    sender: {{ smtp.sender | tojson }}
+    identifier: {{ sso }}
+    subject: {{ ('[' ~ config.customer.name ~ '] {title}') | tojson }}
+{%- if smtp.encryption == 'none' %}
+    # Ohne Pflicht zu TLS; bietet das Relay STARTTLS an, wird es genutzt
+    disable_require_tls: true
+{%- else %}
+    tls:
+      server_name: {{ smtp.host }}
+      minimum_version: TLS1.2
+{%- endif %}
+{%- else %}
+  # Kein SMTP-Relay (identity.authelia.smtp): Codes und Hinweise landen in
+  # /srv/hv/identity/authelia/notification.txt (havora validate warnt)
+  filesystem:
+    filename: /config/notification.txt
+{%- endif %}
+{%- if oidc_clients %}
+
+# OIDC-Provider; die Clients melden die Module in module.yaml an
+# (oidc_clients), ohne Client bleibt der Abschnitt leer
+identity_providers:
+  oidc:
+    hmac_secret: {{ secret('authelia_oidc_hmac') | tojson }}
+    jwks:
+      - key_id: havora
+        algorithm: RS256
+        use: sig
+        key: |
+{{ secret('authelia_oidc_jwk') | indent(10, true) }}
+    enforce_pkce: always
+    enable_pkce_plain_challenge: false
+    cors:
+      endpoints: [authorization, token, revocation, introspection, userinfo]
+      allowed_origins_from_client_redirect_uris: true
+    clients:
+{%- for client in oidc_clients %}
+      # Modul {{ client.module }}
+      - client_id: {{ client.id }}
+        client_name: {{ client.name | tojson }}
+        client_secret: {{ secret(client.secret) | pbkdf2_sha512 | tojson }}
+        public: false
+        authorization_policy: two_factor
+{%- if authelia.consent == 'pre-configured' %}
+        consent_mode: pre-configured
+        pre_configured_consent_duration: 1y
+{%- else %}
+        consent_mode: {{ authelia.consent }}
+{%- endif %}
+        require_pkce: true
+        pkce_challenge_method: S256
+        redirect_uris:
+{%- for uri in client.redirect_uris %}
+          - {{ uri | tojson }}
+{%- endfor %}
+        scopes: [{{ client.scopes | join(', ') }}]
+        response_types: [code]
+        grant_types: [authorization_code{% if 'offline_access' in client.scopes %}, refresh_token{% endif %}]
+        token_endpoint_auth_method: {{ client.token_endpoint_auth_method }}
+{%- endfor %}
+{%- endif %}

@@ -1,5 +1,7 @@
-# Samba AD DC (Paket havora-identity), rootless im Container des
-# Dienstnutzers hv-identity (Spike A, ADR 0017).
+# Verzeichnisdienst (Paket havora-identity), rootless im Pod
+# havora-identity des Dienstnutzers hv-identity (Spike A, ADR 0017):
+# Samba AD DC, Authelia (Anmeldung, 2FA, OIDC, Forward-Auth) und SAMADCON
+# (Verwaltung des AD).
 name: identity
 package: havora-identity
 tier: base
@@ -14,11 +16,34 @@ datasets:
   # Schreibzugriffe), sysvol mit kleinen Dateien
   - name: identity/lib
     properties: {recordsize: 16K}
+  # Authelia: SQLite (2FA-Geräte, Zustimmungen, Sperren)
+  - name: identity/authelia
+    properties: {recordsize: 16K}
+  # SAMADCON: Zertifikat, Cache, Audit-Log
+  - name: identity/samadcon
 # host: unbound als DNS-Forwarder, Firewall, chrony
 requires: [host]
+# sso.<domain> (Authelia, öffentlich), admin.<domain> (SAMADCON, intern);
+# übersteuerbar mit domain.hostnames
+hostnames: [sso, admin]
 secrets:
   - {name: samba_admin, type: password}
-healthchecks: [havora-identity-samba]
+  # Dienstkonto havora-authelia im AD (LDAP, nur lesen)
+  - {name: authelia_ldap, type: password}
+  - {name: authelia_jwt, type: token}
+  - {name: authelia_session, type: token}
+  - {name: authelia_storage, type: token}
+  - {name: authelia_oidc_hmac, type: token}
+  - {name: authelia_oidc_jwk, type: rsa, bits: 2048}
+healthchecks: [havora-identity-samba, havora-identity-authelia, havora-identity-samadcon]
+notices:
+  - when: "'smtp' not in config.identity.authelia"
+    path: identity/authelia/smtp
+    message: >-
+      kein SMTP-Relay angegeben: Authelia verschickt keine Mails. Die Codes
+      für die Einrichtung der 2FA landen in /srv/hv/identity/authelia/notification.txt
+      und müssen von Hand weitergegeben werden. Relay unter
+      identity.authelia.smtp eintragen
 files:
   - template: smb.conf.j2
     dest: "{{ home }}/etc/smb.conf"
@@ -30,6 +55,32 @@ files:
     dest: "{{ home }}/provision.env"
     mode: "0600"
     owner: hv-identity
+  # Passwort des Dienstkontos für havora-identity-samba-accounts
+  - template: accounts.env.j2
+    dest: "{{ home }}/accounts.env"
+    mode: "0600"
+    owner: hv-identity
+    reload: [havora-identity-samba-accounts.service]
+    restart: true
+  - template: authelia/configuration.yml.j2
+    dest: "{{ home }}/authelia/configuration.yml"
+    mode: "0600"
+    owner: hv-identity
+    reload: [havora-identity-authelia.service]
+    restart: true
+  # Adressen bei havora-proxy (Schnittstelle: README von havora-proxy);
+  # erst, wenn das Modul proxy installiert ist. check überspringt havora-proxy
+  # selbst, solange Caddy noch nicht eingerichtet ist
+  - template: proxy.caddy.j2
+    dest: /etc/havora/proxy.d/identity.caddy
+    when: "config.proxy is defined"
+    check: [/usr/sbin/havora-proxy, check]
+    reload: [havora-proxy-reload.service]
+  - template: proxy-admin.caddy.j2
+    dest: /etc/havora/proxy.d/admin/identity.caddy
+    when: "config.proxy is defined"
+    check: [/usr/sbin/havora-proxy, check]
+    reload: [havora-proxy-reload.service]
   - template: identity.nft.j2
     dest: /etc/havora/firewall.d/30-identity.nft
     check: [nft, -c, -f, /usr/share/havora-firewall/host.nft]
@@ -44,5 +95,10 @@ files:
     check: [chronyd, -p, -f, /etc/chrony/chrony.conf]
     reload: [chrony.service]
 quadlets:
+  - file: havora-identity.pod
   - file: havora-identity-samba-provision.container
   - file: havora-identity-samba.container
+  - file: havora-identity-samba-accounts.container
+  - file: havora-identity-authelia.container
+  - file: havora-identity-samadcon.container
+    when: "config.identity.samadcon.enabled"
