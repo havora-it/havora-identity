@@ -12,10 +12,13 @@ cp -a "$src" /build && cd /build
 sh tests/lint.sh
 dpkg-buildpackage -us -uc -b >/dev/null
 lintian --fail-on error,warning ../havora-identity_*.deb
-# Platzhalter für havora-core und havora-host (eigene Repos)
+# Platzhalter für havora-core und havora-host (eigene Repos). Version ist
+# die Mindestversion aus debian/control, damit eine angehobene Abhängigkeit
+# den Installationstest nicht bricht
 for p in havora-core havora-host; do
+	v=$(sed -n "s/.*$p (>= \([^)]*\)).*/\1/p" debian/control | head -n1)
 	mkdir -p /tmp/$p/DEBIAN
-	printf "Package: %s\nVersion: 0.5.0\nArchitecture: all\nMaintainer: Test <test@example.org>\nDescription: Platzhalter\n" $p > /tmp/$p/DEBIAN/control
+	printf "Package: %s\nVersion: %s\nArchitecture: all\nMaintainer: Test <test@example.org>\nDescription: Platzhalter\n" $p "${v:-0.0.0}" > /tmp/$p/DEBIAN/control
 	dpkg-deb -b /tmp/$p /tmp/$p.deb >/dev/null
 done
 DEBIAN_FRONTEND=noninteractive apt-get install -qq -y /tmp/havora-core.deb /tmp/havora-host.deb >/dev/null
