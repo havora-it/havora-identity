@@ -1,0 +1,46 @@
+# E2E havora-identity (tests/vm/run-e2e.sh): bashclub OS, Tang der Sandbox,
+# Test-SMTP auf der WireGuard-Adresse des Servers, Test-Modul oidctest
+schema_version: 1
+customer:
+  id: e2e-id
+  name: E2E Identity
+  contact_email: it@example.org
+  legal: {company: E2E Test, representative: Test, street: Weg 1, postal_code: "12345", city: Testheim, email: it@example.org}
+domain: {primary: e2e.example.org}
+dns: {mode: acme-cname, provider: desec, credentials: "secret:desec_token"}
+server: {provider: generic, ptr: {managed: false}}
+storage:
+  pool: rpool
+  layout: single
+  devices: [/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-scsi1]
+  encryption:
+    method: tang-sss
+    tang:
+      servers:
+        # run-e2e.sh setzt den Fingerabdruck des Test-Tang ein
+        - {url: http://10.91.0.20, thp: __TANG_THP__}
+access:
+  wireguard:
+    address: 10.77.0.1/24
+    peers:
+      - name: spille-admin
+        public_key: AxGtOOWDuGo6c8OEQ3Pw9vxF5aXZ8hYlNWDC/VMV2i0=
+        allowed_ips: [10.77.0.10/32]
+  internal_networks: [10.91.0.0/24]
+  ssh_authorized_keys:
+    - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG92xvKlgB5j5ZyvT0D9pNs+80Hq3RnckhG4P4OYxlWs spike-host
+users:
+  - {username: admin.test, given_name: Admin, surname: Test, admin: true}
+# oidctest: Test-Modul mit OIDC-Client (tests/vm/oidctest)
+modules: {optional: [oidctest]}
+backup: {zsync: {enabled: false}}
+identity:
+  authelia:
+    smtp:
+      # Test-SMTP (smtp-sink.py) auf wg0 des Servers
+      host: 10.77.0.1
+      port: 1025
+      encryption: none
+      username: havora
+      password: secret:smtp_password
+      sender: "Anmeldung <sso@e2e.example.org>"
