@@ -1,0 +1,36 @@
+#!/bin/sh
+# Dienstkonten im AD (im Container havora-identity-samba-accounts, vor
+# Authelia). Legt havora-authelia an, setzt das Passwort aus dem Secret
+# authelia_ldap und lässt es nie ablaufen. Das Konto ist ein einfacher
+# Domänenbenutzer ohne weitere Gruppen: Lesen darf jeder angemeldete
+# Benutzer, mehr braucht Authelia nicht (Passwort ändern und zurücksetzen
+# ist in Authelia abgeschaltet).
+#
+# Das Passwort steht nie auf einer Kommandozeile (setpassword über stdin).
+# Gesetzt wird es nur, wenn es sich geändert hat: Ein Prüfwert (SHA-256)
+# liegt neben der Datenbank, sonst stiege pwdLastSet bei jedem Start.
+# Werte aus der Umgebung (Quadlet): AUTHELIA_PASSWORD
+set -eu
+
+db=/var/lib/samba/private/sam.ldb
+user=havora-authelia
+mark=/var/lib/samba/private/havora-accounts
+mkdir -p "$mark"
+chmod 0700 "$mark"
+
+if ! samba-tool user show "$user" -H "$db" >/dev/null 2>&1; then
+	samba-tool user add "$user" --random-password -H "$db" \
+		--description="Havora: Dienstkonto für Authelia (LDAP, nur lesen)" >/dev/null
+	rm -f "$mark/$user"
+	echo "Dienstkonto $user angelegt"
+fi
+
+sum=$(printf '%s' "$AUTHELIA_PASSWORD" | sha256sum | cut -d' ' -f1)
+if [ "$(cat "$mark/$user" 2>/dev/null)" != "$sum" ]; then
+	printf '%s\n%s\n' "$AUTHELIA_PASSWORD" "$AUTHELIA_PASSWORD" |
+		samba-tool user setpassword "$user" -H "$db" >/dev/null
+	echo "$sum" >"$mark/$user"
+	echo "Passwort von $user gesetzt"
+fi
+samba-tool user setexpiry "$user" --noexpiry -H "$db" >/dev/null
+echo "Dienstkonten aktuell"

@@ -7,7 +7,7 @@ set -eu
 src=$(cd "${1:-$(dirname "$0")/..}" && pwd)
 apt-get update -qq
 DEBIAN_FRONTEND=noninteractive apt-get install -qq -y --no-install-recommends \
-	build-essential shellcheck pyflakes3 gitleaks python3-pytest debhelper devscripts lintian fakeroot >/dev/null
+	build-essential shellcheck pyflakes3 gitleaks python3-pytest python3-jinja2 python3-jsonschema python3-yaml debhelper devscripts lintian fakeroot >/dev/null
 cp -a "$src" /build && cd /build
 sh tests/lint.sh
 dpkg-buildpackage -us -uc -b >/dev/null
@@ -28,6 +28,8 @@ test "$(readlink -f /usr/bin/samba-tool)" = /usr/sbin/havora-samba-exec
 test -f /etc/default/havora-identity
 test -f /usr/share/havora/modules/identity/module.yaml
 test -f /usr/share/havora/modules/identity/quadlet/havora-identity-samba.container
+test -f /usr/share/havora/modules/identity/quadlet/havora-identity-authelia.container
+test -x /usr/share/havora/modules/identity/scripts/accounts
 samba-tool --version 2>&1 | grep -q "Dienstnutzer hv-identity fehlt"
 apt-get install -s samba-common-bin | grep -q "^Remv havora-identity"
 echo "Installationstest OK"

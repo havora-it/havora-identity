@@ -1,0 +1,40 @@
+# Authelia: Anmeldung mit AD-Konto, 2FA, OIDC und Forward-Auth
+# (sso.<domain> über havora-proxy). Konfiguration rendert havora apply nach
+# /srv/hv/identity/authelia/configuration.yml (0600, mit Secrets).
+[Unit]
+Description=Havora: Anmeldung, SSO und 2FA (Authelia)
+Requires=havora-identity-samba-accounts.service
+After=havora-identity-samba-accounts.service havora-identity-samba.service
+# Nur mit eingehängtem Dataset identity/authelia (SQLite)
+ConditionPathIsMountPoint=%h/authelia
+
+[Container]
+Image=registry.havora-it.de/havora-identity/authelia:4.39
+ContainerName=havora-identity-authelia
+Pod=havora-identity.pod
+Volume=%h/authelia:/config
+# CA des DC (selbst signiert) für LDAPS
+Volume=%h/lib/private/tls/ca.pem:/etc/havora/certs/samba-ca.pem:ro
+Environment=TZ={{ config.customer.timezone }}
+# Datenbank und Hinweisdatei nur für den Dienst lesbar
+Environment=UMASK=0077
+Exec=authelia --config /config/configuration.yml
+NoNewPrivileges=true
+DropCapability=all
+HealthCmd=wget -q -O /dev/null http://127.0.0.1:9091/api/health
+HealthInterval=30s
+HealthStartPeriod=30s
+HealthRetries=3
+Notify=healthy
+HealthOnFailure=kill
+AutoUpdate=registry
+
+[Service]
+Restart=on-failure
+RestartSec=10s
+TimeoutStartSec=120
+MemoryHigh=192M
+MemoryMax=256M
+
+[Install]
+WantedBy=default.target

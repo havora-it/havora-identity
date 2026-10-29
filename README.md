@@ -2,14 +2,48 @@
 
 Repo `freehold-identity` (interner Codename, siehe `freehold-docs/architektur/repos.md`).
 
-Verzeichnisdienst von Havora Workspace: Samba AD DC (rootless, Upstream-Stable im Image `havora-identity/samba`), später SAMADCON und Authelia.
+Verzeichnisdienst von Havora Workspace: Samba AD DC (rootless, Upstream-Stable im Image `havora-identity/samba`), Authelia (Anmeldung, 2FA, OIDC, Forward-Auth) und SAMADCON (Verwaltung des AD), alle im Pod `havora-identity` des Dienstnutzers `hv-identity`.
 
-Stand 0.4.0: Modul `identity` für `havora` (Samba AD DC als rootless Quadlet, auf VM geprüft) und Host-Wrapper für die Samba-Werkzeuge (ADR 0017). Noch offen:
-- **Image:** `registry.havora-it.de/havora-identity/samba:4.24` aus `freehold-images` (Samba aus trixie-backports). Bis die eigene Registry steht, liegt es in der Test-Registry der Sandbox.
-- **Zertifikat** für LDAPS (Let's Encrypt, ADR 0018).
+Stand 0.5.0: Modul `identity` für `havora` (auf VM geprüft, siehe unten) und Host-Wrapper für die Samba-Werkzeuge (ADR 0017). Noch offen:
+- **Images:** `registry.havora-it.de/havora-identity/{samba,authelia,samadcon}` aus `freehold-images`. Bis die eigene Registry steht, liegen sie in der Test-Registry der Sandbox.
+- **Zertifikat** für LDAPS (Let's Encrypt, ADR 0018). Authelia und SAMADCON vertrauen bis dahin der von Samba erzeugten CA (`lib/private/tls/ca.pem`).
 - **GPOs** „Havora Zeit“ und „Havora Sicherheit“, Passwortrichtlinie.
 - **Weitere Härtung** aus `dc-haertung.md` (nur die im Spike geprüften Werte sind aktiv).
 - **Selfhosting mit IPv6** im LAN.
+- **Mails von Authelia** sind englisch (Vorlagen von Authelia); eigene deutsche Vorlagen folgen.
+- **Route über havora-proxy** ist vorbereitet (`proxy.d`), aber noch nicht zusammen mit havora-proxy auf der VM geprüft.
+
+## Antwortdatei
+
+Alles ist optional; ohne Abschnitt gelten die Standardwerte. Beispiel mit SMTP-Relay:
+
+```yaml
+domain:
+  primary: muster.de
+  # hostnames: {sso: login, admin: verwaltung}   # sonst sso.muster.de, admin.muster.de
+identity:
+  # realm: ad.muster.de                # Standard ad.<domain.primary>
+  authelia:
+    smtp:                              # ohne Relay: Mails in eine Datei, validate und status warnen
+      host: smtp.provider.example
+      port: 587                        # Standard nach encryption: 587, 465, 25
+      encryption: starttls             # starttls | tls | none
+      username: sso@muster.de
+      password: secret:smtp_password   # Wert in secrets.yaml
+      sender: "Anmeldung <sso@muster.de>"
+    admin_groups: [Domain Admins]      # Zugang zu admin.<domain>
+    consent: pre-configured            # OIDC-Zustimmung einmal je Anwendung (ein Jahr), explicit | implicit
+    log_level: info
+  samadcon:
+    enabled: true                      # false: Container weg, Daten bleiben
+    language: de
+```
+
+`secrets.yaml`:
+
+```yaml
+smtp_password: "…"
+```
 
 ## Modul identity
 
@@ -24,15 +58,28 @@ Stand 0.4.0: Modul `identity` für `havora` (Samba AD DC als rootless Quadlet, a
 | Quadlets `havora-identity-samba-provision` (einmalig, solange `sam.ldb` fehlt) und `havora-identity-samba` | `/etc/containers/systemd/users/<UID>/` |
 | Firewall: Samba-Ports nur intern, Umleitung der Standardports auf die hohen Ports | `/etc/havora/firewall.d/30-identity.nft` |
 | chrony: `ntpsigndsocket` und AppArmor-Regel | `/etc/chrony/conf.d/samba.conf`, `/etc/apparmor.d/local/usr.sbin.chronyd` |
+| Pod `havora-identity` (gemeinsames Netz, alle Ports) | `havora-identity.pod` |
+| Dienstkonto `havora-authelia` im AD (Einmal-Container `havora-identity-samba-accounts`), Passwort aus dem Secret `authelia_ldap` | `/srv/hv/identity/accounts.env` (0600) |
+| Authelia: Konfiguration (0600, mit Secrets), SQLite, Hinweisdatei | Dataset `rpool/hv/identity/authelia` (16K) → `/srv/hv/identity/authelia`, im Container `/config` |
+| SAMADCON: Zertifikat, Cache, Daten, Audit-Log | Dataset `rpool/hv/identity/samadcon` → `/srv/hv/identity/samadcon/{tls,cache,data,logs}` |
+| Routen für havora-proxy (sobald installiert): `sso.<domain>` öffentlich, SAMADCON an der Wurzel von `admin.<domain>` mit Authelia davor | `/etc/havora/proxy.d/identity.caddy`, `/etc/havora/proxy.d/admin/identity.caddy` |
 
-- **Netz:** Der Container sieht per `Network=pasta:-a,<IP>` nur die interne Adresse des Servers und trägt sie als A-Record von `dc.<realm>` ein. Das ist die LAN-IP in `access.internal_networks`, sonst die WireGuard-IP. Ohne das übernähme pasta die Adresse der Standardroute, auf einem VPS die öffentliche. Podman veröffentlicht die hohen Ports (10053, 10088 …, 13268/13269, RPC 50000–50100) auf dieser Adresse, der WireGuard-IP und `127.0.0.1`. nftables leitet die Standardports nur aus internen Netzen bzw. über interne Schnittstellen um, lokal erzeugten Verkehr ebenso. Loopback bleibt ausgenommen, sonst landete ein lokaler Resolver auf `127.0.0.53` bei Samba.
+- **Netz (Pod):** Samba, Authelia und SAMADCON teilen den Netz-Namespace des Pods `havora-identity` (`PodmanArgs=--share=net`: Hostname und IPC bleiben je Container, Samba heißt `dc`). Für Authelia und SAMADCON ist der DC damit lokal: DNS (`DNS=127.0.0.1`, der DC selbst, alles andere über seinen Forwarder), Kerberos und LDAP ohne Umweg über den Host. Der Pod sieht per `Network=pasta:-a,<IP>` nur die interne Adresse des Servers, Samba trägt sie als A-Record von `dc.<realm>` ein. Das ist die LAN-IP in `access.internal_networks`, sonst die WireGuard-IP. Ohne das übernähme pasta die Adresse der Standardroute, auf einem VPS die öffentliche. Podman veröffentlicht die hohen Ports (10053, 10088 …, 13268/13269, RPC 50000–50100) auf dieser Adresse, der WireGuard-IP und `127.0.0.1`, dazu nur auf `127.0.0.1` Authelia (9091) und SAMADCON (9443 → 8443) für havora-proxy. nftables leitet die Standardports nur aus internen Netzen bzw. über interne Schnittstellen um, lokal erzeugten Verkehr ebenso. Loopback bleibt ausgenommen, sonst landete ein lokaler Resolver auf `127.0.0.53` bei Samba. Ändert sich der Pod (etwa SAMADCON an oder aus, ein Port mehr), startet `apply` ihn mit allen Containern neu; der DC ist dann rund eine Minute nicht erreichbar.
 - **DNS-Forwarder:** unbound des Hosts über `169.254.1.3` (pasta `--map-host-loopback`), mit DNSSEC und DNS-over-TLS. Bei kaputtem DNSSEC antwortet Samba mit `NOERROR` ohne Daten statt `SERVFAIL`.
 - **Provisionierung:** Skript `scripts/provision`, schreibgeschützt in den Container eingehängt. Leere eigene Konfigurationsdatei, Werte über die Umgebung und `--option` (`user.NTACL`, Funktionsebene, DNS-Forwarder). Das Admin-Passwort aus dem Secret `samba_admin` steht **nie auf einer Kommandozeile**, die jeder lokale Nutzer sehen könnte. Ablauf: `provision` ohne `--adminpass`, dann `setpassword` über stdin. Die Zeile mit Sambas Zufallspasswort wird aus der Ausgabe gefiltert und landet nicht im Journal. Übergabe per Env-Datei (0600).
 - **Schutz vor neuer Domäne:** Provisionierung und DC starten nur mit eingehängtem `identity/lib` (`ConditionPathIsMountPoint`). Ein leerer Mountpoint provisionierte sonst still eine neue Domäne; in der Sandbox ist das bei einem Umzug passiert. `apply` meldet ein nicht eingehängtes Dataset ohnehin als Fehler.
 - **Umzug bestehender Installationen** (vor 0.2.0 lag `lib` im Home): DC stoppen, `mv lib lib.alt`, `zfs create -o recordsize=16K <pool>/hv/identity/lib`, `rsync -aAXH --numeric-ids lib.alt/ lib/` (erhält `user.NTACL` und ACLs), `havora apply`. In der Sandbox geprüft: dieselbe Domäne (`whenCreated`), NT-ACLs auf sysvol intakt. `apply` verweigert das Dataset, solange `lib` noch Daten enthält.
 - **Namen** nach dem Schema `havora-<dienst>-<komponente>` (`freehold-docs/architektur/repos.md`): Quadlet-Datei, Unit und Container heißen gleich, z. B. `havora-identity-samba.container` → `havora-identity-samba.service` → Container `havora-identity-samba`. Anzeigen: `havora status`, Journal: `havora logs identity-samba` (havora-core ≥ 0.7.0).
 - **Umstieg von 0.3.x** (Units `samba-dc`, `samba-provision`, Image `havora-samba`): Nach dem Paket-Update erledigt `havora apply` den Wechsel. Es schreibt die neuen Quadlets, zieht das neue Image, stoppt `samba-dc.service` und `samba-provision.service`, entfernt deren Quadlets und Container und startet `havora-identity-samba`. Die Daten unter `/srv/hv/identity` bleiben, die Provisionierung wird übersprungen (`sam.ldb` vorhanden). Bis dahin läuft der alte DC weiter, und der Wrapper findet ihn noch unter dem alten Namen.
-- **Healthcheck:** LDAP und SMB-Port. Pflichtregeln für Container erfüllt (`Notify=healthy`, `HealthOnFailure=kill`, Restart, `MemoryHigh=768M`, `MemoryMax=1G`).
+- **Authelia** (`havora-identity-authelia`): Nutzer und Gruppen aus dem AD per LDAPS (`ldaps://dc.<realm>`, Implementierung `activedirectory`, CA des DC), gebunden mit dem Dienstkonto `havora-authelia`. Das Konto ist ein einfacher Domänenbenutzer ohne weitere Gruppen (Lesen darf jeder angemeldete Benutzer), sein Passwort läuft nicht ab; `apply` legt es an und setzt das Passwort über stdin, nur wenn es sich geändert hat. Passwort ändern bzw. zurücksetzen ist in Authelia aus, Passwörter verwaltet das AD.
+  - **2FA Pflicht** für alle (`default_policy: two_factor`), TOTP (SHA1, 6 Stellen, 30 s, wie die üblichen Apps) und WebAuthn. Die Einrichtung bestätigt ein Einmal-Code per Mail an die Adresse aus dem AD (`mail`); Nutzer ohne Mailadresse können keine 2FA einrichten.
+  - **admin.<domain>** nur für Mitglieder von `identity.authelia.admin_groups` (Standard `Domain Admins`), alle anderen bekommen 403.
+  - **OIDC-Provider** für die Module: Jedes Modul meldet seine Clients in `module.yaml` an (`oidc_clients`, havora-core ≥ 0.8.0), `apply` erzeugt das Client-Secret (`oidc_<id>`) und trägt den Client ein: vertraulich, Authorization Code mit PKCE (S256, Pflicht), nur die genannten Redirect-URIs, 2FA. Das Secret steht als PBKDF2-Hash in der Konfiguration. Zustimmung standardmäßig einmal je Anwendung, ein Jahr gemerkt (`consent`). Ohne Client bleibt der OIDC-Abschnitt leer.
+  - **Forward-Auth** für havora-proxy: `/api/authz/forward-auth` (Remote-User, Remote-Groups, Remote-Email, Remote-Name).
+  - **SMTP-Relay** aus `identity.authelia.smtp`. `none` heißt: TLS nicht Pflicht, STARTTLS wird genutzt, wenn das Relay es anbietet. Ohne Relay schreibt Authelia Mails nach `/srv/hv/identity/authelia/notification.txt`; `havora validate` und `apply` melden dann eine WARNUNG, `havora status` zeigt sie unter der Tabelle, `--checkmk`/`--json` setzen „Konfiguration“ auf WARN. Ein nicht erreichbares Relay verhindert den Start nicht (`disable_startup_check`).
+  - **Speicher:** SQLite im eigenen Dataset (2FA-Geräte, Zustimmungen, Sperren), Sitzungen im Speicher (ein Neustart meldet alle ab). PostgreSQL später.
+- **SAMADCON** (`havora-identity-samadcon`): Realm und DC aus der Antwortdatei (`SAMADCON_REALM`, `SAMADCON_DC_HOSTS=dc.<realm>`), keine freien Serveradressen, Anmeldung mit AD-Konto (Kerberos), LDAP mit Kerberos-Verschlüsselung bzw. LDAPS mit der CA des DC. Optionen wie upstream: alle Capabilities weg, `no-new-privileges`, tmpfs `/run/samadcon`, `/dev/shm` 64 MB; Volumes im Dataset `identity/samadcon` (`:U`, der Container läuft als UID 1000). Erreichbar nur über havora-proxy unter `admin.<domain>` (intern, Authelia davor). Abschaltbar mit `identity.samadcon.enabled: false`.
+- **Healthcheck:** Samba: LDAP und SMB-Port; Authelia: `/api/health`; SAMADCON: `/api/v1/health`. Pflichtregeln für Container erfüllt (`Notify=healthy`, `HealthOnFailure=kill`, Restart, Speichergrenzen: Samba 768M/1G, Authelia 192M/256M, SAMADCON 384M/512M).
 - **Signiertes NTP:** Nach dem Start setzt `havora-identity-samba.service` eine ACL `u:_chrony:x` auf Home, `lib` und `ntp_signd`, nur zum Durchgehen. Unter Debian 13 prüft AppArmor die Verbindung von chronyd zum Socket noch nicht; die Regel steht trotzdem, damit eine Umstellung der Feature-ABI signiertes NTP nicht still abschaltet.
 
 **VM-Test** auf `spike-zbm` (Sandbox, 2026-10-23) ✅, Realm `AD.SANDBOX.EXAMPLE.ORG`, Client `spike-client` im internen Netz. Erst mit Samba 4.22, dann mit 4.24.7: Domäne verworfen und neu provisioniert, keine Passwortzeile im Journal. Vorher lief eine 4.22-Domäne unverändert mit dem 4.24-Image an.
@@ -62,7 +109,19 @@ printf '%s\n' 'Neu1!Passwort' 'Neu1!Passwort' | samba-tool user setpassword anna
 tests/run-in-container.sh
 ```
 
-Frischer `debian:trixie`-Container: shellcheck, Paketbau mit `dpkg-buildpackage`, lintian (Fehler und Warnungen brechen ab), Installation samt `Conflicts`, pytest mit Attrappen für `runuser` und `podman`.
+Frischer `debian:trixie`-Container: shellcheck, Paketbau mit `dpkg-buildpackage`, lintian (Fehler und Warnungen brechen ab), Installation samt `Conflicts`, pytest mit Attrappen für `runuser` und `podman`. `tests/test_module.py` rendert Templates und Quadlets wie havora-core (Pflichtregeln, Namen, Ports, Authelia-Konfiguration je SMTP-Variante, OIDC-Clients, Schema, Routen).
+
+Gegen das echte havora-core (lokal, die CI darf das private Repo nicht lesen): `tests/render.py <freehold-core> <ausgabe>` rendert mit erzeugten Secrets; danach `authelia validate-config` im Image und `quadlet -dryrun` auf trixie (Podman 5.4.2).
+
+**E2E** (`tests/vm/run-e2e.sh`, als root auf dem Proxmox der Sandbox): frische VM aus der bashclub-OS-ISO, `sut-prepare.sh` aus freehold-vm (Pool, Tang, Test-Registry), Pakete havora-core/-host, havora-firewall und havora-identity, Antwortdatei `tests/vm/havora.yaml` mit Test-SMTP (`smtp-sink.py` auf der WireGuard-Adresse) und dem Test-Modul `tests/vm/oidctest` (ein OIDC-Client). Prüft mit `tests/vm/identity-e2e.py`:
+- `apply`, `apply -n` leer, Samba, Authelia und SAMADCON healthy (`havora status --json`), Checkmk grün, Authelia und SAMADCON nur auf `127.0.0.1`.
+- Dienstkonto `havora-authelia` (nur Domain Users, Passwort läuft nicht ab), AD-Nutzer mit Mailadresse.
+- Erste Anmeldung über die API von Authelia: Passwort, Einmal-Code per Mail (Test-SMTP), TOTP einrichten (RFC 6238 in Python, wie `oathtool --totp -b`), Anmeldung mit TOTP.
+- Forward-Auth: ohne Anmeldung 302 zum Portal, nur Passwort 302 (2FA Pflicht), Admin mit 2FA 200 mit `Remote-Groups`, Nicht-Admin an `admin.<domain>` 403.
+- OIDC: ohne PKCE abgewiesen (`invalid_request`), Zustimmung einmal, Code-Flow mit PKCE (S256), Token ohne `code_verifier` abgewiesen, `id_token` (iss, aud, nonce), userinfo mit Gruppen.
+- SAMADCON: Anmeldeseite, Anmeldung mit AD-Konto über die API (Kerberos), falsches Passwort abgewiesen.
+- Ohne Relay: WARNUNG in `validate`, `status` und Checkmk, Code landet in `notification.txt`; Relay zurück, alles grün.
+- SAMADCON ab- und wieder anschalten (Pod-Neustart), Neustart des Servers: alles healthy, Anmeldung mit dem gespeicherten TOTP, OIDC und SAMADCON wieder.
 
 Integrationstest von Hand auf dem Spike-DC (rootless, Samba 4.22, 2026-10-22) ✅: Installation verdrängt `python3-samba` und `samba-common-bin` (sonst nichts, `smbclient` bleibt); `samba-tool domain level show`, `testparm`, `smbstatus`, `ldbsearch -H /var/lib/samba/private/sam.ldb`, `samba-tool ntacl get <Host-Pfad>`, `wbinfo -p`, `net ads info`, `pdbedit -L`, Passwort per Pipe, Schleife mit `</dev/null`, Abweisung als Nicht-root, `man samba-tool`. Automatisiert folgt er als Szenario S10 in `freehold-vm`.
 

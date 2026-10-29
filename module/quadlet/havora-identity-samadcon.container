@@ -1,0 +1,53 @@
+# SAMADCON: Verwaltung des AD (admin.<domain>, nur intern, über havora-proxy
+# mit Authelia davor). Anmeldung in SAMADCON selbst mit AD-Konto (Kerberos).
+# Abschaltbar: identity.samadcon.enabled
+[Unit]
+Description=Havora: Verwaltung des AD (SAMADCON)
+Wants=havora-identity-samba.service
+After=havora-identity-samba.service
+ConditionPathIsMountPoint=%h/samadcon
+
+[Container]
+Image=registry.havora-it.de/havora-identity/samadcon:0.6
+ContainerName=havora-identity-samadcon
+Pod=havora-identity.pod
+# Im Pod ist der DC lokal: DNS (SRV), Kerberos und LDAP direkt
+Environment=SAMADCON_REALM={{ config.identity.realm | upper }}
+Environment=SAMADCON_DC_HOSTS=dc.{{ config.identity.realm | lower }}
+Environment=SAMADCON_ALLOW_CUSTOM_SERVERS=0
+Environment=SAMADCON_PUBLIC_HOST={{ hostname('admin') }}
+Environment=SAMADCON_PUBLIC_HTTPS_PORT=443
+# havora-proxy verbindet sich über 127.0.0.1
+Environment=SAMADCON_TRUSTED_PROXIES=127.0.0.1
+Environment=SAMADCON_DEFAULT_LANGUAGE={{ config.identity.samadcon.language }}
+# Fallback LDAPS: CA des DC (Standard ist LDAP mit Kerberos-Verschlüsselung)
+Environment=SAMADCON_LDAP_CA_FILE=/etc/samadcon/ca/samba-ca.pem
+Environment=TZ={{ config.customer.timezone }}
+# Läuft als UID 1000 im Container: U übergibt die Verzeichnisse
+Volume=%h/samadcon/tls:/etc/samadcon/tls:U
+Volume=%h/samadcon/cache:/var/cache/samadcon:U
+Volume=%h/samadcon/data:/var/lib/samadcon:U
+Volume=%h/samadcon/logs:/var/log/samadcon:U
+Volume=%h/lib/private/tls/ca.pem:/etc/samadcon/ca/samba-ca.pem:ro
+Mount=type=tmpfs,destination=/run/samadcon,tmpfs-mode=0700,tmpfs-size=8m,U=true
+ShmSize=64m
+NoNewPrivileges=true
+DropCapability=all
+HealthCmd=curl -fsS -o /dev/null http://127.0.0.1:8080/api/v1/health
+HealthInterval=30s
+HealthStartPeriod=60s
+HealthRetries=3
+Notify=healthy
+HealthOnFailure=kill
+AutoUpdate=registry
+
+[Service]
+ExecStartPre=mkdir -p %h/samadcon/tls %h/samadcon/cache %h/samadcon/data %h/samadcon/logs
+Restart=on-failure
+RestartSec=10s
+TimeoutStartSec=180
+MemoryHigh=384M
+MemoryMax=512M
+
+[Install]
+WantedBy=default.target

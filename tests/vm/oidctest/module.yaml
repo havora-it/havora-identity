@@ -1,0 +1,11 @@
+# Nur Test (E2E): optionales Modul mit einem OIDC-Client, um die Anmeldung
+# von Clients per module.yaml (oidc_clients) und den Code-Flow mit PKCE zu
+# prüfen. Liegt im Test unter /usr/share/havora/modules/oidctest/.
+name: oidctest
+package: havora-oidctest
+tier: optional
+oidc_clients:
+  - id: havora-e2e
+    name: E2E-Test
+    redirect_uris: ["https://e2e-client.{{ config.domain.primary }}/callback"]
+    scopes: [openid, profile, email, groups]

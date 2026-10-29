@@ -1,0 +1,351 @@
+#!/usr/bin/python3
+"""E2E-Prüfungen für havora-identity auf dem Testserver (als root).
+
+Spricht Authelia und SAMADCON direkt über ihre Ports auf 127.0.0.1 an, so
+wie havora-proxy (mit X-Forwarded-*). Zustand (TOTP-Secret) liegt in
+/root/identity-e2e.json, damit die Prüfung nach einem Neustart weiterläuft.
+
+Aufruf: identity-e2e.py <schritt> [optionen], Schritte siehe main().
+Ausgaben ohne Passwörter und Secrets.
+"""
+import base64
+import email
+import hashlib
+import hmac
+import http.client
+import json
+import re
+import secrets
+import ssl
+import struct
+import subprocess
+import sys
+import time
+import urllib.parse
+from pathlib import Path
+
+STATE = Path("/root/identity-e2e.json")
+SINK = Path("/root/smtp-sink")
+AUTHELIA = ("127.0.0.1", 9091)
+SAMADCON = ("127.0.0.1", 9443)
+CLIENT_ID = "havora-e2e"
+
+
+def config():
+    import yaml
+    return yaml.safe_load(Path("/var/lib/havora/havora.yaml").read_text())
+
+
+def domain():
+    return config()["domain"]["primary"]
+
+
+def state():
+    return json.loads(STATE.read_text()) if STATE.exists() else {}
+
+
+def save(**values):
+    data = state()
+    data.update(values)
+    STATE.write_text(json.dumps(data))
+    STATE.chmod(0o600)
+
+
+def fail(text):
+    print(f"FEHLER {text}")
+    sys.exit(1)
+
+
+class Session:
+    """HTTP gegen Authelia wie hinter havora-proxy: Cookies von Hand (Secure über http)."""
+
+    def __init__(self, host):
+        self.host = host
+        self.cookies = {}
+
+    def request(self, method, path, body=None, headers=None, host=None, port=AUTHELIA):
+        conn = http.client.HTTPConnection(*port, timeout=30)
+        h = {"X-Forwarded-Proto": "https", "X-Forwarded-Host": host or self.host, "Host": host or self.host,
+             "X-Forwarded-For": "10.77.0.10", "Accept": "application/json"}
+        if self.cookies:
+            h["Cookie"] = "; ".join(f"{k}={v}" for k, v in self.cookies.items())
+        if body is not None and not isinstance(body, (bytes, str)):
+            body = json.dumps(body)
+            h["Content-Type"] = "application/json"
+        h.update(headers or {})
+        conn.request(method, path, body=body, headers=h)
+        response = conn.getresponse()
+        data = response.read()
+        for name, value in response.getheaders():
+            if name.lower() == "set-cookie":
+                key, _, rest = value.partition("=")
+                self.cookies[key] = rest.split(";", 1)[0]
+        return response.status, dict((k.lower(), v) for k, v in response.getheaders()), data
+
+    def api(self, method, path, body=None, expect=200):
+        status, _, data = self.request(method, path, body)
+        if status != expect:
+            fail(f"{method} {path}: HTTP {status} {data[:300]!r}")
+        parsed = json.loads(data or b"{}")
+        if isinstance(parsed, dict) and parsed.get("status") not in (None, "OK"):
+            fail(f"{method} {path}: {parsed}")
+        return parsed.get("data", parsed) if isinstance(parsed, dict) else parsed
+
+
+def totp(secret, at=None):
+    key = base64.b32decode(secret + "=" * (-len(secret) % 8))
+    counter = int((at or time.time()) // 30)
+    digest = hmac.new(key, struct.pack(">Q", counter), hashlib.sha1).digest()
+    offset = digest[-1] & 0x0F
+    return f"{(struct.unpack('>I', digest[offset:offset + 4])[0] & 0x7FFFFFFF) % 1000000:06d}"
+
+
+def fresh_totp(secret):
+    """Code eines neuen Zeitfensters (Authelia nimmt einen Code nur einmal an)."""
+    used = state().get("totp_window")
+    while int(time.time() // 30) == used:
+        time.sleep(1)
+    save(totp_window=int(time.time() // 30))
+    return totp(secret)
+
+
+def samba(*args, stdin=None):
+    return subprocess.run(["samba-tool", *args], input=stdin, capture_output=True, text=True, check=True).stdout
+
+
+def step_users():
+    """AD-Nutzer anna (Domain Admins) und bert (normal), mit Mailadresse."""
+    d = domain()
+    users = state().get("users") or {}
+    for name, admin in (("e2e-anna", True), ("e2e-bert", False)):
+        password = users.get(name) or ("Hv-" + secrets.token_urlsafe(12) + "9a")
+        if name not in samba("user", "list"):
+            samba("user", "add", name, "--random-password", f"--mail-address={name}@{d}",
+                  f"--given-name={name}")
+        samba("user", "setpassword", name, stdin=f"{password}\n{password}\n")
+        if admin:
+            subprocess.run(["samba-tool", "group", "addmembers", "Domain Admins", name], capture_output=True)
+        users[name] = password
+    save(users=users)
+    print("OK AD-Nutzer e2e-anna (Domain Admins) und e2e-bert angelegt")
+
+
+def login(user):
+    s = Session(f"sso.{domain()}")
+    s.api("POST", "/api/firstfactor", {"username": user, "password": state()["users"][user],
+                                       "keepMeLoggedIn": False})
+    return s
+
+
+def otc_from_mail(after):
+    deadline = time.time() + 60
+    while time.time() < deadline:
+        for path in sorted(SINK.glob("*.eml")):
+            if path.name <= after:
+                continue
+            message = email.message_from_bytes(path.read_bytes())
+            for part in message.walk():
+                if part.get_content_type() == "text/plain":
+                    text = part.get_payload(decode=True).decode(errors="replace")
+                    match = re.search(r"-{20,}\s+([A-Z0-9]{6,12})\s+-{20,}", text)
+                    if match:
+                        return match.group(1), message["To"], path.name
+        time.sleep(1)
+    fail("keine Mail mit Einmal-Code im Test-SMTP")
+
+
+def step_totp(user="e2e-anna"):
+    """Erste Anmeldung: Passwort, Code per Mail (Test-SMTP), TOTP einrichten, mit TOTP anmelden."""
+    s = login(user)
+    info = s.api("GET", "/api/state")
+    if info.get("authentication_level") != 1:
+        fail(f"nach dem Passwort Stufe {info.get('authentication_level')}, erwartet 1")
+    last = max((p.name for p in SINK.glob("*.eml")), default="")
+    s.api("POST", "/api/user/session/elevation")
+    code, to, _ = otc_from_mail(last)
+    if f"{user}@" not in (to or ""):
+        fail(f"Mail an {to}, erwartet {user}@…")
+    s.api("PUT", "/api/user/session/elevation", {"otc": code})
+    key = s.api("PUT", "/api/secondfactor/totp/register", {"algorithm": "SHA1", "length": 6, "period": 30})
+    secret = key["base32_secret"]
+    s.api("POST", "/api/secondfactor/totp/register", {"token": fresh_totp(secret)})
+    save(**{f"totp_{user}": secret})
+    print(f"OK {user}: Code per Mail an {to}, TOTP eingerichtet")
+    s2 = second_factor(user)
+    print(f"OK {user}: Anmeldung mit Passwort und TOTP (Stufe {s2.api('GET', '/api/state')['authentication_level']})")
+
+
+def second_factor(user):
+    s = login(user)
+    s.api("POST", "/api/secondfactor/totp", {"token": fresh_totp(state()[f"totp_{user}"])})
+    if s.api("GET", "/api/state").get("authentication_level") != 2:
+        fail(f"{user}: nach TOTP nicht Stufe 2")
+    return s
+
+
+def forward_auth(session, host, path="/"):
+    status, headers, _ = session.request("GET", "/api/authz/forward-auth", headers={
+        "X-Forwarded-Method": "GET", "X-Forwarded-Proto": "https", "X-Forwarded-Host": host,
+        "X-Forwarded-Uri": path, "Accept": "text/html"}, host=host)
+    return status, headers
+
+
+def step_forward_auth():
+    d = domain()
+    admin = f"admin.{d}"
+    status, headers = forward_auth(Session(f"sso.{d}"), admin)
+    if status != 302 or not headers.get("location", "").startswith(f"https://sso.{d}/"):
+        fail(f"ohne Anmeldung: HTTP {status} {headers.get('location')}, erwartet 302 nach sso")
+    print(f"OK Forward-Auth ohne Anmeldung: 302 nach {headers['location'].split('?')[0]}")
+    anna = second_factor("e2e-anna")
+    status, headers = forward_auth(anna, admin)
+    if status != 200 or headers.get("remote-user") != "e2e-anna" or "Domain Admins" not in headers.get("remote-groups", ""):
+        fail(f"e2e-anna (2FA, Domain Admins): HTTP {status} {headers.get('remote-user')} {headers.get('remote-groups')}")
+    print(f"OK Forward-Auth admin.{d}: e2e-anna mit 2FA → 200, Remote-Groups enthält Domain Admins")
+    one = login("e2e-anna")
+    status, _ = forward_auth(one, admin)
+    if status not in (302, 401):
+        fail(f"e2e-anna nur mit Passwort: HTTP {status}, erwartet 302/401 (2FA Pflicht)")
+    print(f"OK Forward-Auth nur mit Passwort: HTTP {status} (2FA Pflicht)")
+
+
+def step_forward_auth_deny():
+    d = domain()
+    bert = second_factor("e2e-bert")
+    status, _ = forward_auth(bert, f"admin.{d}")
+    if status != 403:
+        fail(f"e2e-bert (keine Admin-Gruppe) an admin.{d}: HTTP {status}, erwartet 403")
+    status, _ = forward_auth(bert, f"wiki.{d}")
+    if status != 200:
+        fail(f"e2e-bert an wiki.{d}: HTTP {status}, erwartet 200")
+    print(f"OK Forward-Auth: e2e-bert an admin.{d} 403, an wiki.{d} 200")
+
+
+def authorize(s, query):
+    """Autorisierung bis zur Rückleitung an den Client; gibt (Location, Zustimmung nötig) zurück."""
+    status, headers, _ = s.request("GET", "/api/oidc/authorization?" + query)
+    location = headers.get("location", "")
+    consent = status in (302, 303) and "/consent/openid" in location
+    if consent:
+        flow = urllib.parse.parse_qs(urllib.parse.urlparse(location).query)["flow_id"][0]
+        s.api("GET", f"/api/oidc/consent?flow_id={flow}")
+        answer = s.api("POST", "/api/oidc/consent", {"flow_id": flow, "client_id": CLIENT_ID, "consent": True,
+                                                     "pre_configure": True})
+        target = urllib.parse.urlparse(answer["redirect_uri"])
+        status, headers, _ = s.request("GET", target.path + "?" + target.query)
+        location = headers.get("location", "")
+    if status not in (302, 303):
+        fail(f"Autorisierung: HTTP {status} {location[:200]}")
+    return location, consent
+
+
+def step_oidc():
+    """Code-Flow mit PKCE (S256) für den Test-Client havora-e2e aus dem Modul oidctest."""
+    d = domain()
+    redirect = f"https://e2e-client.{d}/callback"
+    client_secret = Path("/var/lib/havora/secrets/oidc_havora_e2e").read_text().strip()
+    s = second_factor("e2e-anna")
+    verifier = secrets.token_urlsafe(48)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+    nonce, oauth_state = secrets.token_urlsafe(16), secrets.token_urlsafe(16)
+    query = urllib.parse.urlencode({
+        "client_id": CLIENT_ID, "response_type": "code", "redirect_uri": redirect,
+        "scope": "openid profile email groups", "state": oauth_state, "nonce": nonce,
+        "code_challenge": challenge, "code_challenge_method": "S256"})
+    # Ohne PKCE weist Authelia ab (nach der Zustimmung, beim Ausstellen des Codes)
+    location, consent = authorize(s, re.sub(r"&code_challenge[^&]*", "", query))
+    error = urllib.parse.parse_qs(urllib.parse.urlparse(location).query).get("error", [""])[0]
+    if not location.startswith(redirect + "?") or not error or "code=" in location:
+        fail(f"Anfrage ohne PKCE: {location[:200]}")
+    print(f"OK OIDC ohne PKCE abgewiesen ({error})")
+    if consent:
+        print("OK OIDC Zustimmung erteilt (einmalig, ein Jahr gemerkt)")
+    location, consent = authorize(s, query)
+    if not location.startswith(redirect + "?"):
+        fail(f"Autorisierung: {location[:200]}")
+    params = urllib.parse.parse_qs(urllib.parse.urlparse(location).query)
+    if params.get("state") != [oauth_state] or "code" not in params:
+        fail(f"Rückleitung ohne code bzw. mit falschem state: {sorted(params)}")
+    # Token: ohne code_verifier abgewiesen, mit Verifier Tokens
+    basic = base64.b64encode(f"{CLIENT_ID}:{client_secret}".encode()).decode()
+    form = {"grant_type": "authorization_code", "code": params["code"][0], "redirect_uri": redirect}
+    status, _, data = s.request("POST", "/api/oidc/token", urllib.parse.urlencode(form), {
+        "Authorization": f"Basic {basic}", "Content-Type": "application/x-www-form-urlencoded"})
+    if status == 200:
+        fail("Token ohne code_verifier ausgestellt")
+    location, consent = authorize(s, query)
+    if consent or not location.startswith(redirect + "?"):
+        fail(f"zweite Autorisierung (Zustimmung gemerkt): Zustimmung {consent}, {location[:200]}")
+    code = urllib.parse.parse_qs(urllib.parse.urlparse(location).query)["code"][0]
+    form = {"grant_type": "authorization_code", "code": code, "redirect_uri": redirect, "code_verifier": verifier}
+    status, _, data = s.request("POST", "/api/oidc/token", urllib.parse.urlencode(form), {
+        "Authorization": f"Basic {basic}", "Content-Type": "application/x-www-form-urlencoded"})
+    if status != 200:
+        fail(f"Token: HTTP {status} {data[:300]!r}")
+    tokens = json.loads(data)
+    payload = tokens["id_token"].split(".")[1]
+    claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+    if claims.get("aud") not in (CLIENT_ID, [CLIENT_ID]) or claims.get("nonce") != nonce:
+        fail(f"id_token: aud {claims.get('aud')}, nonce passt {claims.get('nonce') == nonce}")
+    if claims.get("iss") != f"https://sso.{d}":
+        fail(f"id_token: iss {claims.get('iss')}")
+    status, _, data = s.request("GET", "/api/oidc/userinfo", headers={"Authorization": f"Bearer {tokens['access_token']}"})
+    info = json.loads(data) if status == 200 else {}
+    if info.get("preferred_username") != "e2e-anna" or "Domain Admins" not in info.get("groups", []):
+        fail(f"userinfo: HTTP {status} {info}")
+    print(f"OK OIDC Code-Flow mit PKCE: id_token (iss {claims['iss']}, aud {CLIENT_ID}), userinfo "
+          f"{info['preferred_username']} {info.get('email')}, Gruppen {', '.join(info['groups'])}")
+
+
+def step_samadcon():
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    host = f"admin.{domain()}"
+
+    def request(method, path, body=None):
+        conn = http.client.HTTPSConnection(*SAMADCON, timeout=90, context=ctx)
+        headers = {"Host": host, "Content-Type": "application/json", "X-Forwarded-For": "10.77.0.10"}
+        conn.request(method, path, body=json.dumps(body) if body is not None else None, headers=headers)
+        response = conn.getresponse()
+        return response.status, response.read()
+
+    status, data = request("GET", "/")
+    if status != 200 or b"<html" not in data.lower():
+        fail(f"SAMADCON-Seite: HTTP {status}")
+    print(f"OK SAMADCON-Anmeldeseite unter https://127.0.0.1:{SAMADCON[1]}/ (für {host})")
+    status, data = request("POST", "/api/v1/auth/login", {"username": "e2e-anna",
+                                                          "password": state()["users"]["e2e-anna"]})
+    if status != 200:
+        fail(f"SAMADCON-Anmeldung e2e-anna: HTTP {status} {data[:300]!r}")
+    answer = json.loads(data)
+    print(f"OK SAMADCON-Anmeldung mit AD-Konto (Kerberos): {answer.get('principal')}, "
+          f"DC {answer.get('domain', {}).get('dc_hostname')}")
+    status, data = request("POST", "/api/v1/auth/login", {"username": "e2e-anna", "password": "falsch-Passwort-1"})  # gitleaks:allow (absichtlich falsch)
+    if status == 200:
+        fail("SAMADCON nimmt ein falsches Passwort an")
+    print(f"OK SAMADCON weist falsches Passwort ab (HTTP {status})")
+
+
+def step_service_account():
+    out = samba("user", "show", "havora-authelia", "--attributes=memberOf,userAccountControl,description")
+    if "memberOf" in out:
+        fail(f"havora-authelia ist Mitglied weiterer Gruppen: {out}")
+    flags = int(re.search(r"userAccountControl: (\d+)", out).group(1))
+    if not flags & 0x10000:
+        fail("havora-authelia: Passwort läuft ab (DONT_EXPIRE_PASSWORD fehlt)")
+    print("OK Dienstkonto havora-authelia: nur Domain Users, Passwort läuft nicht ab")
+
+
+def main():
+    steps = {"users": step_users, "totp": step_totp, "forward-auth": step_forward_auth,
+             "forward-auth-deny": step_forward_auth_deny, "oidc": step_oidc, "samadcon": step_samadcon,
+             "service-account": step_service_account,
+             "login": lambda: print("OK Anmeldung mit TOTP: Stufe "
+                                    f"{second_factor('e2e-anna').api('GET', '/api/state')['authentication_level']}"),
+             "totp-bert": lambda: step_totp("e2e-bert")}
+    steps[sys.argv[1]]()
+
+
+if __name__ == "__main__":
+    main()

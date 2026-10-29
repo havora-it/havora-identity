@@ -1,0 +1,18 @@
+# Von havora verwaltet (Modul identity) – nicht von Hand ändern.
+{% if config.identity.samadcon.enabled -%}
+# SAMADCON an der Wurzel von {{ hostname('admin') }} (nur intern, die Site
+# schützt havora-proxy), Anmeldung über Authelia davor; in SAMADCON selbst
+# meldet man sich mit dem AD-Konto an.
+handle {
+	import havora-auth
+	# SAMADCON spricht nur HTTPS mit selbst signiertem Zertifikat; der Weg
+	# führt ausschließlich über 127.0.0.1
+	reverse_proxy https://127.0.0.1:9443 {
+		transport http {
+			tls_insecure_skip_verify
+		}
+	}
+}
+{% else -%}
+# SAMADCON abgeschaltet (identity.samadcon.enabled: false)
+{% endif -%}

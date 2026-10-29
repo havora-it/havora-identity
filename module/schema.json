@@ -29,6 +29,109 @@
           ],
           "default": "2016",
           "description": "Domänen- und Gesamtstruktur-Funktionsebene"
+        },
+        "authelia": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Anmeldung, SSO (OIDC) und 2FA mit Authelia unter sso.<domain.primary> (Adresse übersteuerbar mit domain.hostnames.sso). Nutzer und Gruppen aus dem AD, 2FA (TOTP oder WebAuthn) Pflicht für alle.",
+          "properties": {
+            "smtp": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "host",
+                "sender"
+              ],
+              "description": "SMTP-Relay für Mails von Authelia (Codes zur Einrichtung der 2FA, Hinweise). Fehlt es, landen sie in /srv/hv/identity/authelia/notification.txt (validate und status warnen).",
+              "properties": {
+                "host": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9.:-]+$",
+                  "description": "Name oder IP-Adresse des Relays"
+                },
+                "port": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535,
+                  "description": "Standard: 587 (starttls), 465 (tls), 25 (none)"
+                },
+                "encryption": {
+                  "enum": [
+                    "starttls",
+                    "tls",
+                    "none"
+                  ],
+                  "default": "starttls",
+                  "description": "starttls (Submission), tls (SMTPS) oder none (nur für ein Relay im internen Netz)"
+                },
+                "username": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "password": {
+                  "type": "string",
+                  "pattern": "^secret:[a-z0-9_]+$",
+                  "description": "Verweis auf secrets.yaml, z. B. secret:smtp_password"
+                },
+                "sender": {
+                  "type": "string",
+                  "minLength": 3,
+                  "description": "Absender, z. B. \"Anmeldung <sso@example.org>\""
+                }
+              }
+            },
+            "admin_groups": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "default": [
+                "Domain Admins"
+              ],
+              "description": "AD-Gruppen, deren Mitglieder die Verwaltung unter admin.<domain> (SAMADCON) erreichen; alle anderen weist Authelia ab"
+            },
+            "consent": {
+              "enum": [
+                "pre-configured",
+                "explicit",
+                "implicit"
+              ],
+              "default": "pre-configured",
+              "description": "Zustimmung bei OIDC-Anmeldungen an Modulen: pre-configured (einmal je Anwendung, ein Jahr gemerkt), explicit (jedes Mal), implicit (nie fragen)"
+            },
+            "log_level": {
+              "enum": [
+                "error",
+                "warn",
+                "info",
+                "debug"
+              ],
+              "default": "info"
+            }
+          }
+        },
+        "samadcon": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Verwaltung des AD mit SAMADCON unter admin.<domain.primary> (nur WireGuard und interne Netze, Authelia davor; Adresse übersteuerbar mit domain.hostnames.admin). Anmeldung in SAMADCON mit AD-Konto.",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "default": true,
+              "description": "false: Container abgeschaltet, Daten bleiben"
+            },
+            "language": {
+              "enum": [
+                "de",
+                "en"
+              ],
+              "default": "de",
+              "description": "Sprache der Oberfläche, solange niemand eine wählt"
+            }
+          }
         }
       }
     },
