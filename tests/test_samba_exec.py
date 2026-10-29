@@ -30,6 +30,10 @@ FAKE_RUNUSER_USER=$user exec "$@"
 
 PODMAN_STUB = """#!/usr/bin/python3
 import json, os, sys
+# container exists: nur die Container aus FAKE_CONTAINERS (Standard: alle)
+if sys.argv[1:3] == ["container", "exists"]:
+    known = os.environ.get("FAKE_CONTAINERS")
+    sys.exit(0 if known is None or sys.argv[3] in known.split() else 1)
 json.dump({
     "argv": sys.argv[1:],
     "user": os.environ.get("FAKE_RUNUSER_USER"),
@@ -69,10 +73,10 @@ def env(tmp_path, service_user):
     DEFAULTS.unlink(missing_ok=True)
 
 
-def run(cmd, env, **kw):
+def run(cmd, env, extra=None, **kw):
     return subprocess.run(
         [str(c) for c in cmd],
-        env={"PATH": env["PATH"]},
+        env={"PATH": env["PATH"], **(extra or {})},
         capture_output=True,
         text=True,
         **({"stdin": subprocess.DEVNULL} if "input" not in kw else {}),
@@ -84,7 +88,7 @@ def test_symlink_ruft_werkzeug_im_container(env, service_user):
     r = run([env["links"] / "samba-tool", "user", "list"], env)
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout)
-    assert out["argv"] == ["exec", "-i", "samba-dc", "samba-tool", "user", "list"]
+    assert out["argv"] == ["exec", "-i", "havora-identity-samba", "samba-tool", "user", "list"]
     assert out["user"] == "hv-identity"
     assert out["runtime"] == f"/run/user/{service_user}"
     # ohne Session-Bus fiele Podman auf cgroupfs zurück, exec scheiterte (VM-Test)
@@ -129,6 +133,22 @@ def test_nicht_root_wird_abgewiesen(env):
 def test_defaults_ueberschreiben_container(env):
     DEFAULTS.write_text("HAVORA_IDENTITY_CONTAINER=dc1\n")
     r = run([env["links"] / "smbstatus"], env)
+    assert json.loads(r.stdout)["argv"][:3] == ["exec", "-i", "dc1"]
+
+
+def test_uebergang_alter_containername(env):
+    # Nach dem Paket-Update, vor havora apply: Container heißt noch samba-dc
+    r = run([env["links"] / "smbstatus"], env, extra={"FAKE_CONTAINERS": "samba-dc"})
+    assert json.loads(r.stdout)["argv"][:3] == ["exec", "-i", "samba-dc"]
+    # Gibt es beide (sollte nicht vorkommen), gilt der neue Name
+    r = run([env["links"] / "smbstatus"], env, extra={"FAKE_CONTAINERS": "samba-dc havora-identity-samba"})
+    assert json.loads(r.stdout)["argv"][:3] == ["exec", "-i", "havora-identity-samba"]
+
+
+def test_defaults_ohne_uebergang(env):
+    # Eigener Name in /etc/default: keine Rückfallebene
+    DEFAULTS.write_text("HAVORA_IDENTITY_CONTAINER=dc1\n")
+    r = run([env["links"] / "smbstatus"], env, extra={"FAKE_CONTAINERS": "samba-dc"})
     assert json.loads(r.stdout)["argv"][:3] == ["exec", "-i", "dc1"]
 
 
