@@ -1,3 +1,28 @@
+havora-identity (0.5.0) unstable; urgency=medium
+
+  * Neu: Authelia (havora-identity-authelia, Image havora-identity/authelia
+    4.39): Anmeldung mit AD-Konto per LDAPS über das Dienstkonto
+    havora-authelia (nur lesen, Passwort aus dem Secret authelia_ldap, von
+    apply angelegt), 2FA Pflicht für alle (TOTP, WebAuthn), OIDC-Provider
+    für die Clients der Module (module.yaml: oidc_clients, vertraulich,
+    Code-Flow mit PKCE S256, exakte Redirect-URIs), Forward-Auth für
+    havora-proxy, SQLite im Dataset identity/authelia.
+  * SMTP-Relay aus der Antwortdatei (identity.authelia.smtp: Host, Port,
+    starttls|tls|none, Benutzer, Passwort aus secrets.yaml, Absender).
+    Ohne Relay landen Mails in einer Datei; validate und status warnen.
+  * Neu: SAMADCON (havora-identity-samadcon, Image havora-identity/samadcon
+    0.6) zur Verwaltung des AD, Realm und DC aus der Antwortdatei,
+    Anmeldung mit AD-Konto (Kerberos); abschaltbar mit
+    identity.samadcon.enabled.
+  * Pod havora-identity: Samba, Authelia und SAMADCON teilen ein Netz, der
+    DC ist für beide lokal. Ports wie bisher, dazu 127.0.0.1:9091
+    (Authelia) und 127.0.0.1:9443 (SAMADCON) für havora-proxy.
+  * Adressen sso.<domain> und admin.<domain> (domain.hostnames), admin nur
+    für die Gruppen aus identity.authelia.admin_groups.
+  * Braucht havora-core >= 0.8.0 (oidc_clients, notices, Pods).
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Thu, 29 Oct 2026 21:00:00 +0100
+
 havora-identity (0.4.0) unstable; urgency=medium
 
   * Namensschema havora-<dienst>-<komponente> (Entscheidung 2026-10-29):
