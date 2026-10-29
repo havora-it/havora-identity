@@ -1,3 +1,15 @@
+havora-identity (0.4.0) unstable; urgency=medium
+
+  * Namensschema havora-<dienst>-<komponente> (Entscheidung 2026-10-29):
+    Quadlets, Units und Container heißen havora-identity-samba bzw.
+    havora-identity-samba-provision statt samba-dc bzw. samba-provision.
+  * Image registry.havora-it.de/havora-identity/samba:4.24 statt
+    havora-samba:4.24.
+  * Umstieg: havora apply ersetzt die alten Units und Container, die Daten
+    bleiben. Bis dahin findet havora-samba-exec den DC noch als samba-dc.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Thu, 29 Oct 2026 12:00:00 +0100
+
 havora-identity (0.3.0) unstable; urgency=medium
 
   * Produkt heißt jetzt Havora Workspace (ADR 0022); das Repo behält den
