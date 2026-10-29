@@ -55,12 +55,13 @@ files:
     dest: "{{ home }}/provision.env"
     mode: "0600"
     owner: hv-identity
-  # Passwort des Dienstkontos für havora-identity-samba-accounts
+  # Passwort des Dienstkontos für havora-identity-samba-accounts; der Lauf
+  # gehört zum Start von Authelia
   - template: accounts.env.j2
     dest: "{{ home }}/accounts.env"
     mode: "0600"
     owner: hv-identity
-    reload: [havora-identity-samba-accounts.service]
+    reload: [havora-identity-authelia.service]
     restart: true
   - template: authelia/configuration.yml.j2
     dest: "{{ home }}/authelia/configuration.yml"

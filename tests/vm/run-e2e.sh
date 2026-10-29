@@ -14,6 +14,10 @@
 #   smtp-sink.py, oidctest/module.yaml (aus tests/vm), sut-prepare.sh und
 #   bashclub-os-sut.sh (aus freehold-vm/proxmox)
 # VMID, IP, MAC, PORT: Test-VM und Port des Antwortdatei-Servers
+# ALT=<verzeichnis mit *.deb>: Umstieg prüfen. Erst den alten Stand
+#   (z. B. havora-identity 0.4.0 ohne Pod) installieren, anwenden und einen
+#   AD-Nutzer anlegen, dann auf <eingabe> aktualisieren; der DC muss mit
+#   denselben Daten weiterlaufen
 set -u
 input=$1
 keep=${2:-}
@@ -21,6 +25,7 @@ vmid=${VMID:-9310}
 ip=${IP:-10.91.0.210}
 mac=${MAC:-52:54:00:91:02:10}
 infra=10.91.0.20
+alt=${ALT:-}
 failed=0
 out=/tmp/e2e-identity-$vmid
 ssh_opts="-o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5"
@@ -70,11 +75,26 @@ thp=$(infra "sudo tang-show-keys" | head -1)
 disk=$(sut "ls /dev/disk/by-id/ | grep -m1 'drive-scsi1$'")
 scp $ssh_opts -q "$input"/*.deb "$input/havora.yaml" "$input/secrets.yaml" "$input/sut-prepare.sh" \
 	"$input/identity-e2e.py" "$input/smtp-sink.py" "root@$ip:/root/"
-sut "mkdir -p /usr/share/havora/modules/oidctest"
-scp $ssh_opts -q "$input/oidctest/module.yaml" "root@$ip:/usr/share/havora/modules/oidctest/module.yaml"
 check "Installer-Ersatz (rpool/hv, Tang, Test-Registry)" sut "sh /root/sut-prepare.sh /dev/disk/by-id/$disk http://$infra $thp $infra"
 sut "sed -i 's/__TANG_THP__/$thp/' /root/havora.yaml && install -m 0600 /root/havora.yaml /root/secrets.yaml /var/lib/havora/"
+if [ -n "$alt" ]; then
+	echo "== Umstieg: alter Stand aus $alt"
+	sut "mkdir -p /root/alt"
+	scp $ssh_opts -q "$alt"/*.deb "root@$ip:/root/alt/"
+	# Der alte Stand kennt identity.authelia und oidctest nicht (identity
+	# steht am Ende der Antwortdatei)
+	sut "sed -e '/^identity:/,\$d' -e 's/optional: \\[oidctest\\]/optional: []/' /root/havora.yaml >/root/havora.alt.yaml && install -m 0600 /root/havora.alt.yaml /var/lib/havora/havora.yaml"
+	check "Alter Stand: Pakete installieren" sut "DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -qq -y /root/alt/*.deb"
+	check "Alter Stand: havora apply" sut "havora apply"
+	check "Alter Stand: AD-Nutzer e2e-umstieg anlegen" sut "samba-tool user add e2e-umstieg --random-password >/dev/null && samba-tool user show e2e-umstieg --attributes=objectGUID | grep '^objectGUID:' >/root/e2e-umstieg.guid && test -s /root/e2e-umstieg.guid"
+	[ "$failed" -eq 0 ] || { echo "== Abbruch: alter Stand gescheitert ($failed Fehler)"; exit 1; }
+	sut "install -m 0600 /root/havora.yaml /var/lib/havora/havora.yaml"
+fi
 check "Pakete installieren" sut "DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -qq -y /root/*.deb"
+# Test-Modul mit OIDC-Client (erst nach dem alten Stand: dessen havora-core
+# kennt oidc_clients als Objekte nicht)
+sut "mkdir -p /usr/share/havora/modules/oidctest"
+scp $ssh_opts -q "$input/oidctest/module.yaml" "root@$ip:/usr/share/havora/modules/oidctest/module.yaml"
 [ "$failed" -eq 0 ] || { echo "== Abbruch: Aufbau gescheitert ($failed Fehler)"; exit 1; }
 
 echo "== Einrichtung"
@@ -82,12 +102,16 @@ check "havora validate ohne Warnung zu SMTP" sh -c "ssh $ssh_opts root@$ip 'havo
 check "havora apply" sut "havora apply"
 check "Idempotenz: apply -n leer" sut "havora apply -n | grep -qx 'Keine Änderungen.'"
 check "Samba, Authelia, SAMADCON healthy (havora status --json)" healthy "samba authelia samadcon"
+if [ -n "$alt" ]; then
+	check "Umstieg: AD-Nutzer e2e-umstieg mit derselben objectGUID" sut "samba-tool user show e2e-umstieg --attributes=objectGUID | grep '^objectGUID:' | cmp - /root/e2e-umstieg.guid"
+	check "Umstieg: Samba im Pod havora-identity" sut "runuser -u hv-identity -- env XDG_RUNTIME_DIR=/run/user/\$(id -u hv-identity) podman inspect havora-identity-samba --format '{{.PodName}}' | grep -qx havora-identity"
+fi
 sut "havora status" >"$out-status.txt" 2>&1
 sed 's/^/       /' "$out-status.txt"
 check "Status (Checkmk) nichts WARN/CRIT" sut "! /usr/lib/check_mk_agent/local/havora | grep -E '^[123] '"
 check "Ports: Authelia und SAMADCON nur auf 127.0.0.1" sut "ss -Htlnp | grep -E ':(9091|9443) ' | awk '{print \$4}' | sort | tr '\\n' ' ' | grep -qx '127.0.0.1:9091 127.0.0.1:9443 '"
 check "Authelia von außen nicht erreichbar" infra "! timeout 5 bash -c '</dev/tcp/$ip/9091'"
-check "OIDC-Client des Moduls oidctest in Authelia, Secret als Hash" sut "grep -q 'client_id: havora-e2e' /srv/hv/identity/authelia/configuration.yml && grep -q 'client_secret: \"\$pbkdf2-sha512\$' /srv/hv/identity/authelia/configuration.yml && test \$(stat -c %a /srv/hv/identity/authelia/configuration.yml) = 600"
+check "OIDC-Client des Moduls oidctest in Authelia, Secret als Hash" sut "grep -q 'client_id: havora-e2e' /srv/hv/identity/authelia/configuration.yml && grep -qF 'client_secret: \"\$pbkdf2-sha512\$' /srv/hv/identity/authelia/configuration.yml && test \$(stat -c %a /srv/hv/identity/authelia/configuration.yml) = 600"
 sut "systemd-run --unit=e2e-smtp-sink python3 /root/smtp-sink.py 10.77.0.1 1025 /root/smtp-sink" >/dev/null 2>&1
 
 echo "== Authelia"

@@ -1,5 +1,7 @@
-# Dienstkonten im AD (havora-authelia), bei jedem Start von Authelia:
+# Dienstkonten im AD (havora-authelia), vor jedem Start von Authelia:
 # anlegen bzw. Passwort aus dem Secret setzen, nur wenn es sich geändert hat.
+# Ohne RemainAfterExit: Authelia zieht den Lauf bei jedem Start erneut an
+# (Requires=), ein Neustart dieses Dienstes startet Authelia nicht neu.
 [Unit]
 Description=Havora: Dienstkonten im AD
 Requires=havora-identity-samba.service
@@ -19,5 +21,4 @@ Exec=/usr/local/sbin/havora-accounts
 
 [Service]
 Type=oneshot
-RemainAfterExit=yes
 TimeoutStartSec=120
