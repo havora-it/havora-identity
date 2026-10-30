@@ -1,6 +1,6 @@
 havora-identity (0.7.0) unstable; urgency=medium
 
-  * Authelia: öffentliche OIDC-Clients (public, havora-core >= 0.12.0)
+  * Authelia: öffentliche OIDC-Clients (public, havora-core >= 0.10.1)
     ohne client_secret, token_endpoint_auth_method none, nur PKCE; für
     die Web-Oberfläche und die Apps von OpenCloud (havora-cloud).
   * Authelia: Claim groups bzw. Remote-Groups enthält für jeden Nutzer
