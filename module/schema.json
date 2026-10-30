@@ -42,7 +42,7 @@
                 "host",
                 "sender"
               ],
-              "description": "SMTP-Relay für Mails von Authelia (Codes zur Einrichtung der 2FA, Hinweise). Fehlt es, landen sie in /srv/hv/identity/authelia/notification.txt (validate und status warnen).",
+              "description": "Veraltet (ab havora-identity 0.8.0): stattdessen der gemeinsame Abschnitt smtp auf oberster Ebene, Absender unter smtp.senders.identity. Gilt in der Übergangszeit weiter und hat Vorrang vor smtp (validate und status warnen). SMTP-Relay für Mails von Authelia (Codes zur Einrichtung der 2FA, Hinweise).",
               "properties": {
                 "host": {
                   "type": "string",

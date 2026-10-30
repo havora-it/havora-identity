@@ -38,7 +38,44 @@ CLIENTS = [{"id": "bulwark", "name": "Webmail", "module": "mail", "secret": "oid
 RULES = ("Notify=healthy", "HealthOnFailure=kill", "Restart=on-failure", "RestartSec=", "MemoryHigh=", "MemoryMax=")
 
 
-def env(directory, config, clients):
+ACCOUNTS = [{"name": "mail", "module": "mail", "user": "havora-ldap-mail", "secret": "ldap_mail",
+             "dn": "CN=havora-ldap-mail,CN=Users,DC=ad,DC=muster,DC=de"},
+            {"name": "cloud", "module": "cloud", "user": "havora-ldap-cloud", "secret": "ldap_cloud",
+             "dn": "CN=havora-ldap-cloud,CN=Users,DC=ad,DC=muster,DC=de"}]
+
+
+def split_sender(text):
+    """Wie havora.render.split_sender (havora-core 0.10.3)."""
+    match = re.fullmatch(r'\s*"?(.*?)"?\s*<([^<>]+)>\s*', text)
+    return (match.group(1).strip(), match.group(2).strip()) if match else ("", text.strip())
+
+
+def smtp_helper(config, module="identity"):
+    """Nachbau von smtp() aus havora-core 0.10.3 (Renderer._smtp)."""
+    def smtp(override=None, fallback=None, name=None):
+        shared = config.get("smtp")
+        relay, source = ((override, "override") if override else (shared, "smtp") if shared
+                         else (fallback, "fallback") if fallback else (None, None))
+        if relay is None:
+            return None
+        encryption = relay.get("encryption", "starttls")
+        if source == "smtp" and module in relay.get("senders", {}):
+            sender_name, address = split_sender(relay["senders"][module])
+        else:
+            sender_name, address = split_sender(relay.get("sender") or f"noreply@{config['domain']['primary']}")
+            if name and source != "override":
+                sender_name = name
+        password = relay.get("password")
+        return {"source": source, "host": relay["host"],
+                "port": relay.get("port") or {"starttls": 587, "tls": 465, "none": 25}[encryption],
+                "encryption": encryption, "username": relay.get("username"),
+                "password": f"geheim-{password[7:]}" if password else None,
+                "sender": f"{sender_name} <{address}>" if sender_name else address,
+                "sender_name": sender_name, "sender_address": address}
+    return smtp
+
+
+def env(directory, config, clients, accounts=ACCOUNTS):
     def hostname(name):
         return f"{config['domain']['hostnames'].get(name, name)}.{config['domain']['primary']}"
 
@@ -48,13 +85,15 @@ def env(directory, config, clients):
     e.filters["network"] = lambda v: str(ipaddress.ip_interface(v).network)
     e.filters["pbkdf2_sha512"] = lambda v: f"$pbkdf2-sha512$310000$salz${v}"
     e.globals.update(config=config, facts=FACTS, module=META, home="/srv/hv/identity", hostname=hostname,
-                     secret=lambda name: f"geheim-{name}", oidc_clients=clients)
+                     secret=lambda name: f"geheim-{name}", oidc_clients=clients, ldap_accounts=accounts,
+                     smtp=smtp_helper(config))
     return e
 
 
-def render(name, config=None, clients=CLIENTS, quadlet=False):
+def render(name, config=None, clients=CLIENTS, quadlet=False, accounts=ACCOUNTS):
     config = config or CONFIG
-    return env(MODULE / ("quadlet" if quadlet else "templates"), config, clients).get_template(name).render()
+    directory = MODULE / ("quadlet" if quadlet else "templates")
+    return env(directory, config, clients, accounts).get_template(name).render()
 
 
 def condition(text, config):
@@ -193,13 +232,51 @@ def test_smtp_port_and_without_login():
     assert "username" not in smtp and "password" not in smtp
 
 
+def notice(path):
+    (entry,) = [n for n in META["notices"] if n["path"] == path]
+    return entry
+
+
 def test_without_relay_filesystem_and_notice():
     config = with_smtp(remove=True)
     notifier = authelia(config)["notifier"]
     assert notifier["filesystem"] == {"filename": "/config/notification.txt"} and "smtp" not in notifier
-    (notice,) = META["notices"]
-    assert notice["path"] == "identity/authelia/smtp"
-    assert condition(notice["when"], config) and not condition(notice["when"], CONFIG)
+    missing = notice("smtp")
+    assert missing.get("level", "warning") == "warning"
+    assert condition(missing["when"], config) and not condition(missing["when"], CONFIG)
+    assert not condition(missing["when"], dict(config, smtp={"host": "relay"}))
+
+
+SHARED = {"host": "relay.example.net", "encryption": "tls", "username": "havora",
+          "password": "secret:relay_password", "sender": "Kanzlei <noreply@muster.de>"}
+
+
+def test_shared_smtp():
+    """Gemeinsamer Abschnitt smtp (havora-core 0.10.3): Name des Moduls vor der Adresse aus sender."""
+    config = dict(with_smtp(remove=True), smtp=SHARED)
+    smtp = authelia(config)["notifier"]["smtp"]
+    assert smtp["address"] == "submissions://relay.example.net:465"
+    assert smtp["username"] == "havora" and smtp["password"] == "geheim-relay_password"
+    assert smtp["sender"] == "Anmeldung <noreply@muster.de>"
+    assert smtp["tls"]["server_name"] == "relay.example.net"
+    config["smtp"] = dict(SHARED, senders={"identity": "Login <sso@muster.de>"})
+    assert authelia(config)["notifier"]["smtp"]["sender"] == "Login <sso@muster.de>"
+    # ohne Absender: noreply@<domain>
+    config["smtp"] = {"host": "relay.example.net"}
+    smtp = authelia(config)["notifier"]["smtp"]
+    assert smtp["sender"] == "Anmeldung <noreply@muster.de>" and "username" not in smtp
+
+
+def test_legacy_smtp_wins_and_warns():
+    """identity.authelia.smtp gilt in der Übergangszeit weiter, mit Hinweis "veraltet"."""
+    config = dict(CONFIG, smtp=SHARED)
+    smtp = authelia(config)["notifier"]["smtp"]
+    assert smtp["address"] == "submission://smtp.example.net:587"
+    assert smtp["sender"] == "Anmeldung <sso@muster.de>"
+    old = notice("identity/authelia/smtp")
+    assert old.get("level", "warning") == "warning" and "veraltet" in old["message"]
+    assert condition(old["when"], CONFIG) and not condition(old["when"], with_smtp(remove=True))
+    assert not condition(notice("smtp")["when"], CONFIG)
 
 
 def test_oidc_clients():
@@ -232,6 +309,25 @@ def test_public_client_without_secret():
     assert clients[0]["public"] is False
 
 
+def test_users_filter_without_service_accounts():
+    """Dienstkonten (havora-authelia, havora-ldap-*) melden sich nie an Authelia an."""
+    f = authelia()["authentication_backend"]["ldap"]["users_filter"]
+    assert f.startswith("(&(|({username_attribute}={input})({mail_attribute}={input}))(sAMAccountType=805306368)")
+    assert f.endswith("(!(memberOf=CN=havora-service-accounts,CN=Users,DC=ad,DC=muster,DC=de)))")
+    assert f.count("(") == f.count(")")
+
+
+def test_ldap_accounts_file():
+    entry = next(e for e in META["files"] if e["template"] == "ldap-accounts.j2")
+    assert entry["mode"] == "0600" and entry["dest"] == "{{ home }}/ldap-accounts"
+    assert entry["reload"] == ["havora-identity-authelia.service"] and entry["restart"] is True
+    lines = [line for line in render("ldap-accounts.j2").splitlines() if not line.startswith("#")]
+    assert lines == ["havora-ldap-mail geheim-ldap_mail", "havora-ldap-cloud geheim-ldap_cloud"]
+    assert [line for line in render("ldap-accounts.j2", accounts=[]).splitlines() if not line.startswith("#")] == []
+    quadlet = render("havora-identity-samba-accounts.container", quadlet=True)
+    assert "Volume=%h/ldap-accounts:/etc/havora/ldap-accounts:ro" in quadlet
+
+
 def test_groups_filter_domain_users():
     """Domain Users (primäre Gruppe, nicht in member) für jeden Nutzer im Claim groups."""
     f = authelia()["authentication_backend"]["ldap"]["groups_filter"]
@@ -251,7 +347,7 @@ def test_accounts_env_and_no_secret_in_quadlets():
 
 def test_secret_files_private():
     private = {e["template"] for e in META["files"] if e.get("mode") == "0600"}
-    assert {"authelia/configuration.yml.j2", "accounts.env.j2", "provision.env.j2"} <= private
+    assert {"authelia/configuration.yml.j2", "accounts.env.j2", "provision.env.j2", "ldap-accounts.j2"} <= private
 
 
 def test_schema():
