@@ -62,6 +62,12 @@ authentication_backend:
     base_dn: {{ base_dn }}
     user: CN=havora-authelia,CN=Users,{{ base_dn }}
     password: {{ secret('authelia_ldap') | tojson }}
+    # Gruppen wie die Vorgabe von Authelia (member, Sicherheits- und
+    # Verteilergruppen), dazu "Domain Users" für jeden Nutzer: Im AD ist sie
+    # die primäre Gruppe (primaryGroupID 513) und steht deshalb nicht in
+    # member. Module können so "alle AD-Nutzer" an der Gruppe erkennen
+    # (OpenCloud: Rolle user aus dem Claim groups).
+    groups_filter: '(&(|(member={dn})(cn=Domain Users))(|(sAMAccountType=268435456)(sAMAccountType=536870912)))'
 
 access_control:
   # 2FA Pflicht für alle
@@ -149,8 +155,13 @@ identity_providers:
       # Modul {{ client.module }}
       - client_id: {{ client.id }}
         client_name: {{ client.name | tojson }}
+{%- if client.public | default(false) %}
+        # Öffentlicher Client (Browser, App): ohne Secret, nur PKCE
+        public: true
+{%- else %}
         client_secret: {{ secret(client.secret) | pbkdf2_sha512 | tojson }}
         public: false
+{%- endif %}
         authorization_policy: two_factor
 {%- if authelia.consent == 'pre-configured' %}
         consent_mode: pre-configured
