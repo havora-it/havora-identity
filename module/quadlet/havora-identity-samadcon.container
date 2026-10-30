@@ -10,6 +10,8 @@ ConditionPathIsMountPoint=%h/samadcon
 [Container]
 Image=registry.havora-it.de/havora-identity/samadcon:0.6
 ContainerName=havora-identity-samadcon
+# Ausgabe ins Journal (havora logs), ausdrücklich statt Vorgabe aus containers.conf
+LogDriver=journald
 Pod=havora-identity.pod
 # Im Pod ist der DC lokal: DNS (SRV), Kerberos und LDAP direkt
 Environment=SAMADCON_REALM={{ config.identity.realm | upper }}

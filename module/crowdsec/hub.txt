@@ -1,0 +1,5 @@
+# Hub-Einträge des Moduls (havora-crowdsec sync installiert fehlende):
+# <typ> <name>, typ: collections | parsers | scenarios | postoverflows | contexts
+# Authelia: Parser LePresidente/authelia-logs, Szenarien
+# LePresidente/authelia-bf und LePresidente/authelia-bf_user-enum
+collections LePresidente/authelia

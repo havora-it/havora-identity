@@ -5,7 +5,8 @@
 # lokale Nutzer des Hosts: provision ohne --adminpass (Samba erzeugt ein
 # Zufallspasswort), danach setpassword über stdin. Die Zeile mit dem
 # Zufallspasswort gelangt nicht ins Journal.
-# Werte aus der Umgebung (Quadlet): REALM DOMAIN HOST_IP LEVEL FORWARDER ADMINPASS
+# Werte aus der Umgebung (Quadlet): REALM DOMAIN PRIMARY_DOMAIN HOST_IP LEVEL
+# FORWARDER ADMINPASS
 set -eu
 
 conf=/var/lib/samba/provision-smb.conf
@@ -26,4 +27,8 @@ rm -f "$log"
 
 printf '%s\n%s\n' "$ADMINPASS" "$ADMINPASS" |
 	samba-tool user setpassword administrator --configfile="$conf" >/dev/null
+# Eingerichtete Domain für die Prüfung scripts/check-domain (validate,
+# apply): Domain, Realm und NetBIOS-Name lassen sich danach nicht ändern
+printf 'REALM=%s\nDOMAIN=%s\nPRIMARY_DOMAIN=%s\n' "$REALM" "$DOMAIN" "$PRIMARY_DOMAIN" \
+	>/var/lib/samba/havora-domain
 echo "Domäne $REALM angelegt, Administrator-Passwort gesetzt"
