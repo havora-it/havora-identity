@@ -1,0 +1,94 @@
+#!/usr/bin/python3
+"""Domain, Realm und NetBIOS-Name nach der Einrichtung unveränderlich.
+
+Prüfung für havora validate und apply (module.yaml: checks): wirksame
+Konfiguration als JSON auf stdin, Home des Dienstnutzers in HAVORA_HOME.
+
+Samba legt Realm und NetBIOS-Namen bei der Provisionierung fest. Ändert
+die Antwortdatei sie danach, schriebe apply sie nur in smb.conf, sam.ldb
+bliebe beim alten Stand und der DC liefe nicht mehr. Der eingerichtete
+Realm kommt aus der Datenbank selbst (Partitionen unter
+private/sam.ldb.d), ersatzweise aus der Konfiguration der Provisionierung
+(provision-smb.conf); die Domain aus havora-domain, das die
+Provisionierung schreibt (fehlt bei älteren Einrichtungen).
+"""
+
+import json
+import os
+import re
+import sys
+
+MESSAGE = ("Die Domain kann nach der Einrichtung nicht geändert werden, "
+           "der Server muss neu aufgesetzt werden.")
+
+
+def domain_partition(names):
+    """DC=AD,DC=EXAMPLE,DC=ORG.ldb → AD.EXAMPLE.ORG (kürzeste reine DC-Partition)."""
+    realms = []
+    for name in names:
+        if not name.endswith(".ldb"):
+            continue
+        parts = name[:-4].split(",")
+        if all(p.upper().startswith("DC=") and len(p) > 3 for p in parts):
+            realms.append(".".join(p[3:] for p in parts).upper())
+    # DomainDnsZones und ForestDnsZones liegen unterhalb der Domäne
+    return min(realms, key=len) if realms else None
+
+
+def read_kv(path, sep):
+    """Schlüssel/Werte aus smb.conf (sep '=') bzw. einer env-Datei."""
+    values = {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                m = re.match(r"\s*([A-Za-z_ ]+?)\s*" + re.escape(sep) + r"\s*(.*?)\s*$", line)
+                if m:
+                    values[m.group(1).lower()] = m.group(2)
+    except OSError:
+        pass
+    return values
+
+
+def provisioned(lib):
+    """(realm, quelle, netbios, domain) der Einrichtung; None, solange keine sam.ldb existiert."""
+    if not os.path.exists(os.path.join(lib, "private", "sam.ldb")):
+        return None
+    try:
+        realm = domain_partition(os.listdir(os.path.join(lib, "private", "sam.ldb.d")))
+        source = "sam.ldb"
+    except OSError:
+        realm = None
+    conf = read_kv(os.path.join(lib, "provision-smb.conf"), "=")
+    if realm is None and conf.get("realm"):
+        realm, source = conf["realm"].upper(), "provision-smb.conf"
+    marker = read_kv(os.path.join(lib, "havora-domain"), "=")
+    netbios = marker.get("domain") or conf.get("workgroup")
+    return realm, source if realm else None, netbios, marker.get("primary_domain")
+
+
+def main():
+    home = os.environ.get("HAVORA_HOME") or "/srv/hv/identity"
+    found = provisioned(os.path.join(home, "lib"))
+    if found is None:
+        return 0
+    realm, source, netbios, primary = found
+    config = json.load(sys.stdin)
+    identity = config.get("identity") or {}
+    changed = []
+    if primary and primary.lower() != config["domain"]["primary"].lower():
+        changed.append(f"Domain eingerichtet {primary}, Antwortdatei {config['domain']['primary']} (domain.primary)")
+    want = (identity.get("realm") or "").upper()
+    if realm and want and realm != want:
+        changed.append(f"Realm eingerichtet {realm} ({source}), Antwortdatei {want} (identity.realm)")
+    want = (identity.get("netbios_domain") or "").upper()
+    if netbios and want and netbios.upper() != want:
+        changed.append(f"NetBIOS-Name eingerichtet {netbios.upper()}, Antwortdatei {want} "
+                       "(identity.netbios_domain, Standard aus customer.id)")
+    if not changed:
+        return 0
+    print(MESSAGE, "; ".join(changed) + ".")
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
