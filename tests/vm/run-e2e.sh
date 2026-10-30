@@ -81,16 +81,16 @@ if [ -n "$alt" ]; then
 	echo "== Umstieg: alter Stand aus $alt"
 	sut "mkdir -p /root/alt"
 	scp $ssh_opts -q "$alt"/*.deb "root@$ip:/root/alt/"
-	# Der alte Stand kennt identity.authelia und oidctest nicht (identity
-	# steht am Ende der Antwortdatei)
-	sut "sed -e '/^identity:/,\$d' -e 's/optional: \\[oidctest\\]/optional: []/' /root/havora.yaml >/root/havora.alt.yaml && install -m 0600 /root/havora.alt.yaml /var/lib/havora/havora.yaml"
+	# Der alte Stand kennt smtp und oidctest nicht (smtp steht am Ende der
+	# Antwortdatei)
+	sut "sed -e '/^smtp:/,\$d' -e 's/optional: \\[oidctest\\]/optional: []/' /root/havora.yaml >/root/havora.alt.yaml && install -m 0600 /root/havora.alt.yaml /var/lib/havora/havora.yaml"
 	check "Alter Stand: Pakete installieren" sut "DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -qq -y /root/alt/*.deb"
 	check "Alter Stand: havora apply" sut "havora apply"
 	check "Alter Stand: AD-Nutzer e2e-umstieg anlegen" sut "samba-tool user add e2e-umstieg --random-password >/dev/null && samba-tool user show e2e-umstieg --attributes=objectGUID | grep '^objectGUID:' >/root/e2e-umstieg.guid && test -s /root/e2e-umstieg.guid"
 	[ "$failed" -eq 0 ] || { echo "== Abbruch: alter Stand gescheitert ($failed Fehler)"; exit 1; }
 	sut "install -m 0600 /root/havora.yaml /var/lib/havora/havora.yaml"
 fi
-check "Pakete installieren" sut "DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -qq -y /root/*.deb"
+check "Pakete installieren" sut "DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -qq -y /root/*.deb ldap-utils"
 # Test-Modul mit OIDC-Client (erst nach dem alten Stand: dessen havora-core
 # kennt oidc_clients als Objekte nicht)
 sut "mkdir -p /usr/share/havora/modules/oidctest"
@@ -98,7 +98,7 @@ scp $ssh_opts -q "$input/oidctest/module.yaml" "root@$ip:/usr/share/havora/modul
 [ "$failed" -eq 0 ] || { echo "== Abbruch: Aufbau gescheitert ($failed Fehler)"; exit 1; }
 
 echo "== Einrichtung"
-check "havora validate ohne Warnung zu SMTP" sh -c "ssh $ssh_opts root@$ip 'havora validate' 2>&1 | tee /dev/stderr | grep -q '^OK' && ! ssh $ssh_opts root@$ip 'havora validate' 2>&1 | grep -q 'identity/authelia/smtp'"
+check "havora validate ohne Warnung zu SMTP" sh -c "ssh $ssh_opts root@$ip 'havora validate' 2>&1 | tee /dev/stderr | grep -q '^OK' && ! ssh $ssh_opts root@$ip 'havora validate' 2>&1 | grep -E -q ' (smtp|identity/authelia/smtp):'"
 check "havora apply" sut "havora apply"
 check "Idempotenz: apply -n leer" sut "havora apply -n | grep -qx 'Keine Änderungen.'"
 check "Samba, Authelia, SAMADCON healthy (havora status --json)" healthy "samba authelia samadcon"
@@ -116,6 +116,7 @@ sut "systemd-run --unit=e2e-smtp-sink python3 /root/smtp-sink.py 10.77.0.1 1025 
 
 echo "== Authelia"
 check "Dienstkonto havora-authelia" e2e service-account
+check "LDAP-Lesekonto havora-ldap-e2e (oidctest): lesen, nicht schreiben, keine Anmeldung" e2e ldap-account e2e
 check "AD-Nutzer anlegen" e2e users
 check "Erste Anmeldung: Passwort, Code per Mail, TOTP einrichten, Anmeldung mit TOTP" e2e totp
 check "TOTP für e2e-bert" e2e totp-bert
@@ -128,10 +129,10 @@ check "SAMADCON: Anmeldeseite, Anmeldung mit AD-Konto" e2e samadcon
 
 echo "== Ohne SMTP-Relay"
 sut "cp /var/lib/havora/havora.yaml /root/havora.yaml.mit-relay"
-answers 'del d["identity"]["authelia"]["smtp"]'
-check "validate warnt (identity/authelia/smtp)" sh -c "ssh $ssh_opts root@$ip 'havora validate' 2>&1 | grep -q '^WARNUNG identity/authelia/smtp: kein SMTP-Relay'"
+answers 'del d["smtp"]'
+check "validate warnt (smtp)" sh -c "ssh $ssh_opts root@$ip 'havora validate' 2>&1 | grep -q '^WARNUNG smtp: kein SMTP-Relay'"
 check "apply ohne Relay" sut "havora apply"
-check "status zeigt den Hinweis, Checkmk WARN" sut "havora status | grep -q 'WARNUNG identity/authelia/smtp' && /usr/lib/check_mk_agent/local/havora | grep -q '^1 \"Havora Konfiguration\".*Hinweis: identity/authelia/smtp'"
+check "status zeigt den Hinweis, Checkmk WARN" sut "havora status | grep -q 'WARNUNG smtp' && /usr/lib/check_mk_agent/local/havora | grep -q '^1 \"Havora Konfiguration\".*Hinweis: smtp'"
 check "status --json: Konfiguration WARN" sut "havora status --json | python3 -c 'import json,sys; d=json.load(sys.stdin); c=[x for x in d[\"checks\"] if x[\"id\"]==\"config\"][0]; sys.exit(c[\"state\"]!=1)'"
 check "Code landet in notification.txt" sut "python3 -c '
 import sys; sys.path.insert(0, \"/root\")
@@ -150,6 +151,13 @@ answers 'd["identity"]["samadcon"]["enabled"] = True'
 check "apply: SAMADCON wieder da" sut "havora apply"
 check "Samba, Authelia, SAMADCON healthy" healthy "samba authelia samadcon"
 check "Anmeldung mit TOTP nach Pod-Neustart" e2e login
+check "Idempotenz: apply -n leer" sut "havora apply -n | grep -qx 'Keine Änderungen.'"
+
+echo "== LDAP-Lesekonto: Modul ab- und wieder an"
+check "module disable oidctest" sut "havora module disable oidctest"
+check "havora-ldap-e2e deaktiviert, Bind abgewiesen" e2e ldap-disabled e2e
+check "module enable oidctest" sut "havora module enable oidctest"
+check "havora-ldap-e2e wieder aktiv, lesen ja, schreiben nein" e2e ldap-account e2e
 check "Idempotenz: apply -n leer" sut "havora apply -n | grep -qx 'Keine Änderungen.'"
 
 echo "== Neustart"

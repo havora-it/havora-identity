@@ -1,0 +1,8 @@
+# Von havora verwaltet (havora-identity) – nicht von Hand ändern.
+# LDAP-Lesekonten der aktiven Module (module.yaml: ldap_accounts) mit
+# Passwort; liest havora-identity-samba-accounts (scripts/accounts). Andere
+# havora-ldap-* deaktiviert es. Enthält Secrets (0600).
+{% for account in ldap_accounts -%}
+# Modul {{ account.module }}
+{{ account.user }} {{ secret(account.secret) }}
+{% endfor -%}

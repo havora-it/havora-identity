@@ -1,36 +1,108 @@
 #!/bin/sh
 # Dienstkonten im AD (im Container havora-identity-samba-accounts, vor
-# Authelia). Legt havora-authelia an, setzt das Passwort aus dem Secret
-# authelia_ldap und lässt es nie ablaufen. Das Konto ist ein einfacher
-# Domänenbenutzer ohne weitere Gruppen: Lesen darf jeder angemeldete
-# Benutzer, mehr braucht Authelia nicht (Passwort ändern und zurücksetzen
-# ist in Authelia abgeschaltet).
+# Authelia):
 #
-# Das Passwort steht nie auf einer Kommandozeile (setpassword über stdin).
-# Gesetzt wird es nur, wenn es sich geändert hat: Ein Prüfwert (SHA-256)
-# liegt neben der Datenbank, sonst stiege pwdLastSet bei jedem Start.
-# Werte aus der Umgebung (Quadlet): AUTHELIA_PASSWORD
+# - havora-authelia für Authelia, Passwort aus dem Secret authelia_ldap
+# - havora-ldap-<name> je Modul mit ldap_accounts in module.yaml
+#   (havora-core >= 0.10.3), Passwörter aus den Secrets ldap_<name>; die
+#   Liste rendert havora apply nach /srv/hv/identity/ldap-accounts
+#
+# Jedes Konto ist ein einfacher Domänenbenutzer: Lesen darf jeder
+# angemeldete Benutzer, mehr braucht kein Dienst. Dazu:
+# - Passwort läuft nie ab (setexpiry --noexpiry)
+# - Mitglied der Gruppe havora-service-accounts; Authelia lässt deren
+#   Mitglieder nicht anmelden, Module schließen sie ebenso aus
+# - keine Anmeldung an Diensten: Authelia (und mit ihm alle Module per
+#   OIDC) schließt die Gruppe aus. userWorkstations taugt dafür nicht: Samba
+#   prüft es auch beim LDAP-Bind (Fehler 531, im E2E gesehen)
+# - darf das eigene Konto nicht ändern: verweigerte Schreibrechte für SELF
+#   (Standard im AD: Telefon, Adresse u. ä. am eigenen Konto)
+#
+# havora-ldap-*, die kein aktives Modul mehr nennt, werden deaktiviert (nicht
+# gelöscht); nennt ein Modul sie wieder, werden sie wieder aktiviert.
+#
+# Passwörter stehen nie auf einer Kommandozeile (setpassword über stdin).
+# Gesetzt wird ein Passwort nur, wenn es sich geändert hat: Ein Prüfwert
+# (SHA-256) liegt neben der Datenbank, sonst stiege pwdLastSet bei jedem Start.
+# Werte aus der Umgebung (Quadlet): AUTHELIA_PASSWORD; Liste der Lesekonten
+# in der Datei LDAP_ACCOUNTS (Zeilen "<konto> <passwort>", # für Kommentare)
 set -eu
 
 db=/var/lib/samba/private/sam.ldb
-user=havora-authelia
 mark=/var/lib/samba/private/havora-accounts
+list=${LDAP_ACCOUNTS:-/etc/havora/ldap-accounts}
+group=havora-service-accounts
 mkdir -p "$mark"
 chmod 0700 "$mark"
 
-if ! samba-tool user show "$user" -H "$db" >/dev/null 2>&1; then
-	samba-tool user add "$user" --random-password -H "$db" \
-		--description="Havora: Dienstkonto für Authelia (LDAP, nur lesen)" >/dev/null
-	rm -f "$mark/$user"
-	echo "Dienstkonto $user angelegt"
+tool() { samba-tool "$@" -H "$db"; }
+
+# attribute <konto> <attribut>: Wert aus sam.ldb (leer, wenn nicht gesetzt);
+# LDIF bricht lange Zeilen um (Fortsetzung mit Leerzeichen)
+attribute() {
+	ldbsearch -H "$db" "(sAMAccountName=$1)" "$2" |
+		awk -v key="$2: " '/^ / { if (on) value = value substr($0, 2); next }
+			{ on = index($0, key) == 1; if (on) value = substr($0, length(key) + 1) }
+			END { print value }'
+}
+
+if ! tool group show "$group" >/dev/null 2>&1; then
+	tool group add "$group" --description="Havora: Dienstkonten (keine Anmeldung an Diensten)" >/dev/null
+	echo "Gruppe $group angelegt"
 fi
 
-sum=$(printf '%s' "$AUTHELIA_PASSWORD" | sha256sum | cut -d' ' -f1)
-if [ "$(cat "$mark/$user" 2>/dev/null)" != "$sum" ]; then
-	printf '%s\n%s\n' "$AUTHELIA_PASSWORD" "$AUTHELIA_PASSWORD" |
-		samba-tool user setpassword "$user" -H "$db" >/dev/null
-	echo "$sum" >"$mark/$user"
-	echo "Passwort von $user gesetzt"
+# account <konto> <passwort> <beschreibung>
+account() {
+	user=$1
+	password=$2
+	if ! tool user show "$user" >/dev/null 2>&1; then
+		tool user add "$user" --random-password --description="$3" >/dev/null
+		rm -f "$mark/$user"
+		echo "Dienstkonto $user angelegt"
+	fi
+	sum=$(printf '%s' "$password" | sha256sum | cut -d' ' -f1)
+	if [ "$(cat "$mark/$user" 2>/dev/null)" != "$sum" ]; then
+		printf '%s\n%s\n' "$password" "$password" | tool user setpassword "$user" >/dev/null
+		echo "$sum" >"$mark/$user"
+		echo "Passwort von $user gesetzt"
+	fi
+	tool user setexpiry "$user" --noexpiry >/dev/null
+	if ! tool group listmembers "$group" | grep -qx "$user"; then
+		tool group addmembers "$group" "$user" >/dev/null
+		echo "$user in $group aufgenommen"
+	fi
+	dn=$(attribute "$user" dn)
+	# Verweigert für SELF: Eigenschaften schreiben (WP), geprüfte Schreibrechte
+	# (SW), erweiterte Rechte (CR, u. a. Passwort ändern). Nur einmal je Konto
+	if [ ! -e "$mark/$user.acl" ]; then
+		tool dsacl set --objectdn="$dn" --sddl='(D;;WPSWCR;;;PS)' >/dev/null
+		touch "$mark/$user.acl"
+		echo "$user: eigenes Konto schreibgeschützt"
+	fi
+	# Deaktiviert (Modul war aus): wieder aktivieren
+	if [ $(($(attribute "$user" userAccountControl) & 2)) -ne 0 ]; then
+		tool user enable "$user" >/dev/null
+		echo "Dienstkonto $user wieder aktiviert"
+	fi
+}
+
+account havora-authelia "$AUTHELIA_PASSWORD" "Havora: Dienstkonto für Authelia (LDAP, nur lesen)"
+
+wanted=" "
+if [ -f "$list" ]; then
+	while read -r user password; do
+		case $user in havora-ldap-*) ;; *) continue ;; esac
+		account "$user" "$password" "Havora: LDAP-Lesekonto des Moduls ${user#havora-ldap-}"
+		wanted="$wanted$user "
+	done <"$list"
 fi
-samba-tool user setexpiry "$user" --noexpiry -H "$db" >/dev/null
+
+# Konten ohne aktives Modul deaktivieren
+for user in $(ldbsearch -H "$db" '(sAMAccountName=havora-ldap-*)' sAMAccountName | sed -n 's/^sAMAccountName: //p'); do
+	case $wanted in *" $user "*) continue ;; esac
+	if [ $(($(attribute "$user" userAccountControl) & 2)) -eq 0 ]; then
+		tool user disable "$user" >/dev/null
+		echo "Dienstkonto $user deaktiviert (kein aktives Modul nennt es)"
+	fi
+done
 echo "Dienstkonten aktuell"

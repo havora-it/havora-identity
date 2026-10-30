@@ -68,6 +68,10 @@ authentication_backend:
     # member. Module können so "alle AD-Nutzer" an der Gruppe erkennen
     # (OpenCloud: Rolle user aus dem Claim groups).
     groups_filter: '(&(|(member={dn})(cn=Domain Users))(|(sAMAccountType=268435456)(sAMAccountType=536870912)))'
+    # Vorgabe von Authelia für activedirectory, ohne Dienstkonten (Gruppe
+    # havora-service-accounts: havora-authelia, havora-ldap-*). Sie melden
+    # sich nur per LDAP an, nie an Authelia
+    users_filter: '(&(|({username_attribute}={input})({mail_attribute}={input}))(sAMAccountType=805306368)(!(userAccountControl:1.2.840.113556.1.4.803:=2))(!(pwdLastSet=0))(|(!(accountExpires=*))(accountExpires=0)(accountExpires>={date-time:microsoft-nt}))(!(memberOf=CN=havora-service-accounts,CN=Users,{{ base_dn }})))'
 
 access_control:
   # 2FA Pflicht für alle
@@ -103,31 +107,32 @@ storage:
 notifier:
   # Ein nicht erreichbares Relay soll die Anmeldung nicht verhindern
   disable_startup_check: true
-{%- if authelia.smtp is defined %}
-{%- set smtp = authelia.smtp %}
-{%- set scheme = {'starttls': 'submission', 'tls': 'submissions', 'none': 'smtp'}[smtp.encryption] %}
-{%- set port = smtp.port | default({'starttls': 587, 'tls': 465, 'none': 25}[smtp.encryption]) %}
+{#- Gemeinsames Relay (smtp, havora-core >= 0.10.3); identity.authelia.smtp
+    ist veraltet, gilt aber in der Übergangszeit weiter und hat Vorrang -#}
+{%- set relay = smtp(override=authelia.get('smtp'), name='Anmeldung') %}
+{%- if relay %}
+{%- set scheme = {'starttls': 'submission', 'tls': 'submissions', 'none': 'smtp'}[relay.encryption] %}
   smtp:
-    address: {{ scheme }}://{{ smtp.host }}:{{ port }}
-{%- if smtp.username is defined %}
-    username: {{ smtp.username | tojson }}
+    address: {{ scheme }}://{{ relay.host }}:{{ relay.port }}
+{%- if relay.username %}
+    username: {{ relay.username | tojson }}
 {%- endif %}
-{%- if smtp.password is defined %}
-    password: {{ secret(smtp.password[7:]) | tojson }}
+{%- if relay.password %}
+    password: {{ relay.password | tojson }}
 {%- endif %}
-    sender: {{ smtp.sender | tojson }}
+    sender: {{ relay.sender | tojson }}
     identifier: {{ sso }}
     subject: {{ ('[' ~ config.customer.name ~ '] {title}') | tojson }}
-{%- if smtp.encryption == 'none' %}
+{%- if relay.encryption == 'none' %}
     # Ohne Pflicht zu TLS; bietet das Relay STARTTLS an, wird es genutzt
     disable_require_tls: true
 {%- else %}
     tls:
-      server_name: {{ smtp.host }}
+      server_name: {{ relay.host }}
       minimum_version: TLS1.2
 {%- endif %}
 {%- else %}
-  # Kein SMTP-Relay (identity.authelia.smtp): Codes und Hinweise landen in
+  # Kein SMTP-Relay (smtp): Codes und Hinweise landen in
   # /srv/hv/identity/authelia/notification.txt (havora validate warnt)
   filesystem:
     filename: /config/notification.txt

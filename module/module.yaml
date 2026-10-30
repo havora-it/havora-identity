@@ -37,13 +37,21 @@ secrets:
   - {name: authelia_oidc_jwk, type: rsa, bits: 2048}
 healthchecks: [havora-identity-samba, havora-identity-authelia, havora-identity-samadcon]
 notices:
-  - when: "'smtp' not in config.identity.authelia"
-    path: identity/authelia/smtp
+  - when: "config.smtp is not defined and 'smtp' not in config.identity.authelia"
+    path: smtp
     message: >-
       kein SMTP-Relay angegeben: Authelia verschickt keine Mails. Die Codes
       für die Einrichtung der 2FA landen in /srv/hv/identity/authelia/notification.txt
-      und müssen von Hand weitergegeben werden. Relay unter
-      identity.authelia.smtp eintragen
+      und müssen von Hand weitergegeben werden. Relay im gemeinsamen
+      Abschnitt smtp eintragen
+  # Übergangszeit (Entscheidung 2026-10-30): das alte Feld gilt weiter
+  - when: "'smtp' in config.identity.authelia"
+    path: identity/authelia/smtp
+    message: >-
+      veraltet: identity.authelia.smtp bitte in den gemeinsamen Abschnitt
+      smtp (oberste Ebene der Antwortdatei) verschieben, Absendername dort
+      unter smtp.senders.identity. Bis dahin gilt das alte Feld weiter und
+      hat Vorrang vor smtp
 # Domain, Realm und NetBIOS-Name stehen mit der Provisionierung fest
 # (sam.ldb); eine Änderung in der Antwortdatei weisen validate und apply ab
 checks:
@@ -64,6 +72,15 @@ files:
   # gehört zum Start von Authelia
   - template: accounts.env.j2
     dest: "{{ home }}/accounts.env"
+    mode: "0600"
+    owner: hv-identity
+    reload: [havora-identity-authelia.service]
+    restart: true
+  # LDAP-Lesekonten aller aktiven Module (ldap_accounts, havora-core >=
+  # 0.10.3) mit Passwort; ebenso vor dem Start von Authelia angelegt bzw.
+  # deaktiviert
+  - template: ldap-accounts.j2
+    dest: "{{ home }}/ldap-accounts"
     mode: "0600"
     owner: hv-identity
     reload: [havora-identity-authelia.service]

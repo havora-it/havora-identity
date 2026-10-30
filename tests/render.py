@@ -23,7 +23,7 @@ import yaml  # noqa: E402
 from havora import secretgen  # noqa: E402
 from havora.check import active_modules, check  # noqa: E402
 from havora.modules import load_modules  # noqa: E402
-from havora.plan import oidc_clients  # noqa: E402
+from havora.plan import ldap_accounts, oidc_clients  # noqa: E402
 from havora.render import Renderer  # noqa: E402
 from havora.schema import compose  # noqa: E402
 from havora.secretstore import SecretStore  # noqa: E402
@@ -48,14 +48,16 @@ if not result.ok:
 active = active_modules(result.config, modules)
 store = SecretStore(work / "state", secrets)
 clients = oidc_clients(active, result.config, FACTS, store)
+accounts = ldap_accounts(active, result.config, FACTS, store)
 for module in active.values():
     wanted = module.meta["secrets"] + [{"name": c["secret"], "type": "password"}
                                        for c in clients if c["module"] == module.name]
+    wanted += [{"name": a["secret"], "type": "password"} for a in accounts if a["module"] == module.name]
     for s in wanted:
         if store.get(s["name"]) is None:
             store.put(s["name"], secretgen.generate(s["type"], s.get("bits")))
 module = modules["identity"]
-renderer = Renderer(module, result.config, FACTS, store, clients)
+renderer = Renderer(module, result.config, FACTS, store, clients, accounts)
 out.mkdir(parents=True, exist_ok=True)
 for entry in module.meta["files"]:
     target = out / "files" / renderer.expression(entry["dest"]).lstrip("/")

@@ -34,13 +34,12 @@ users:
 # oidctest: Test-Modul mit OIDC-Client (tests/vm/oidctest)
 modules: {optional: [oidctest]}
 backup: {zsync: {enabled: false}}
-identity:
-  authelia:
-    smtp:
-      # Test-SMTP (smtp-sink.py) auf wg0 des Servers
-      host: 10.77.0.1
-      port: 1025
-      encryption: none
-      username: havora
-      password: secret:smtp_password
-      sender: "Anmeldung <sso@e2e.example.org>"
+# Gemeinsames Relay (havora-core >= 0.10.3): Test-SMTP (smtp-sink.py) auf
+# wg0 des Servers
+smtp:
+  host: 10.77.0.1
+  port: 1025
+  encryption: none
+  username: havora
+  password: secret:smtp_password
+  senders: {identity: "Anmeldung <sso@e2e.example.org>"}
