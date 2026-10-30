@@ -1,4 +1,7 @@
-{% set addresses = ["127.0.0.1", facts.service_ip, facts.wireguard_ip] | unique | list -%}
+{#- Samba nur auf 127.0.0.1 und der Dienst-Adresse (intern, nie öffentlich);
+    Pakete an andere interne Adressen (wg0, weitere Netzwerkkarten) leitet
+    nftables per DNAT hierher um (templates/identity.nft.j2) -#}
+{% set addresses = ["127.0.0.1", facts.service_ip] | unique | list -%}
 # Gemeinsames Netz von havora-identity: Samba, Authelia und SAMADCON teilen
 # einen Netz-Namespace. Für Authelia und SAMADCON ist der DC damit lokal
 # (DNS, Kerberos, LDAPS ohne Umweg über den Host).

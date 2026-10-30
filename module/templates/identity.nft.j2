@@ -1,19 +1,26 @@
 # Erzeugt von havora (havora-identity) – nicht von Hand ändern.
 # Samba AD nur intern: WireGuard und access.internal_networks (CLAUDE.md).
-{% set addresses = ["127.0.0.1", facts.service_ip, facts.wireguard_ip] | unique | list -%}
-# Podman veröffentlicht die hohen Ports auf {{ addresses | join(", ") }};
-# die Standardports leitet nftables dorthin um.
+{% set target = facts.service_ip -%}
+# Podman veröffentlicht die hohen Ports nur auf 127.0.0.1 und der
+# Dienst-Adresse {{ target }}, nie auf einer öffentlichen Adresse. Die
+# Standardports leitet nftables per DNAT auf die Dienst-Adresse um, gleich an
+# welcher eigenen Adresse ein Paket ankommt (wg0, zweite Netzwerkkarte im
+# LAN). Nur IPv4: intern gibt es vorerst nur IPv4.
 {% set tcp = "53 : 10053, 88 : 10088, 135 : 10135, 389 : 10389, 445 : 10445, 464 : 10464, 636 : 10636, 3268 : 13268, 3269 : 13269" -%}
 {% set udp = "53 : 10053, 88 : 10088, 389 : 10389, 464 : 10464" -%}
+{#- Woher Samba erreichbar ist: dieselben Bedingungen wie die Kette internal
+    der Host-Firewall. Eine spätere Auswahl der Netzwerkkarten käme als
+    weiterer Eintrag dazu, z. B. 'iifname { "eth1", "eth2" }' -#}
+{% set sources = ["iifname @internal_ifaces", "ip saddr @internal_v4"] -%}
 add element inet host internal_tcp { 53, 88, 135, 389, 445, 464, 636, 3268, 3269, 50000-50100 }
 add element inet host internal_udp { 53, 88, 389, 464 }
 
 # Von außen: nur über interne Schnittstellen bzw. aus internen Netzen
-add rule inet host nat_prerouting iifname @internal_ifaces fib daddr type local redirect to :tcp dport map { {{ tcp }} }
-add rule inet host nat_prerouting iifname @internal_ifaces fib daddr type local redirect to :udp dport map { {{ udp }} }
-add rule inet host nat_prerouting ip saddr @internal_v4 fib daddr type local redirect to :tcp dport map { {{ tcp }} }
-add rule inet host nat_prerouting ip saddr @internal_v4 fib daddr type local redirect to :udp dport map { {{ udp }} }
-
+{% for source in sources -%}
+add rule inet host nat_prerouting {{ source }} meta nfproto ipv4 fib daddr type local dnat ip to {{ target }} : tcp dport map { {{ tcp }} }
+add rule inet host nat_prerouting {{ source }} meta nfproto ipv4 fib daddr type local dnat ip to {{ target }} : udp dport map { {{ udp }} }
+add rule inet host nat_prerouting {{ source }} meta nfproto ipv4 fib daddr type local tcp dport 50000-50100 dnat ip to {{ target }}
+{% endfor %}
 # Vom Server selbst (Authelia, Stalwart): redirect führt auf 127.0.0.1, dort
 # veröffentlicht Podman ebenfalls. Loopback bleibt ausgenommen, sonst landete
 # z. B. ein lokaler Resolver auf 127.0.0.53 bei Samba.
