@@ -102,14 +102,20 @@ def test_quadlet_rules_and_names(entry):
         assert re.search(r"^Image=registry\.havora-it\.de/havora-identity/[a-z]+:\d+\.\d+$", content, re.MULTILINE)
     # PublishPort nur auf 127.0.0.1 bzw. internen Adressen (CI-Lint in freehold-ci)
     for value in re.findall(r"^PublishPort=(.*)$", content, re.MULTILINE):
-        assert value.split(":")[0] in ("127.0.0.1", FACTS["service_ip"], FACTS["wireguard_ip"]), value
+        assert value.split(":")[0] in ("127.0.0.1", FACTS["service_ip"]), value
+    # Ausgabe ausdrücklich ins Journal (CrowdSec, havora logs)
+    if ext == "container":
+        assert setting(content, "LogDriver") == "journald"
 
 
 def test_pod_ports():
     pod = render("havora-identity.pod", quadlet=True)
     ports = re.findall(r"^PublishPort=(.*)$", pod, re.MULTILINE)
     assert "127.0.0.1:9091:9091/tcp" in ports and "127.0.0.1:9443:8443/tcp" in ports
-    assert "10.91.0.210:10389:389/tcp" in ports and "10.77.0.1:10636:636/tcp" in ports
+    assert "10.91.0.210:10389:389/tcp" in ports and "10.91.0.210:10636:636/tcp" in ports
+    # Nur 127.0.0.1 und die Dienst-Adresse; wg0 und weitere Netzwerkkarten per DNAT
+    assert {p.split(":")[0] for p in ports} == {"127.0.0.1", "10.91.0.210"}
+    assert "127.0.0.1:10445:445/tcp" in ports and "10.91.0.210:50000-50100:50000-50100/tcp" in ports
     assert setting(pod, "Network") == "pasta:-a,10.91.0.210,--map-host-loopback,169.254.1.3"
     assert setting(pod, "DNS") == "127.0.0.1"
     off = copy.deepcopy(CONFIG)
@@ -258,3 +264,50 @@ def test_proxy_routes():
     off = copy.deepcopy(CONFIG)
     off["identity"]["samadcon"]["enabled"] = False
     assert "handle" not in render("proxy-admin.caddy.j2", off)
+
+
+def test_firewall_dnat_to_service_ip():
+    """Samba über jede interne Schnittstelle: DNAT auf die Dienst-Adresse statt redirect."""
+    nft = render("identity.nft.j2")
+    rules = [line for line in nft.splitlines() if line.startswith("add rule inet host nat_prerouting")]
+    assert len(rules) == 6
+    for rule in rules:
+        assert " meta nfproto ipv4 fib daddr type local " in rule
+        assert "dnat ip to 10.91.0.210" in rule and "redirect" not in rule
+        assert rule.split(" nat_prerouting ")[1].startswith(("iifname @internal_ifaces ", "ip saddr @internal_v4 "))
+    assert any(": tcp dport map { 53 : 10053," in r and "445 : 10445" in r for r in rules)
+    assert any(": udp dport map { 53 : 10053, 88 : 10088" in r for r in rules)
+    assert any("tcp dport 50000-50100 dnat ip to 10.91.0.210" in r for r in rules)
+    # vom Server selbst weiter per redirect auf 127.0.0.1
+    output = [line for line in nft.splitlines() if line.startswith("add rule inet host nat_output")]
+    assert len(output) == 2 and all("ip daddr != 127.0.0.0/8" in r and "redirect" in r for r in output)
+    # nie aus öffentlichen Quellen: alle Regeln hängen an internen Schnittstellen bzw. Netzen
+    assert "public" not in nft
+
+
+def test_check_domain_registered():
+    (entry,) = META["checks"]
+    assert entry == {"run": "scripts/check-domain", "path": "identity/realm"}
+    script = MODULE / entry["run"]
+    assert script.is_file() and script.stat().st_mode & 0o111
+    provision = render("havora-identity-samba-provision.container", quadlet=True)
+    assert "Environment=PRIMARY_DOMAIN=muster.de" in provision
+    assert "/var/lib/samba/havora-domain" in (MODULE / "scripts" / "provision").read_text()
+
+
+def test_crowdsec_authelia():
+    """Erfassung von Authelia aus dem Journal für die Hub-Collection LePresidente/authelia."""
+    lines = [line for line in (MODULE / "crowdsec" / "hub.txt").read_text().splitlines()
+             if line and not line.startswith("#")]
+    assert lines == ["collections LePresidente/authelia"]
+    entry = next(e for e in META["files"] if e["template"] == "acquis.yaml.j2")
+    assert entry["dest"] == "/etc/crowdsec/acquis.d/havora-identity.yaml"
+    assert entry["reload"] == ["crowdsec.service"]
+    assert condition(entry["when"], dict(CONFIG, crowdsec={})) and not condition(entry["when"], CONFIG)
+    acquis = yaml.safe_load(render("acquis.yaml.j2"))
+    assert acquis == {"source": "journalctl", "journalctl_filter": ["CONTAINER_NAME=havora-identity-authelia"],
+                      "labels": {"type": "syslog"}}
+    authelia_unit = render("havora-identity-authelia.container", quadlet=True)
+    # Der Parser LePresidente/authelia-logs erwartet das Programm authelia
+    assert setting(authelia_unit, "LogOpt") == "tag=authelia"
+    assert authelia()["log"]["format"] == "text"

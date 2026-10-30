@@ -44,6 +44,11 @@ notices:
       für die Einrichtung der 2FA landen in /srv/hv/identity/authelia/notification.txt
       und müssen von Hand weitergegeben werden. Relay unter
       identity.authelia.smtp eintragen
+# Domain, Realm und NetBIOS-Name stehen mit der Provisionierung fest
+# (sam.ldb); eine Änderung in der Antwortdatei weisen validate und apply ab
+checks:
+  - run: scripts/check-domain
+    path: identity/realm
 files:
   - template: smb.conf.j2
     dest: "{{ home }}/etc/smb.conf"
@@ -91,6 +96,13 @@ files:
     dest: /etc/apparmor.d/local/usr.sbin.chronyd
     check: [apparmor_parser, --skip-kernel-load, /etc/apparmor.d/usr.sbin.chronyd]
     reload: [apparmor.service]
+  # Anmeldungen an Authelia aus dem Journal (Collection
+  # LePresidente/authelia, crowdsec/hub.txt); nur mit havora-crowdsec
+  - template: acquis.yaml.j2
+    dest: /etc/crowdsec/acquis.d/havora-identity.yaml
+    when: "config.crowdsec is defined"
+    check: [crowdsec, -c, /etc/crowdsec/config.yaml, -t, -error]
+    reload: [crowdsec.service]
   - template: chrony-samba.conf.j2
     dest: /etc/chrony/conf.d/samba.conf
     check: [chronyd, -p, -f, /etc/chrony/chrony.conf]

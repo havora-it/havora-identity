@@ -1,3 +1,23 @@
+havora-identity (0.6.0) unstable; urgency=medium
+
+  * Domain, Realm und NetBIOS-Name nach der Einrichtung unveränderlich:
+    validate und apply weisen eine Änderung ab (scripts/check-domain über
+    checks in module.yaml). Der eingerichtete Realm kommt aus sam.ldb
+    (Partitionen unter private/sam.ldb.d), ersatzweise aus
+    provision-smb.conf; die Provisionierung schreibt zusätzlich
+    lib/havora-domain (Realm, NetBIOS-Name, Domain).
+  * Samba auf allen internen Schnittstellen: nftables leitet die
+    Standardports per DNAT auf die Dienst-Adresse um statt per redirect auf
+    die Adresse der eingehenden Schnittstelle (zweite Netzwerkkarte, wg0).
+    Der Pod veröffentlicht nur noch auf 127.0.0.1 und der Dienst-Adresse.
+  * CrowdSec: Erfassung von Authelia aus dem Journal
+    (acquis.d/havora-identity.yaml), Hub-Collection LePresidente/authelia.
+    Alle Container mit LogDriver=journald, Authelia mit der Kennung
+    authelia.
+  * Braucht havora-core >= 0.9.0 (checks).
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Fri, 30 Oct 2026 14:00:00 +0100
+
 havora-identity (0.5.0) unstable; urgency=medium
 
   * Neu: Authelia (havora-identity-authelia, Image havora-identity/authelia
