@@ -327,20 +327,89 @@ def step_samadcon():
     print(f"OK SAMADCON weist falsches Passwort ab (HTTP {status})")
 
 
-def step_service_account():
-    out = samba("user", "show", "havora-authelia", "--attributes=memberOf,userAccountControl,description")
-    if "memberOf" in out:
-        fail(f"havora-authelia ist Mitglied weiterer Gruppen: {out}")
+def base_dn():
+    return "DC=" + ",DC=".join(config().get("identity", {}).get("realm", f"ad.{domain()}").lower().split("."))
+
+
+def service_account(user, enabled=True):
+    """Dienstkonto: nur Gruppe havora-service-accounts, Passwort läuft nicht ab, keine Anmeldung an Rechnern."""
+    out = samba("user", "show", user, "--attributes=memberOf,userAccountControl,userWorkstations")
+    groups = re.findall(r"^memberOf: (.*)$", out, re.MULTILINE)
+    if groups != [f"CN=havora-service-accounts,CN=Users,{base_dn()}"]:
+        fail(f"{user}: Gruppen {groups}, erwartet nur havora-service-accounts")
     flags = int(re.search(r"userAccountControl: (\d+)", out).group(1))
     if not flags & 0x10000:
-        fail("havora-authelia: Passwort läuft ab (DONT_EXPIRE_PASSWORD fehlt)")
-    print("OK Dienstkonto havora-authelia: nur Domain Users, Passwort läuft nicht ab")
+        fail(f"{user}: Passwort läuft ab (DONT_EXPIRE_PASSWORD fehlt)")
+    if bool(flags & 2) == enabled:
+        fail(f"{user}: {'deaktiviert' if enabled else 'aktiv'}, erwartet {'aktiv' if enabled else 'deaktiviert'}")
+    if "userWorkstations: HAVORA_NOLOGON" not in out:
+        fail(f"{user}: userWorkstations nicht HAVORA_NOLOGON")
+
+
+def step_service_account():
+    service_account("havora-authelia")
+    print("OK Dienstkonto havora-authelia: Gruppe havora-service-accounts, Passwort läuft nicht ab, "
+          "keine Anmeldung an Rechnern")
+
+
+def ldap(tool, user, password, *args, stdin=None):
+    """ldapsearch/ldapmodify als <user> (UPN) gegen den DC (LDAPS auf 127.0.0.1:10636)."""
+    import os
+    import tempfile
+    realm = config().get("identity", {}).get("realm", f"ad.{domain()}").lower()
+    with tempfile.NamedTemporaryFile("w", dir="/root", delete=False) as f:
+        f.write(password)   # -y liest die ganze Datei, ohne Zeilenende
+    try:
+        return subprocess.run([tool, "-x", "-H", "ldaps://127.0.0.1:10636", "-D", f"{user}@{realm}", "-y", f.name,
+                               *args], input=stdin, capture_output=True, text=True,
+                              env=dict(os.environ, LDAPTLS_REQCERT="never"))
+    finally:
+        os.unlink(f.name)
+
+
+def step_ldap_account(name="e2e"):
+    """LDAP-Lesekonto havora-ldap-<name> (ldap_accounts): lesen ja, schreiben nein, keine Anmeldung an Authelia."""
+    user = f"havora-ldap-{name}"
+    password = Path(f"/var/lib/havora/secrets/ldap_{name.replace('-', '_')}").read_text().strip()
+    service_account(user)
+    found = ldap("ldapsearch", user, password, "-b", base_dn(), "-LLL", "(sAMAccountName=e2e-anna)", "mail")
+    if found.returncode != 0 or f"mail: e2e-anna@{domain()}" not in found.stdout:
+        fail(f"{user}: ldapsearch gescheitert ({found.returncode}): {found.stderr.strip()[:200]}")
+    print(f"OK {user}: Bind und Suche per LDAPS (mail von e2e-anna)")
+    for target, attribute in ((f"CN={user},CN=Users,{base_dn()}", "telephoneNumber"),
+                              (f"CN=e2e-anna,CN=Users,{base_dn()}", "description")):
+        change = f"dn: {target}\nchangetype: modify\nreplace: {attribute}\n{attribute}: e2e\n"
+        result = ldap("ldapmodify", user, password, stdin=change)
+        if result.returncode == 0:
+            fail(f"{user}: durfte {attribute} an {target.split(',')[0]} schreiben")
+        if "Insufficient access" not in result.stderr:
+            fail(f"{user}: Schreiben an {target.split(',')[0]} scheiterte anders: {result.stderr.strip()[:200]}")
+    print(f"OK {user}: Schreiben verweigert (eigenes Konto, fremdes Konto: Insufficient access)")
+    s = Session(f"sso.{domain()}")
+    status, _, _ = s.request("POST", "/api/firstfactor", {"username": user, "password": password,
+                                                          "keepMeLoggedIn": False})
+    if status == 200:
+        fail(f"{user}: Anmeldung an Authelia möglich")
+    print(f"OK {user}: Anmeldung an Authelia abgewiesen (HTTP {status})")
+
+
+def step_ldap_disabled(name="e2e"):
+    """Modul entfernt: havora-ldap-<name> deaktiviert, Bind scheitert."""
+    user = f"havora-ldap-{name}"
+    service_account(user, enabled=False)
+    password = Path(f"/var/lib/havora/secrets/ldap_{name.replace('-', '_')}").read_text().strip()
+    found = ldap("ldapsearch", user, password, "-b", base_dn(), "-LLL", "-s", "base")
+    if found.returncode == 0:
+        fail(f"{user}: Bind trotz deaktiviertem Konto möglich")
+    print(f"OK {user}: deaktiviert, Bind abgewiesen ({found.stderr.strip().splitlines()[0][:80]})")
 
 
 def main():
     steps = {"users": step_users, "totp": step_totp, "forward-auth": step_forward_auth,
              "forward-auth-deny": step_forward_auth_deny, "oidc": step_oidc, "samadcon": step_samadcon,
              "service-account": step_service_account,
+             "ldap-account": lambda: step_ldap_account(*sys.argv[2:3]),
+             "ldap-disabled": lambda: step_ldap_disabled(*sys.argv[2:3]),
              "login": lambda: print("OK Anmeldung mit TOTP: Stufe "
                                     f"{second_factor('e2e-anna').api('GET', '/api/state')['authentication_level']}"),
              "totp-bert": lambda: step_totp("e2e-bert")}
