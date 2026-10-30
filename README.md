@@ -15,22 +15,23 @@ Stand 0.5.0: Modul `identity` für `havora` (auf VM geprüft, siehe unten) und H
 
 ## Antwortdatei
 
-Alles ist optional; ohne Abschnitt gelten die Standardwerte. Beispiel mit SMTP-Relay:
+Alles ist optional; ohne Abschnitt gelten die Standardwerte. Beispiel mit SMTP-Relay (gemeinsamer Abschnitt `smtp` von havora-core ≥ 0.10.3, gilt für alle Module, die Mail senden):
 
 ```yaml
 domain:
   primary: muster.de
   # hostnames: {sso: login, admin: verwaltung}   # sonst sso.muster.de, admin.muster.de
+smtp:                                  # ohne Relay: Mails in eine Datei, validate und status warnen
+  host: smtp.provider.example
+  port: 587                            # Standard nach encryption: 587, 465, 25
+  encryption: starttls                 # starttls | tls | none
+  username: havora@muster.de
+  password: secret:smtp_password       # Wert in secrets.yaml
+  sender: noreply@muster.de            # Standard noreply@<domain.primary>; Authelia: "Anmeldung <…>"
+  # senders: {identity: "Anmeldung <sso@muster.de>"}   # Absender nur für Authelia
 identity:
   # realm: ad.muster.de                # Standard ad.<domain.primary>; nach der Einrichtung fest
   authelia:
-    smtp:                              # ohne Relay: Mails in eine Datei, validate und status warnen
-      host: smtp.provider.example
-      port: 587                        # Standard nach encryption: 587, 465, 25
-      encryption: starttls             # starttls | tls | none
-      username: sso@muster.de
-      password: secret:smtp_password   # Wert in secrets.yaml
-      sender: "Anmeldung <sso@muster.de>"
     admin_groups: [Domain Admins]      # Zugang zu admin.<domain>
     consent: pre-configured            # OIDC-Zustimmung einmal je Anwendung (ein Jahr), explicit | implicit
     log_level: info
@@ -61,6 +62,7 @@ smtp_password: "…"
 | chrony: `ntpsigndsocket` und AppArmor-Regel | `/etc/chrony/conf.d/samba.conf`, `/etc/apparmor.d/local/usr.sbin.chronyd` |
 | Pod `havora-identity` (gemeinsames Netz, alle Ports) | `havora-identity.pod` |
 | Dienstkonto `havora-authelia` im AD (Einmal-Container `havora-identity-samba-accounts`), Passwort aus dem Secret `authelia_ldap` | `/srv/hv/identity/accounts.env` (0600) |
+| LDAP-Lesekonten `havora-ldap-<name>` der Module (`ldap_accounts`, havora-core ≥ 0.10.3), Passwörter aus den Secrets `ldap_<name>` | `/srv/hv/identity/ldap-accounts` (0600) |
 | Authelia: Konfiguration (0600, mit Secrets), SQLite, Hinweisdatei | Dataset `rpool/hv/identity/authelia` (16K) → `/srv/hv/identity/authelia`, im Container `/config` |
 | SAMADCON: Zertifikat, Cache, Daten, Audit-Log | Dataset `rpool/hv/identity/samadcon` → `/srv/hv/identity/samadcon/{tls,cache,data,logs}` |
 | Routen für havora-proxy (sobald installiert): `sso.<domain>` öffentlich, SAMADCON an der Wurzel von `admin.<domain>` mit Authelia davor | `/etc/havora/proxy.d/identity.caddy`, `/etc/havora/proxy.d/admin/identity.caddy` |
@@ -72,13 +74,21 @@ smtp_password: "…"
 - **Umzug bestehender Installationen** (vor 0.2.0 lag `lib` im Home): DC stoppen, `mv lib lib.alt`, `zfs create -o recordsize=16K <pool>/hv/identity/lib`, `rsync -aAXH --numeric-ids lib.alt/ lib/` (erhält `user.NTACL` und ACLs), `havora apply`. In der Sandbox geprüft: dieselbe Domäne (`whenCreated`), NT-ACLs auf sysvol intakt. `apply` verweigert das Dataset, solange `lib` noch Daten enthält.
 - **Namen** nach dem Schema `havora-<dienst>-<komponente>` (`freehold-docs/architektur/repos.md`): Quadlet-Datei, Unit und Container heißen gleich, z. B. `havora-identity-samba.container` → `havora-identity-samba.service` → Container `havora-identity-samba`. Anzeigen: `havora status`, Journal: `havora logs identity-samba` (havora-core ≥ 0.7.0).
 - **Umstieg von 0.3.x** (Units `samba-dc`, `samba-provision`, Image `havora-samba`): Nach dem Paket-Update erledigt `havora apply` den Wechsel. Es schreibt die neuen Quadlets, zieht das neue Image, stoppt `samba-dc.service` und `samba-provision.service`, entfernt deren Quadlets und Container und startet `havora-identity-samba`. Die Daten unter `/srv/hv/identity` bleiben, die Provisionierung wird übersprungen (`sam.ldb` vorhanden). Bis dahin läuft der alte DC weiter, und der Wrapper findet ihn noch unter dem alten Namen.
-- **Authelia** (`havora-identity-authelia`): Nutzer und Gruppen aus dem AD per LDAPS (`ldaps://dc.<realm>`, Implementierung `activedirectory`, CA des DC), gebunden mit dem Dienstkonto `havora-authelia`. Das Konto ist ein einfacher Domänenbenutzer ohne weitere Gruppen (Lesen darf jeder angemeldete Benutzer), sein Passwort läuft nicht ab; `apply` legt es an und setzt das Passwort über stdin, nur wenn es sich geändert hat. Passwort ändern bzw. zurücksetzen ist in Authelia aus, Passwörter verwaltet das AD.
+- **Dienstkonten** (Einmal-Container `havora-identity-samba-accounts`, Skript `scripts/accounts`, läuft vor jedem Start von Authelia): `havora-authelia` für Authelia und ab 0.8.0 je Modul ein **LDAP-Lesekonto** `havora-ldap-<name>` (Entscheidung Thorsten 2026-10-30), angefordert in `module.yaml` mit `ldap_accounts: [{name: mail}]` (havora-core ≥ 0.10.3, Vertrag im README von havora-core). Jedes Konto:
+  - ist ein einfacher Domänenbenutzer: Lesen darf jeder angemeldete Benutzer, mehr braucht kein Dienst;
+  - bekommt sein Passwort aus dem Secret (`authelia_ldap` bzw. `ldap_<name>`, von `apply` erzeugt), gesetzt über stdin und nur, wenn es sich geändert hat (Prüfwert neben `sam.ldb`, sonst stiege `pwdLastSet` bei jedem Start); das Passwort läuft nie ab;
+  - ist Mitglied der Gruppe `havora-service-accounts`, die Authelia nicht anmelden lässt (`users_filter`); Module sollten sie in ihren Anmeldefiltern ebenso ausschließen (`(!(memberOf=CN=havora-service-accounts,CN=Users,<base_dn>))`);
+  - ist nicht interaktiv anmeldbar: `userWorkstations` steht auf `HAVORA_NOLOGON`, einem Namen, den kein Rechner tragen kann; Anmeldungen an Windows bzw. per NTLM mit Rechnername scheitern, ein LDAP-Bind nennt keinen Rechner und bleibt möglich;
+  - darf sein eigenes Konto nicht ändern: ein verweigernder Eintrag für SELF (`(D;;WPSWCR;;;PS)`, Schreiben von Eigenschaften, geprüfte Schreibrechte, erweiterte Rechte wie Passwort ändern) hebt die Vorgabe des AD auf (dort darf jeder Benutzer z. B. Telefon und Adresse an sich selbst ändern).
+
+  Nennt kein aktives Modul ein `havora-ldap-*` mehr (Modul abgeschaltet oder Paket entfernt), **deaktiviert** das Skript das Konto; gelöscht wird es nicht, das Secret bleibt. Wird das Modul wieder aktiv, ist das Konto wieder aktiv. Die Liste mit Passwörtern rendert `apply` nach `/srv/hv/identity/ldap-accounts` (0600); ändert sie sich, startet Authelia neu und mit ihm das Skript, und zwar (havora-core ≥ 0.10.3) bevor die Container späterer Module starten. Im Modul liefert `ldap_account()` DN, Passwort und `ldaps://dc.<realm>:10636`.
+- **Authelia** (`havora-identity-authelia`): Nutzer und Gruppen aus dem AD per LDAPS (`ldaps://dc.<realm>`, Implementierung `activedirectory`, CA des DC), gebunden mit dem Dienstkonto `havora-authelia`. Anmelden können sich alle aktiven Nutzer außer den Dienstkonten (Vorgabe von Authelia für das AD plus Ausschluss der Gruppe `havora-service-accounts`). Passwort ändern bzw. zurücksetzen ist in Authelia aus, Passwörter verwaltet das AD.
   - **2FA Pflicht** für alle (`default_policy: two_factor`), TOTP (SHA1, 6 Stellen, 30 s, wie die üblichen Apps) und WebAuthn. Die Einrichtung bestätigt ein Einmal-Code per Mail an die Adresse aus dem AD (`mail`); Nutzer ohne Mailadresse können keine 2FA einrichten.
   - **Gruppen:** wie die Vorgabe von Authelia für das AD (`member`, Sicherheits- und Verteilergruppen), dazu für jeden Nutzer `Domain Users`. Im AD ist das die primäre Gruppe (`primaryGroupID` 513) und steht deshalb nicht in `member`; ohne den Zusatz fehlte sie im Claim `groups` und in `Remote-Groups`. Module erkennen so „alle AD-Nutzer“, z. B. havora-cloud für die Rolle `user` von OpenCloud.
   - **admin.<domain>** nur für Mitglieder von `identity.authelia.admin_groups` (Standard `Domain Admins`), alle anderen bekommen 403.
   - **OIDC-Provider** für die Module: Jedes Modul meldet seine Clients in `module.yaml` an (`oidc_clients`, havora-core ≥ 0.8.0), `apply` erzeugt das Client-Secret (`oidc_<id>`) und trägt den Client ein: vertraulich, Authorization Code mit PKCE (S256, Pflicht), nur die genannten Redirect-URIs, 2FA. Das Secret steht als PBKDF2-Hash in der Konfiguration. Öffentliche Clients (`public: true` im Modulvertrag, havora-core ≥ 0.10.1; Browser-Apps, Desktop- und Mobil-Apps wie die von OpenCloud) stehen ohne Secret und mit `token_endpoint_auth_method: none` darin, ebenfalls nur mit PKCE. Zustimmung standardmäßig einmal je Anwendung, ein Jahr gemerkt (`consent`). Ohne Client bleibt der OIDC-Abschnitt leer.
   - **Forward-Auth** für havora-proxy: `/api/authz/forward-auth` (Remote-User, Remote-Groups, Remote-Email, Remote-Name).
-  - **SMTP-Relay** aus `identity.authelia.smtp`. `none` heißt: TLS nicht Pflicht, STARTTLS wird genutzt, wenn das Relay es anbietet. Ohne Relay schreibt Authelia Mails nach `/srv/hv/identity/authelia/notification.txt`; `havora validate` und `apply` melden dann eine WARNUNG, `havora status` zeigt sie unter der Tabelle, `--checkmk`/`--json` setzen „Konfiguration“ auf WARN. Ein nicht erreichbares Relay verhindert den Start nicht (`disable_startup_check`).
+  - **SMTP-Relay** aus dem gemeinsamen Abschnitt `smtp` (ab 0.8.0, havora-core ≥ 0.10.3), Absender `Anmeldung <smtp.sender>` bzw. `smtp.senders.identity`. Das alte Feld `identity.authelia.smtp` ist **veraltet**: Es gilt in einer Übergangszeit weiter und hat Vorrang vor `smtp`, `validate`, `apply` und `status` melden es als WARNUNG („veraltet“). `none` heißt: TLS nicht Pflicht, STARTTLS wird genutzt, wenn das Relay es anbietet. Ohne Relay schreibt Authelia Mails nach `/srv/hv/identity/authelia/notification.txt`; `havora validate` und `apply` melden dann eine WARNUNG, `havora status` zeigt sie unter der Tabelle, `--checkmk`/`--json` setzen „Konfiguration“ auf WARN. Ein nicht erreichbares Relay verhindert den Start nicht (`disable_startup_check`).
   - **Speicher:** SQLite im eigenen Dataset (2FA-Geräte, Zustimmungen, Sperren), Sitzungen im Speicher (ein Neustart meldet alle ab). PostgreSQL später.
 - **SAMADCON** (`havora-identity-samadcon`): Realm und DC aus der Antwortdatei (`SAMADCON_REALM`, `SAMADCON_DC_HOSTS=dc.<realm>`), keine freien Serveradressen, Anmeldung mit AD-Konto (Kerberos), LDAP mit Kerberos-Verschlüsselung bzw. LDAPS mit der CA des DC. Optionen wie upstream: alle Capabilities weg, `no-new-privileges`, tmpfs `/run/samadcon`, `/dev/shm` 64 MB; Volumes im Dataset `identity/samadcon` (`:U`, der Container läuft als UID 1000). Erreichbar nur über havora-proxy unter `admin.<domain>` (intern, Authelia davor). Abschaltbar mit `identity.samadcon.enabled: false`.
 - **Domain und Realm fest:** Realm und NetBIOS-Name legt die Provisionierung in `sam.ldb` fest. Ändert die Antwortdatei danach `domain.primary`, `identity.realm` oder (über `customer.id`) `identity.netbios_domain`, weisen `havora validate` und `apply` das ab (`checks` in `module.yaml`, havora-core ≥ 0.9.0): „Die Domain kann nach der Einrichtung nicht geändert werden, der Server muss neu aufgesetzt werden.“ Die Prüfung `scripts/check-domain` liest den Realm aus der Datenbank selbst (Partition `DC=…` unter `lib/private/sam.ldb.d`), ersatzweise aus `lib/provision-smb.conf`, und die Domain aus `lib/havora-domain`, das die Provisionierung schreibt (fehlt bei Einrichtungen vor 0.6.0; dort fällt eine geänderte Domain über den abgeleiteten Realm auf). Bisher schrieb `apply` einen neuen Realm nur in `smb.conf`, und der DC lief nicht mehr.
