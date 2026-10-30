@@ -216,6 +216,29 @@ def test_oidc_clients():
     assert client["consent_mode"] == "pre-configured"
 
 
+def test_public_client_without_secret():
+    web = {"id": "opencloud-web", "name": "Dateiablage", "module": "cloud", "secret": None, "public": True,
+           "redirect_uris": ["https://cloud.muster.de/oidc-callback.html"],
+           "scopes": ["openid", "profile", "email", "groups", "offline_access"], "token_endpoint_auth_method": "none"}
+    app = dict(web, id="opencloud-desktop", redirect_uris=["http://127.0.0.1", "http://localhost"])
+    clients = authelia(clients=CLIENTS + [web, app])["identity_providers"]["oidc"]["clients"]
+    assert [c["client_id"] for c in clients] == ["bulwark", "opencloud-web", "opencloud-desktop"]
+    for c in clients[1:]:
+        assert c["public"] is True and "client_secret" not in c
+        assert c["token_endpoint_auth_method"] == "none" and c["require_pkce"] is True
+        assert c["grant_types"] == ["authorization_code", "refresh_token"]
+    assert clients[2]["redirect_uris"] == ["http://127.0.0.1", "http://localhost"]
+    # havora-core vor 0.12.0 liefert kein public
+    assert clients[0]["public"] is False
+
+
+def test_groups_filter_domain_users():
+    """Domain Users (primäre Gruppe, nicht in member) für jeden Nutzer im Claim groups."""
+    f = authelia()["authentication_backend"]["ldap"]["groups_filter"]
+    assert f == "(&(|(member={dn})(cn=Domain Users))(|(sAMAccountType=268435456)(sAMAccountType=536870912)))"
+    assert f.count("(") == f.count(")")
+
+
 def test_without_clients_no_oidc():
     assert "identity_providers" not in authelia(clients=[])
 
