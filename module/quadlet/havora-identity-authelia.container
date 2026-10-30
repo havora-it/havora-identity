@@ -11,6 +11,10 @@ ConditionPathIsMountPoint=%h/authelia
 [Container]
 Image=registry.havora-it.de/havora-identity/authelia:4.39
 ContainerName=havora-identity-authelia
+# Ausgabe ins Journal; Kennung (SYSLOG_IDENTIFIER) authelia, die der Parser
+# LePresidente/authelia-logs von CrowdSec als Programm erwartet
+LogDriver=journald
+LogOpt=tag=authelia
 Pod=havora-identity.pod
 Volume=%h/authelia:/config
 # CA des DC (selbst signiert) für LDAPS
