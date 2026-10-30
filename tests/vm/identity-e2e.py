@@ -332,7 +332,7 @@ def base_dn():
 
 
 def service_account(user, enabled=True):
-    """Dienstkonto: nur Gruppe havora-service-accounts, Passwort läuft nicht ab, keine Anmeldung an Rechnern."""
+    """Dienstkonto: nur Gruppe havora-service-accounts, Passwort läuft nicht ab."""
     out = samba("user", "show", user, "--attributes=memberOf,userAccountControl,userWorkstations")
     groups = re.findall(r"^memberOf: (.*)$", out, re.MULTILINE)
     if groups != [f"CN=havora-service-accounts,CN=Users,{base_dn()}"]:
@@ -342,14 +342,13 @@ def service_account(user, enabled=True):
         fail(f"{user}: Passwort läuft ab (DONT_EXPIRE_PASSWORD fehlt)")
     if bool(flags & 2) == enabled:
         fail(f"{user}: {'deaktiviert' if enabled else 'aktiv'}, erwartet {'aktiv' if enabled else 'deaktiviert'}")
-    if "userWorkstations: HAVORA_NOLOGON" not in out:
-        fail(f"{user}: userWorkstations nicht HAVORA_NOLOGON")
+    if "userWorkstations" in out:
+        fail(f"{user}: userWorkstations gesetzt (bricht den LDAP-Bind)")
 
 
 def step_service_account():
     service_account("havora-authelia")
-    print("OK Dienstkonto havora-authelia: Gruppe havora-service-accounts, Passwort läuft nicht ab, "
-          "keine Anmeldung an Rechnern")
+    print("OK Dienstkonto havora-authelia: Gruppe havora-service-accounts, Passwort läuft nicht ab")
 
 
 def ldap(tool, user, password, *args, stdin=None):

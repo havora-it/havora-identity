@@ -12,9 +12,9 @@
 # - Passwort läuft nie ab (setexpiry --noexpiry)
 # - Mitglied der Gruppe havora-service-accounts; Authelia lässt deren
 #   Mitglieder nicht anmelden, Module schließen sie ebenso aus
-# - nicht interaktiv anmeldbar: userWorkstations auf einen Rechner, den es
-#   nicht gibt (Anmeldung an Windows bzw. per NTLM mit Rechnername scheitert;
-#   ein LDAP-Bind nennt keinen Rechner und bleibt möglich)
+# - keine Anmeldung an Diensten: Authelia (und mit ihm alle Module per
+#   OIDC) schließt die Gruppe aus. userWorkstations taugt dafür nicht: Samba
+#   prüft es auch beim LDAP-Bind (Fehler 531, im E2E gesehen)
 # - darf das eigene Konto nicht ändern: verweigerte Schreibrechte für SELF
 #   (Standard im AD: Telefon, Adresse u. ä. am eigenen Konto)
 #
@@ -32,8 +32,6 @@ db=/var/lib/samba/private/sam.ldb
 mark=/var/lib/samba/private/havora-accounts
 list=${LDAP_ACCOUNTS:-/etc/havora/ldap-accounts}
 group=havora-service-accounts
-# NetBIOS-Name, den kein Rechner tragen kann (Unterstrich)
-nologon=HAVORA_NOLOGON
 mkdir -p "$mark"
 chmod 0700 "$mark"
 
@@ -74,11 +72,6 @@ account() {
 		echo "$user in $group aufgenommen"
 	fi
 	dn=$(attribute "$user" dn)
-	if [ "$(attribute "$user" userWorkstations)" != "$nologon" ]; then
-		printf 'dn: %s\nchangetype: modify\nreplace: userWorkstations\nuserWorkstations: %s\n' "$dn" "$nologon" |
-			ldbmodify -H "$db" >/dev/null
-		echo "$user: Anmeldung an Rechnern gesperrt"
-	fi
 	# Verweigert für SELF: Eigenschaften schreiben (WP), geprüfte Schreibrechte
 	# (SW), erweiterte Rechte (CR, u. a. Passwort ändern). Nur einmal je Konto
 	if [ ! -e "$mark/$user.acl" ]; then

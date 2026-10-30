@@ -10,8 +10,7 @@ havora-identity (0.8.0) unstable; urgency=medium
     Passwort aus dem Secret ldap_<name> und deaktiviert havora-ldap-*,
     die kein aktives Modul mehr nennt.
   * Dienstkonten (auch havora-authelia): Gruppe havora-service-accounts,
-    userWorkstations HAVORA_NOLOGON (keine Anmeldung an Rechnern), SELF
-    darf das eigene Konto nicht ändern. Authelia lässt Mitglieder der
+    SELF darf das eigene Konto nicht ändern. Authelia lässt Mitglieder der
     Gruppe nicht anmelden (users_filter).
 
  -- Thorsten Spille <thorsten.spille@gmail.com>  Fri, 30 Oct 2026 23:30:00 +0100
