@@ -107,9 +107,9 @@ storage:
 notifier:
   # Ein nicht erreichbares Relay soll die Anmeldung nicht verhindern
   disable_startup_check: true
-{#- Gemeinsames Relay (smtp, havora-core >= 0.10.3); identity.authelia.smtp
-    ist veraltet, gilt aber in der Übergangszeit weiter und hat Vorrang -#}
-{%- set relay = smtp(override=authelia.get('smtp'), name='Anmeldung') %}
+{#- smtp() (havora-core >= 0.14.0): mit havora-mail über Stalwart (Konto
+    havora-smtp-identity, 127.0.0.1), sonst direkt über den Abschnitt smtp -#}
+{%- set relay = smtp() %}
 {%- if relay %}
 {%- set scheme = {'starttls': 'submission', 'tls': 'submissions', 'none': 'smtp'}[relay.encryption] %}
   smtp:

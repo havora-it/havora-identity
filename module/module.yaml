@@ -36,22 +36,18 @@ secrets:
   - {name: authelia_oidc_hmac, type: token}
   - {name: authelia_oidc_jwk, type: rsa, bits: 2048}
 healthchecks: [havora-identity-samba, havora-identity-authelia, havora-identity-samadcon]
+# Authelia verschickt Mail (Einmal-Codes, Hinweise): ohne havora-mail über
+# smtp, sonst über Stalwart (Konto havora-smtp-identity)
+smtp:
+  name: Anmeldung
 notices:
-  - when: "config.smtp is not defined and 'smtp' not in config.identity.authelia"
+  - when: "smtp() is none"
     path: smtp
     message: >-
       kein SMTP-Relay angegeben: Authelia verschickt keine Mails. Die Codes
       für die Einrichtung der 2FA landen in /srv/hv/identity/authelia/notification.txt
       und müssen von Hand weitergegeben werden. Relay im gemeinsamen
-      Abschnitt smtp eintragen
-  # Übergangszeit (Entscheidung 2026-10-30): das alte Feld gilt weiter
-  - when: "'smtp' in config.identity.authelia"
-    path: identity/authelia/smtp
-    message: >-
-      veraltet: identity.authelia.smtp bitte in den gemeinsamen Abschnitt
-      smtp (oberste Ebene der Antwortdatei) verschieben, Absendername dort
-      unter smtp.senders.identity. Bis dahin gilt das alte Feld weiter und
-      hat Vorrang vor smtp
+      Abschnitt smtp eintragen (oder havora-mail aktivieren)
 # Domain, Realm und NetBIOS-Name stehen mit der Provisionierung fest
 # (sam.ldb); eine Änderung in der Antwortdatei weisen validate und apply ab
 checks:

@@ -17,6 +17,11 @@ PodName=havora-identity
 Network=pasta:-a,{{ facts.service_ip }},--map-host-loopback,169.254.1.3
 # Namen löst der DC auf (AD-Zone), alles andere sein Forwarder (unbound)
 DNS=127.0.0.1
+{% if smtp_local() %}
+# Authelia sendet über Stalwart (havora-mail) auf 127.0.0.1 des Hosts, mit
+# gültigem Zertifikatsnamen
+AddHost={{ hostname('mail') }}:169.254.1.3
+{% endif %}
 # Nur das Netz teilen: Jeder Container behält Hostname und IPC (Samba
 # heißt dc, SAMADCON braucht eigenes /dev/shm)
 PodmanArgs=--share=net

@@ -26,11 +26,11 @@ CONFIG = {
     "identity": {
         "realm": "ad.muster.de", "netbios_domain": "MUSTER", "certificates": "letsencrypt",
         "functional_level": "2016",
-        "authelia": {"admin_groups": ["Domain Admins"], "consent": "pre-configured", "log_level": "info",
-                     "smtp": {"host": "smtp.example.net", "encryption": "starttls", "username": "sso@muster.de",
-                              "password": "secret:smtp_password", "sender": "Anmeldung <sso@muster.de>"}},
+        "authelia": {"admin_groups": ["Domain Admins"], "consent": "pre-configured", "log_level": "info"},
         "samadcon": {"enabled": True, "language": "de"},
     },
+    "smtp": {"host": "smtp.example.net", "encryption": "starttls", "username": "sso@muster.de",
+             "password": "secret:smtp_password", "sender": "Kanzlei <sso@muster.de>"},
 }
 CLIENTS = [{"id": "bulwark", "name": "Webmail", "module": "mail", "secret": "oidc_bulwark",
             "redirect_uris": ["https://mail.muster.de/oauth/callback"], "scopes": ["openid", "profile", "email"],
@@ -50,28 +50,34 @@ def split_sender(text):
     return (match.group(1).strip(), match.group(2).strip()) if match else ("", text.strip())
 
 
-def smtp_helper(config, module="identity"):
-    """Nachbau von smtp() aus havora-core 0.10.3 (Renderer._smtp)."""
-    def smtp(override=None, fallback=None, name=None):
-        shared = config.get("smtp")
-        relay, source = ((override, "override") if override else (shared, "smtp") if shared
-                         else (fallback, "fallback") if fallback else (None, None))
-        if relay is None:
+def smtp_helper(config, module):
+    """Nachbau von smtp() aus havora-core 0.14.0 (Renderer._smtp). havora-mail
+    gilt als aktiv, wenn config den Abschnitt mail hat: Dann sendet das Modul
+    über Stalwart (Konto havora-smtp-<modul>), sonst direkt über smtp."""
+    def smtp(name=None):
+        primary = config["domain"]["primary"]
+        name = name or (META.get("smtp") or {}).get("name")
+        shared = config.get("smtp") or {}
+        local = "mail" in config and module != "mail"
+        if not shared and not local:
             return None
-        encryption = relay.get("encryption", "starttls")
-        if source == "smtp" and module in relay.get("senders", {}):
-            sender_name, address = split_sender(relay["senders"][module])
+        if module in shared.get("senders", {}):
+            sender_name, address = split_sender(shared["senders"][module])
         else:
-            sender_name, address = split_sender(relay.get("sender") or f"noreply@{config['domain']['primary']}")
-            if name and source != "override":
-                sender_name = name
-        password = relay.get("password")
-        return {"source": source, "host": relay["host"],
-                "port": relay.get("port") or {"starttls": 587, "tls": 465, "none": 25}[encryption],
-                "encryption": encryption, "username": relay.get("username"),
-                "password": f"geheim-{password[7:]}" if password else None,
-                "sender": f"{sender_name} <{address}>" if sender_name else address,
-                "sender_name": sender_name, "sender_address": address}
+            sender_name, address = split_sender(shared.get("sender") or f"noreply@{primary}")
+            sender_name = name or sender_name
+        common = {"sender": f"{sender_name} <{address}>" if sender_name else address,
+                  "sender_name": sender_name, "sender_address": address}
+        if local:
+            return {"source": "mail", "local": True, "host": f"mail.{primary}", "port": 4587,
+                    "encryption": "starttls", "username": f"havora-smtp-{module}@{primary}",
+                    "password": f"geheim-smtp_{module}", **common}
+        encryption = shared.get("encryption", "starttls")
+        password = shared.get("password")
+        return {"source": "smtp", "local": False, "host": shared["host"],
+                "port": shared.get("port") or {"starttls": 587, "tls": 465, "none": 25}[encryption],
+                "encryption": encryption, "username": shared.get("username"),
+                "password": f"geheim-{password[7:]}" if password else None, **common}
     return smtp
 
 
@@ -86,7 +92,7 @@ def env(directory, config, clients, accounts=ACCOUNTS):
     e.filters["pbkdf2_sha512"] = lambda v: f"$pbkdf2-sha512$310000$salz${v}"
     e.globals.update(config=config, facts=FACTS, module=META, home="/srv/hv/identity", hostname=hostname,
                      secret=lambda name: f"geheim-{name}", oidc_clients=clients, ldap_accounts=accounts,
-                     smtp=smtp_helper(config))
+                     smtp=smtp_helper(config, "identity"), smtp_local=lambda: "mail" in config)
     return e
 
 
@@ -112,9 +118,9 @@ def authelia(config=None, clients=CLIENTS):
 def with_smtp(**smtp):
     config = copy.deepcopy(CONFIG)
     if smtp.get("remove"):
-        del config["identity"]["authelia"]["smtp"]
+        del config["smtp"]
     else:
-        config["identity"]["authelia"]["smtp"].update(smtp)
+        config["smtp"].update(smtp)
     return config
 
 
@@ -225,8 +231,8 @@ def test_smtp(encryption, address):
 
 def test_smtp_port_and_without_login():
     config = with_smtp(port=2525)
-    del config["identity"]["authelia"]["smtp"]["username"]
-    del config["identity"]["authelia"]["smtp"]["password"]
+    del config["smtp"]["username"]
+    del config["smtp"]["password"]
     smtp = authelia(config)["notifier"]["smtp"]
     assert smtp["address"] == "submission://smtp.example.net:2525"
     assert "username" not in smtp and "password" not in smtp
@@ -267,16 +273,20 @@ def test_shared_smtp():
     assert smtp["sender"] == "Anmeldung <noreply@muster.de>" and "username" not in smtp
 
 
-def test_legacy_smtp_wins_and_warns():
-    """identity.authelia.smtp gilt in der Übergangszeit weiter, mit Hinweis "veraltet"."""
-    config = dict(CONFIG, smtp=SHARED)
+def test_smtp_via_stalwart():
+    """Mit havora-mail: Submission von Stalwart über 127.0.0.1 (AddHost im Pod), eigenes Konto."""
+    config = dict(CONFIG, mail={})
     smtp = authelia(config)["notifier"]["smtp"]
-    assert smtp["address"] == "submission://smtp.example.net:587"
-    assert smtp["sender"] == "Anmeldung <sso@muster.de>"
-    old = notice("identity/authelia/smtp")
-    assert old.get("level", "warning") == "warning" and "veraltet" in old["message"]
-    assert condition(old["when"], CONFIG) and not condition(old["when"], with_smtp(remove=True))
-    assert not condition(notice("smtp")["when"], CONFIG)
+    assert smtp["address"] == "submission://mail.muster.de:4587"
+    assert smtp["username"] == "havora-smtp-identity@muster.de" and smtp["password"] == "geheim-smtp_identity"
+    assert smtp["sender"] == "Anmeldung <sso@muster.de>" and smtp["tls"]["server_name"] == "mail.muster.de"
+    pod = render("havora-identity.pod", config, quadlet=True)
+    assert "AddHost=mail.muster.de:169.254.1.3" in pod and "--map-host-loopback,169.254.1.3" in pod
+    assert "AddHost" not in render("havora-identity.pod", CONFIG, quadlet=True)
+    # auch ohne Abschnitt smtp (Stalwart stellt direkt zu), kein Hinweis
+    config = dict(with_smtp(remove=True), mail={})
+    assert authelia(config)["notifier"]["smtp"]["sender"] == "Anmeldung <noreply@muster.de>"
+    assert not condition(notice("smtp")["when"], config)
 
 
 def test_oidc_clients():
@@ -356,14 +366,11 @@ def test_schema():
     # $ref auf #/$defs/fqdn kommt aus dem Kernschema
     resolver = {"$defs": {"fqdn": {"type": "string"}}}
     validator = jsonschema.Draft202012Validator({**identity, **resolver})
-    good = {"authelia": {"smtp": {"host": "smtp.example.net", "port": 587, "encryption": "tls",
-                                  "username": "u", "password": "secret:smtp_password", "sender": "a <b@c.de>"},
-                         "admin_groups": ["Domain Admins", "Havora Admins"], "consent": "explicit"},
+    good = {"authelia": {"admin_groups": ["Domain Admins", "Havora Admins"], "consent": "explicit"},
             "samadcon": {"enabled": False, "language": "en"}}
     assert not list(validator.iter_errors(good))
-    for bad in ({"authelia": {"smtp": {"host": "x", "sender": "a@b.de", "encryption": "ssl"}}},
-                {"authelia": {"smtp": {"host": "x", "sender": "a@b.de", "password": "klartext"}}},
-                {"authelia": {"smtp": {"host": "x"}}},
+    # entfernt (havora-core 0.14.0): nur noch der gemeinsame Abschnitt smtp
+    for bad in ({"authelia": {"smtp": {"host": "x", "sender": "a@b.de"}}},
                 {"samadcon": {"enabled": "ja"}},
                 {"authelia": {"admin_groups": []}}):
         assert list(validator.iter_errors(bad)), bad
