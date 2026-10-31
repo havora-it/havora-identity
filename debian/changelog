@@ -1,3 +1,18 @@
+havora-identity (0.11.0) unstable; urgency=medium
+
+  * Nutzer aus dem Abschnitt users der Antwortdatei im AD anlegen
+    (scripts/users im Lauf vor Authelia): Erstpasswort aus dem Secret
+    user_<name> (havora-core 0.15.0, user_passwords), Vor-, Nachname,
+    Anzeigename, Mail und Gruppen (admin: true = Domain Admins). Das AD ist
+    führend: Attribute nur bei Änderung in der Antwortdatei, Gruppen nur
+    hinzufügen, nie löschen oder deaktivieren, im AD gelöschte Konten nicht
+    neu anlegen. Kein Zwang zum Passwortwechsel, weil Authelia Konten mit
+    pwdLastSet=0 nicht anmeldet.
+  * havora-identity credentials <name>: Erstzugangsdaten ausgeben (nur
+    root), mit Hinweis statt Passwort, wenn es inzwischen geändert wurde.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Sun, 01 Nov 2026 12:00:00 +0100
+
 havora-identity (0.10.0) unstable; urgency=medium
 
   * Mail über smtp() von havora-core 0.13.2: Mit havora-mail sendet

@@ -1,0 +1,186 @@
+#!/usr/bin/python3
+"""Nutzer aus der Antwortdatei (Abschnitt users) im AD anlegen.
+
+Läuft im Container havora-identity-samba-accounts nach den Dienstkonten
+(scripts/accounts), direkt auf sam.ldb mit den Python-Bindungen von Samba.
+Die Liste rendert havora apply nach /srv/hv/identity/users.json (0600, mit
+den Erstpasswörtern aus den Secrets user_<name>).
+
+Die Antwortdatei ist nur der Startbestand, das AD ist führend:
+- Fehlt ein Konto, wird es angelegt (CN = Nutzername, Erstpasswort, kein
+  Zwang zum Wechsel: Authelia meldet Konten mit pwdLastSet=0 nicht an und
+  kann selbst kein Passwort ändern).
+- Vor-, Nachname, Anzeigename und Mail werden gesetzt, wenn sich der Wert in
+  der Antwortdatei geändert hat (oder beim ersten Abgleich abweicht). Was im
+  AD geändert wurde, bleibt, solange die Antwortdatei gleich bleibt.
+- Gruppen: neu in der Antwortdatei genannte Mitgliedschaften werden
+  hinzugefügt, fehlende Gruppen angelegt. Entfernt wird nie.
+- Konten, die nicht (mehr) in der Antwortdatei stehen, bleiben unberührt:
+  nie gelöscht, nie deaktiviert.
+- Ein Konto, das havora angelegt hat und das im AD gelöscht wurde, wird
+  nicht neu angelegt (sonst käme ein ausgeschiedener Nutzer mit bekanntem
+  Erstpasswort zurück).
+
+Stand je Nutzer in /var/lib/samba/private/havora-users/<name>.json (zuletzt
+übernommene Werte, ob havora das Konto angelegt hat, pwdLastSet danach).
+Passwörter erscheinen nie in der Ausgabe (Journal).
+
+Aufruf: users [DATEI]   (Standard /etc/havora/users.json)
+"""
+import json
+import os
+import sys
+from pathlib import Path
+
+STATE = Path(os.environ.get("HAVORA_USERS_STATE", "/var/lib/samba/private/havora-users"))
+SAM = "/var/lib/samba/private/sam.ldb"
+# Antwortdatei → AD-Attribut
+ATTRIBUTES = (("given_name", "givenName"), ("surname", "sn"), ("display_name", "displayName"), ("email", "mail"))
+
+
+class SamAD:
+    """Zugriff auf sam.ldb (nur im Samba-Image vorhanden)."""
+
+    def __init__(self, url=SAM):
+        import ldb
+        from samba.auth import system_session
+        from samba.param import LoadParm
+        from samba.samdb import SamDB
+        self.ldb = ldb
+        lp = LoadParm()
+        lp.load_default()
+        self.db = SamDB(url=url, session_info=system_session(), lp=lp)
+
+    def _find(self, expression, attrs):
+        res = self.db.search(base=self.db.domain_dn(), scope=self.ldb.SCOPE_SUBTREE,
+                             expression=expression, attrs=attrs)
+        return res[0] if len(res) else None
+
+    def user(self, name):
+        """{dn, Attribute als Text, memberOf als Menge der Gruppen-CNs} oder None."""
+        attrs = [a for _, a in ATTRIBUTES] + ["pwdLastSet"]
+        entry = self._find("(&(objectClass=user)(sAMAccountName=%s))" % self.ldb.binary_encode(name),
+                           attrs + ["memberOf"])
+        if entry is None:
+            return None
+        result = {"dn": str(entry.dn)}
+        for attr in attrs:
+            result[attr] = str(entry[attr][0]) if attr in entry else None
+        result["groups"] = {str(self.ldb.Dn(self.db, str(g)).get_rdn_value()).lower()
+                            for g in entry.get("memberOf", [])}
+        # Primäre Gruppe (Domain Users) steht nicht in memberOf
+        result["groups"].add("domain users")
+        return result
+
+    def create(self, user, password):
+        self.db.newuser(user["username"], password, useusernameascn=True, givenname=user["given_name"],
+                        surname=user["surname"], mailaddress=user["email"])
+
+    def set(self, dn, attr, value):
+        msg = self.ldb.Message()
+        msg.dn = self.ldb.Dn(self.db, dn)
+        msg[attr] = self.ldb.MessageElement(value, self.ldb.FLAG_MOD_REPLACE, attr)
+        self.db.modify(msg)
+
+    def group_exists(self, group):
+        return self._find("(&(objectClass=group)(sAMAccountName=%s))" % self.ldb.binary_encode(group),
+                          ["cn"]) is not None
+
+    def create_group(self, group):
+        self.db.newgroup(group, description="Havora: angelegt aus der Antwortdatei (users.groups)")
+
+    def add_member(self, group, name):
+        self.db.add_remove_group_members(group, [name], add_members_operation=True)
+
+
+def load_state(name):
+    try:
+        return json.loads((STATE / f"{name}.json").read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def save_state(name, state):
+    STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tmp = STATE / f".{name}.json.neu"
+    tmp.write_text(json.dumps(state, indent=1, sort_keys=True) + "\n")
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, STATE / f"{name}.json")
+
+
+def log(text):
+    print(text, flush=True)
+
+
+def sync_user(ad, user):
+    """Ein Nutzer; gibt die Zahl der Änderungen zurück."""
+    name = user["username"]
+    state = load_state(name)
+    current = ad.user(name)
+    changes = 0
+    if current is None:
+        if state is not None and state.get("created"):
+            log(f"{name}: im AD gelöscht, wird nicht neu angelegt (das AD ist führend)")
+            return 0
+        ad.create(user, user["password"])
+        current = ad.user(name)
+        state = {"created": True, "applied": {}, "groups": [], "pwdLastSet": current.get("pwdLastSet")}
+        log(f"{name}: angelegt (Erstpasswort aus dem Secret user_{name})")
+        changes += 1
+    elif state is None:
+        # Konto bestand schon (von Hand angelegt): kein Erstpasswort
+        state = {"created": False, "applied": {}, "groups": []}
+        log(f"{name}: Konto bestand schon, Erstpasswort nicht gesetzt")
+    for key, attr in ATTRIBUTES:
+        wanted = user[key]
+        if state["applied"].get(key) == wanted:
+            continue
+        if current.get(attr) != wanted:
+            ad.set(current["dn"], attr, wanted)
+            log(f"{name}: {attr} gesetzt")
+            changes += 1
+        state["applied"][key] = wanted
+    known = {g.lower() for g in state["groups"]}
+    for group in dict.fromkeys(user["groups"]):
+        if group.lower() in known or group.lower() in current["groups"]:
+            continue
+        if not ad.group_exists(group):
+            ad.create_group(group)
+            log(f"Gruppe {group} angelegt")
+        ad.add_member(group, name)
+        log(f"{name}: in {group} aufgenommen")
+        changes += 1
+    state["groups"] = list(dict.fromkeys(user["groups"]))
+    save_state(name, state)
+    return changes
+
+
+def sync(ad, users):
+    """Alle Nutzer; ein Fehler bei einem Nutzer hält die anderen nicht auf. Gibt (Änderungen, Fehler) zurück."""
+    changes, errors = 0, 0
+    for user in users:
+        try:
+            changes += sync_user(ad, user)
+        except Exception as e:  # Samba wirft ldb.LdbError u. a.; Passwort nie ausgeben
+            errors += 1
+            log(f"FEHLER {user['username']}: {str(e)[:200]}")
+    return changes, errors
+
+
+def main(argv):
+    path = Path(argv[1] if len(argv) > 1 else "/etc/havora/users.json")
+    try:
+        users = json.loads(path.read_text())["users"]
+    except FileNotFoundError:
+        log("keine Nutzerliste, nichts zu tun")
+        return 0
+    changes, errors = sync(SamAD(), users)
+    log(f"Nutzer aus der Antwortdatei: {len(users)}, {changes} Änderung(en)"
+        + (f", {errors} FEHLER" if errors else ""))
+    # Ein fehlerhafter Nutzer darf die Anmeldung (Authelia startet nach
+    # diesem Lauf) nicht für alle verhindern: Fehler nur im Journal
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

@@ -1,0 +1,99 @@
+#!/usr/bin/python3
+"""havora-identity: Werkzeuge des Verzeichnisdienstes (nur root).
+
+  havora-identity credentials NAME   Erstzugangsdaten eines Nutzers aus der
+                                     Antwortdatei (Abschnitt users) ausgeben
+
+Die Daten stammen aus /srv/hv/identity/users.json (rendert havora apply,
+Erstpasswort aus dem Secret user_<name>) und dem Stand von scripts/users.
+Hat der Nutzer sein Passwort inzwischen geändert (pwdLastSet im AD), sagt
+der Befehl das, statt ein ungültiges Passwort auszugeben.
+"""
+import argparse
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+HOME = Path(os.environ.get("HAVORA_IDENTITY_HOME", "/srv/hv/identity"))
+SAMBA_EXEC = os.environ.get("HAVORA_SAMBA_EXEC", "/usr/sbin/havora-samba-exec")
+SAM = "/var/lib/samba/private/sam.ldb"
+
+
+def pwd_last_set(name, run=subprocess.run):
+    """pwdLastSet des Kontos im AD, None wenn es fehlt, False wenn der DC nicht erreichbar ist."""
+    try:
+        out = run([SAMBA_EXEC, "ldbsearch", "-H", SAM, f"(&(objectClass=user)(sAMAccountName={name}))",
+                   "pwdLastSet"], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    if out.returncode != 0:
+        return False
+    for line in out.stdout.splitlines():
+        if line.startswith("pwdLastSet: "):
+            return line.split(": ", 1)[1].strip()
+    return None
+
+
+def credentials(name, run=subprocess.run, out=sys.stdout):
+    try:
+        data = json.loads((HOME / "users.json").read_text())
+    except FileNotFoundError:
+        print("havora-identity: keine Nutzerliste (havora apply ausgeführt?)", file=sys.stderr)
+        return 1
+    user = next((u for u in data["users"] if u["username"] == name), None)
+    if user is None:
+        print(f"havora-identity: {name} steht nicht im Abschnitt users der Antwortdatei", file=sys.stderr)
+        return 1
+    try:
+        state = json.loads((HOME / "lib/private/havora-users" / f"{name}.json").read_text())
+    except (OSError, ValueError):
+        state = None
+    if state is None:
+        print(f"havora-identity: {name} ist noch nicht im AD angelegt (Authelia gestartet?)", file=sys.stderr)
+        return 1
+    if not state.get("created"):
+        print(f"havora-identity: Das Konto {name} bestand schon vor havora; es hat kein Erstpasswort",
+              file=sys.stderr)
+        return 1
+    current = pwd_last_set(name, run)
+    if current is None:
+        print(f"havora-identity: Das Konto {name} gibt es im AD nicht mehr", file=sys.stderr)
+        return 1
+    lines = [
+        f"Erstzugang für {user['display_name']}",
+        "",
+        f"  Anmeldung:      {data['sso_url']}",
+        f"  Benutzername:   {name}  (oder {user['email']})",
+        f"  Erstpasswort:   {user['password']}",
+        "",
+        "  Bei der ersten Anmeldung wird ein zweiter Faktor eingerichtet",
+        "  (Authenticator-App oder Sicherheitsschlüssel); den Bestätigungscode",
+        f"  dafür schickt die Anmeldung an {user['email']}.",
+    ]
+    if current is False:
+        lines += ["", "  Hinweis: DC nicht erreichbar, ob das Erstpasswort noch gilt, ist ungeprüft."]
+    elif state.get("pwdLastSet") and current != state["pwdLastSet"]:
+        lines = [f"Das Passwort von {name} wurde nach der Einrichtung geändert; das Erstpasswort gilt nicht mehr.",
+                 "Neues Passwort im AD setzen (SAMADCON unter admin.<domain> oder samba-tool user setpassword)."]
+        print("\n".join(lines), file=out)
+        return 1
+    print("\n".join(lines), file=out)
+    return 0
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="havora-identity", description="Werkzeuge des Verzeichnisdienstes (nur root).")
+    sub = p.add_subparsers(dest="command", required=True, metavar="BEFEHL")
+    c = sub.add_parser("credentials", help="Erstzugangsdaten eines Nutzers aus der Antwortdatei ausgeben")
+    c.add_argument("name", help="Nutzername (username in der Antwortdatei)")
+    args = p.parse_args(argv)
+    if os.geteuid() != 0:
+        print("havora-identity: nur als root", file=sys.stderr)
+        return 1
+    return credentials(args.name)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
