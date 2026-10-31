@@ -34,7 +34,7 @@ users:
 # oidctest: Test-Modul mit OIDC-Client (tests/vm/oidctest)
 modules: {optional: [oidctest]}
 backup: {zsync: {enabled: false}}
-# Gemeinsames Relay (havora-core >= 0.10.3): Test-SMTP (smtp-sink.py) auf
+# Relay (havora-core >= 0.13.2, ohne havora-mail direkt): Test-SMTP (smtp-sink.py) auf
 # wg0 des Servers
 smtp:
   host: 10.77.0.1

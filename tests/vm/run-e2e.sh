@@ -98,7 +98,7 @@ scp $ssh_opts -q "$input/oidctest/module.yaml" "root@$ip:/usr/share/havora/modul
 [ "$failed" -eq 0 ] || { echo "== Abbruch: Aufbau gescheitert ($failed Fehler)"; exit 1; }
 
 echo "== Einrichtung"
-check "havora validate ohne Warnung zu SMTP" sh -c "ssh $ssh_opts root@$ip 'havora validate' 2>&1 | tee /dev/stderr | grep -q '^OK' && ! ssh $ssh_opts root@$ip 'havora validate' 2>&1 | grep -E -q ' (smtp|identity/authelia/smtp):'"
+check "havora validate ohne Warnung zu SMTP" sh -c "ssh $ssh_opts root@$ip 'havora validate' 2>&1 | tee /dev/stderr | grep -q '^OK' && ! ssh $ssh_opts root@$ip 'havora validate' 2>&1 | grep -E -q ' smtp:'"
 check "havora apply" sut "havora apply"
 check "Idempotenz: apply -n leer" sut "havora apply -n | grep -qx 'Keine Änderungen.'"
 check "Samba, Authelia, SAMADCON healthy (havora status --json)" healthy "samba authelia samadcon"
