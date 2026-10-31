@@ -1,3 +1,16 @@
+havora-identity (0.9.0) unstable; urgency=medium
+
+  * Gruppen auch verschachtelt (LDAP_MATCHING_RULE_IN_CHAIN): Claim
+    groups, Remote-Groups und admin_groups berücksichtigen Gruppen in
+    Gruppen.
+  * OIDC-Clients mit allowed_groups (havora-core >= 0.13.0): eigene
+    Autorisierungs-Policy, nur Mitglieder der Gruppen kommen durch, alle
+    anderen bekommen access_denied.
+  * Scope havora_ad mit dem Claim havora_ad_created (whenCreated des
+    AD-Kontos) für Clients, die ihn anfordern.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Sat, 31 Oct 2026 18:00:00 +0100
+
 havora-identity (0.8.0) unstable; urgency=medium
 
   * Authelia sendet über den gemeinsamen Abschnitt smtp der Antwortdatei
