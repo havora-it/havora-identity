@@ -1,0 +1,11 @@
+[Unit]
+Description=Havora Workspace: zweiten Faktor bei neu angelegten AD-Konten zurücksetzen (alle 5 min)
+
+[Timer]
+OnActiveSec=1min
+OnBootSec=3min
+OnUnitActiveSec=5min
+Unit=havora-identity-mfa-guard.service
+
+[Install]
+WantedBy=timers.target
