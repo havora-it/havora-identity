@@ -107,7 +107,7 @@ storage:
 notifier:
   # Ein nicht erreichbares Relay soll die Anmeldung nicht verhindern
   disable_startup_check: true
-{#- smtp() (havora-core >= 0.14.0): mit havora-mail über Stalwart (Konto
+{#- smtp() (havora-core >= 0.13.2): mit havora-mail über Stalwart (Konto
     havora-smtp-identity, 127.0.0.1), sonst direkt über den Abschnitt smtp -#}
 {%- set relay = smtp() %}
 {%- if relay %}

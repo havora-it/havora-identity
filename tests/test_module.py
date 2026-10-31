@@ -51,7 +51,7 @@ def split_sender(text):
 
 
 def smtp_helper(config, module):
-    """Nachbau von smtp() aus havora-core 0.14.0 (Renderer._smtp). havora-mail
+    """Nachbau von smtp() aus havora-core 0.13.2 (Renderer._smtp). havora-mail
     gilt als aktiv, wenn config den Abschnitt mail hat: Dann sendet das Modul
     über Stalwart (Konto havora-smtp-<modul>), sonst direkt über smtp."""
     def smtp(name=None):
@@ -372,7 +372,7 @@ def test_schema():
     good = {"authelia": {"admin_groups": ["Domain Admins", "Havora Admins"], "consent": "explicit"},
             "samadcon": {"enabled": False, "language": "en"}}
     assert not list(validator.iter_errors(good))
-    # entfernt (havora-core 0.14.0): nur noch der gemeinsame Abschnitt smtp
+    # entfernt (havora-core 0.13.2): nur noch der gemeinsame Abschnitt smtp
     for bad in ({"authelia": {"smtp": {"host": "x", "sender": "a@b.de"}}},
                 {"samadcon": {"enabled": "ja"}},
                 {"authelia": {"admin_groups": []}}):

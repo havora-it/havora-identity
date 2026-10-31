@@ -1,6 +1,6 @@
 havora-identity (0.10.0) unstable; urgency=medium
 
-  * Mail über smtp() von havora-core 0.14.0: Mit havora-mail sendet
+  * Mail über smtp() von havora-core 0.13.2: Mit havora-mail sendet
     Authelia über das lokale Stalwart (Konto havora-smtp-identity,
     mail.<domain>:4587 über 127.0.0.1, AddHost im Pod), sonst direkt über
     smtp. module.yaml: smtp (Absendername Anmeldung).
