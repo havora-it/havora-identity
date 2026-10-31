@@ -283,6 +283,9 @@ def test_smtp_via_stalwart():
     pod = render("havora-identity.pod", config, quadlet=True)
     assert "AddHost=mail.muster.de:169.254.1.3" in pod and "--map-host-loopback,169.254.1.3" in pod
     assert "AddHost" not in render("havora-identity.pod", CONFIG, quadlet=True)
+    container = render("havora-identity-authelia.container", config, quadlet=True)
+    assert "Volume=/etc/ssl/certs/ca-certificates.crt:/etc/havora/certs/host-ca.pem:ro" in container
+    assert "host-ca.pem" not in render("havora-identity-authelia.container", CONFIG, quadlet=True)
     # auch ohne Abschnitt smtp (Stalwart stellt direkt zu), kein Hinweis
     config = dict(with_smtp(remove=True), mail={})
     assert authelia(config)["notifier"]["smtp"]["sender"] == "Anmeldung <noreply@muster.de>"
