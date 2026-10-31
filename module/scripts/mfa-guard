@@ -1,0 +1,109 @@
+#!/usr/bin/python3
+"""Zweiter Faktor in Authelia nie an ein neues AD-Konto mit altem Namen vererben (als root).
+
+Authelia speichert TOTP- und WebAuthn-Geräte unter dem Nutzernamen. Wird ein
+AD-Konto gelöscht und gleichnamig neu angelegt, könnte sich das neue Konto
+mit dem Gerät des alten anmelden (bzw. der Besitzer des alten Geräts mit dem
+neuen Konto). Erkennung über whenCreated (systemOnly): Ändert es sich oder
+verschwindet das Konto, löscht dieser Abgleich TOTP und alle WebAuthn-Geräte
+des Namens in Authelia (authelia storage user … delete im Container). Das
+neue Konto richtet seinen zweiten Faktor neu ein (Code per Mail).
+
+Stand je Name in /var/lib/havora-identity/mfa-guard.json; der erste Lauf
+merkt sich nur den Stand. Protokoll im Journal von
+havora-identity-mfa-guard.service. Timer alle 5 Minuten.
+
+Aufruf: mfa-guard [--dry-run]
+"""
+import argparse
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+STATE = Path(os.environ.get("HAVORA_MFA_GUARD_STATE", "/var/lib/havora-identity/mfa-guard.json"))
+SAMBA_EXEC = os.environ.get("HAVORA_SAMBA_EXEC", "/usr/sbin/havora-samba-exec")
+SAM = "/var/lib/samba/private/sam.ldb"
+CONTAINER = "havora-identity-authelia"
+
+
+def accounts(run=subprocess.run):
+    """{name klein: whenCreated} aller Nutzerkonten."""
+    out = run([SAMBA_EXEC, "ldbsearch", "-H", SAM, "(sAMAccountType=805306368)", "sAMAccountName", "whenCreated"],
+              capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+    if out.returncode != 0:
+        raise RuntimeError(f"ldbsearch: {out.stderr.strip()[:200]}")
+    result, entry = {}, {}
+    for line in out.stdout.splitlines() + ["dn: ENDE"]:
+        if line.startswith("dn: "):
+            if entry.get("samaccountname") and entry.get("whencreated"):
+                result[entry["samaccountname"].lower()] = entry["whencreated"]
+            entry = {}
+        elif ": " in line and not line.startswith("#"):
+            key, _, value = line.partition(": ")
+            entry[key.lower()] = value.strip()
+    return result
+
+
+def authelia(*args, run=subprocess.run):
+    """Befehl von Authelia im Container (als Dienstnutzer hv-identity)."""
+    out = run(["systemd-run", "--quiet", "--machine=hv-identity@", "--user", "--pipe", "--wait",
+               "podman", "exec", CONTAINER, "authelia", *args, "--config", "/config/configuration.yml"],
+              capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+    return out.returncode, (out.stdout + out.stderr).strip()
+
+
+def reset(name, why, run=subprocess.run, dry=False):
+    print(f"{'(Probelauf) ' if dry else ''}{name}: {why}; zweiter Faktor in Authelia zurückgesetzt", flush=True)
+    if dry:
+        return
+    for args in (("storage", "user", "totp", "delete", name),
+                 ("storage", "user", "webauthn", "delete", name, "--all")):
+        rc, text = authelia(*args, run=run)
+        # Ohne Gerät meldet Authelia einen Fehler: nichts zu löschen
+        print(f"  {' '.join(args[2:4])}: {'gelöscht' if rc == 0 else 'nichts zu löschen'}"
+              + (f" ({text.splitlines()[-1][:120]})" if rc and text else ""), flush=True)
+
+
+def guard(run=subprocess.run, dry=False):
+    now = accounts(run)
+    if not now:
+        raise RuntimeError("AD liefert keine Nutzerkonten, Abbruch ohne Änderungen")
+    try:
+        before = json.loads(STATE.read_text())
+    except (OSError, ValueError):
+        before = None
+    changed = []
+    if before is not None:
+        for name, created in sorted(before.items()):
+            if name not in now:
+                changed.append((name, "AD-Konto gelöscht"))
+            elif now[name] != created:
+                changed.append((name, f"AD-Konto neu angelegt (whenCreated {created} → {now[name]})"))
+    for name, why in changed:
+        reset(name, why, run, dry)
+    if not dry:
+        STATE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = STATE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(now, indent=1, sort_keys=True) + "\n")
+        tmp.chmod(0o600)
+        tmp.replace(STATE)
+    return changed
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--dry-run", action="store_true")
+    args = p.parse_args(argv)
+    try:
+        changed = guard(dry=args.dry_run)
+    except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+        print(f"FEHLER {e}", file=sys.stderr)
+        return 1
+    print(f"Zweiter Faktor geprüft: {len(changed)} zurückgesetzt", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

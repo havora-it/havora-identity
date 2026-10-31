@@ -1,0 +1,11 @@
+[Unit]
+Description=Havora Workspace: zweiten Faktor nie an ein neues AD-Konto mit altem Namen vererben
+After=havora-unlock.service
+ConditionPathIsMountPoint=/srv/hv/identity
+
+[Service]
+Type=oneshot
+ExecStart=/usr/share/havora/modules/identity/scripts/mfa-guard
+StateDirectory=havora-identity
+StateDirectoryMode=0700
+TimeoutStartSec=600

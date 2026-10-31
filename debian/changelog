@@ -8,6 +8,10 @@ havora-identity (0.9.0) unstable; urgency=medium
     anderen bekommen access_denied.
   * Scope havora_ad mit dem Claim havora_ad_created (whenCreated des
     AD-Kontos) für Clients, die ihn anfordern.
+  * Zweiter Faktor wird nie an ein neues AD-Konto mit altem Namen vererbt:
+    scripts/mfa-guard (Timer alle 5 min) setzt TOTP und WebAuthn eines
+    Namens in Authelia zurück, wenn sich whenCreated ändert oder das Konto
+    gelöscht ist.
 
  -- Thorsten Spille <thorsten.spille@gmail.com>  Sat, 31 Oct 2026 18:00:00 +0100
 
