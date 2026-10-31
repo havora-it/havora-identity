@@ -137,32 +137,77 @@ def login(user):
     return s
 
 
-def otc_from_mail(after):
+def code_in(message):
+    for part in message.walk():
+        if part.get_content_type() == "text/plain":
+            text = part.get_payload(decode=True).decode(errors="replace")
+            match = re.search(r"-{20,}\s+([A-Z0-9]{6,12})\s+-{20,}", text)
+            if match:
+                return match.group(1)
+    return None
+
+
+def otc_from_imap(user):
+    """Mit havora-mail sendet Authelia über Stalwart: Code aus dem Postfach (ungelesen, neueste zuerst)."""
+    import imaplib
+    import socket
+    ctx = ssl.create_default_context()
+    host = f"mail.{domain()}"
+
+    class Conn(imaplib.IMAP4):
+        def open(self, host_="", port=4993, timeout=None):
+            self.host, self.port = host_, port
+            self.sock = ctx.wrap_socket(socket.create_connection(("127.0.0.1", 4993), timeout=30), server_hostname=host)
+            self.file = self.sock.makefile("rb")
+
+    deadline = time.time() + 90
+    while time.time() < deadline:
+        m = Conn(host, 4993)
+        m.login(f"{user}@{domain()}", state()["users"][user])
+        m.select("INBOX")
+        _, ids = m.search(None, "UNSEEN")
+        for i in reversed(ids[0].split()):
+            _, data = m.fetch(i, "(BODY.PEEK[])")
+            message = email.message_from_bytes(data[0][1])
+            code = code_in(message)
+            if code:
+                m.store(i, "+FLAGS", "\\Seen")
+                m.logout()
+                return code, message["To"], None
+        m.logout()
+        time.sleep(3)
+    fail(f"keine Mail mit Einmal-Code im Postfach {user} (havora-mail)")
+
+
+def mail_active():
+    return Path("/srv/hv/mail/etc/plan.json").exists()
+
+
+def otc_from_mail(after, user=None):
+    if user and mail_active():
+        return otc_from_imap(user)
     deadline = time.time() + 60
     while time.time() < deadline:
         for path in sorted(SINK.glob("*.eml")):
             if path.name <= after:
                 continue
             message = email.message_from_bytes(path.read_bytes())
-            for part in message.walk():
-                if part.get_content_type() == "text/plain":
-                    text = part.get_payload(decode=True).decode(errors="replace")
-                    match = re.search(r"-{20,}\s+([A-Z0-9]{6,12})\s+-{20,}", text)
-                    if match:
-                        return match.group(1), message["To"], path.name
+            code = code_in(message)
+            if code:
+                return code, message["To"], path.name
         time.sleep(1)
     fail("keine Mail mit Einmal-Code im Test-SMTP")
 
 
 def step_totp(user="e2e-anna"):
-    """Erste Anmeldung: Passwort, Code per Mail (Test-SMTP), TOTP einrichten, mit TOTP anmelden."""
+    """Erste Anmeldung: Passwort, Code per Mail (Test-SMTP bzw. mit havora-mail im Postfach), TOTP, Anmeldung."""
     s = login(user)
     info = s.api("GET", "/api/state")
     if info.get("authentication_level") != 1:
         fail(f"nach dem Passwort Stufe {info.get('authentication_level')}, erwartet 1")
     last = max((p.name for p in SINK.glob("*.eml")), default="")
     s.api("POST", "/api/user/session/elevation")
-    code, to, _ = otc_from_mail(last)
+    code, to, _ = otc_from_mail(last, user)
     if f"{user}@" not in (to or ""):
         fail(f"Mail an {to}, erwartet {user}@…")
     s.api("PUT", "/api/user/session/elevation", {"otc": code})
