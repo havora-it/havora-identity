@@ -5,6 +5,7 @@
 {% set realm = config.identity.realm | lower -%}
 {% set base_dn = 'DC=' ~ realm.split('.') | join(',DC=') -%}
 {% set sso = hostname('sso') -%}
+{% macro client_policy(client) %}havora_{{ client.id | replace('-', '_') }}{% endmacro -%}
 theme: auto
 # CA des DC (selbst signiert, von Samba erzeugt) für LDAPS
 certificates_directory: /etc/havora/certs
@@ -62,16 +63,27 @@ authentication_backend:
     base_dn: {{ base_dn }}
     user: CN=havora-authelia,CN=Users,{{ base_dn }}
     password: {{ secret('authelia_ldap') | tojson }}
-    # Gruppen wie die Vorgabe von Authelia (member, Sicherheits- und
-    # Verteilergruppen), dazu "Domain Users" für jeden Nutzer: Im AD ist sie
-    # die primäre Gruppe (primaryGroupID 513) und steht deshalb nicht in
-    # member. Module können so "alle AD-Nutzer" an der Gruppe erkennen
-    # (OpenCloud: Rolle user aus dem Claim groups).
-    groups_filter: '(&(|(member={dn})(cn=Domain Users))(|(sAMAccountType=268435456)(sAMAccountType=536870912)))'
+    # Gruppen wie die Vorgabe von Authelia (Sicherheits- und
+    # Verteilergruppen), aber auch verschachtelt (LDAP_MATCHING_RULE_IN_CHAIN:
+    # Mitglied einer Gruppe, die Mitglied von havora-chat-users ist, zählt
+    # als Mitglied von havora-chat-users), dazu "Domain Users" für jeden
+    # Nutzer: Im AD ist sie die primäre Gruppe (primaryGroupID 513) und
+    # steht deshalb nicht in member. Module können so "alle AD-Nutzer" an
+    # der Gruppe erkennen (OpenCloud: Rolle user aus dem Claim groups).
+    groups_filter: '(&(|(member:1.2.840.113556.1.4.1941:={dn})(cn=Domain Users))(|(sAMAccountType=268435456)(sAMAccountType=536870912)))'
     # Vorgabe von Authelia für activedirectory, ohne Dienstkonten (Gruppe
     # havora-service-accounts: havora-authelia, havora-ldap-*). Sie melden
     # sich nur per LDAP an, nie an Authelia
     users_filter: '(&(|({username_attribute}={input})({mail_attribute}={input}))(sAMAccountType=805306368)(!(userAccountControl:1.2.840.113556.1.4.803:=2))(!(pwdLastSet=0))(|(!(accountExpires=*))(accountExpires=0)(accountExpires>={date-time:microsoft-nt}))(!(memberOf=CN=havora-service-accounts,CN=Users,{{ base_dn }})))'
+    attributes:
+      extra:
+        # Erstellzeit des AD-Kontos (systemOnly, nie änderbar): mit dem
+        # Nutzernamen eindeutig für genau dieses Konto, Claim
+        # havora_ad_created (Scope havora_ad). objectGUID ginge nicht: Er
+        # ist binär, zusätzliche Attribute kennen nur Text, Zahl, Wahrheitswert
+        whenCreated:
+          name: havora_ad_created
+          value_type: string
 
 access_control:
   # 2FA Pflicht für alle
@@ -155,6 +167,40 @@ identity_providers:
     cors:
       endpoints: [authorization, token, revocation, introspection, userinfo]
       allowed_origins_from_client_redirect_uris: true
+    # Scope havora_ad (havora-core >= 0.13.0): Erstellzeit des AD-Kontos,
+    # damit Module ihre Konten an genau ein AD-Konto binden (Authelias sub
+    # hängt am Nutzernamen; ein neues Konto mit altem Namen bekäme ihn wieder)
+    scopes:
+      havora_ad:
+        claims: [havora_ad_created]
+    claims_policies:
+      havora_ad:
+        custom_claims:
+          havora_ad_created:
+            attribute: havora_ad_created
+{%- set restricted = oidc_clients | selectattr('allowed_groups', 'defined') | rejectattr('allowed_groups', 'none') | list %}
+{%- if restricted %}
+    # Zugang nur für Mitglieder der Gruppen, die das Modul nennt
+    # (allowed_groups, auch verschachtelt); alle anderen weist Authelia mit
+    # access_denied ab, bevor die Anwendung ein Konto anlegt
+    authorization_policies:
+{%- for client in restricted %}
+      {{ client_policy(client) }}:
+        default_policy: deny
+        rules:
+{%- if client.allowed_groups %}
+          - policy: two_factor
+            subject:
+{%- for group in client.allowed_groups %}
+              - {{ ('group:' ~ group) | tojson }}
+{%- endfor %}
+{%- else %}
+          # Leere Liste: niemand
+          - policy: deny
+            networks: [0.0.0.0/0, "::/0"]
+{%- endif %}
+{%- endfor %}
+{%- endif %}
     clients:
 {%- for client in oidc_clients %}
       # Modul {{ client.module }}
@@ -167,7 +213,14 @@ identity_providers:
         client_secret: {{ secret(client.secret) | pbkdf2_sha512 | tojson }}
         public: false
 {%- endif %}
+{%- if client.get('allowed_groups') is not none %}
+        authorization_policy: {{ client_policy(client) }}
+{%- else %}
         authorization_policy: two_factor
+{%- endif %}
+{%- if 'havora_ad' in client.scopes %}
+        claims_policy: havora_ad
+{%- endif %}
 {%- if authelia.consent == 'pre-configured' %}
         consent_mode: pre-configured
         pre_configured_consent_duration: 1y

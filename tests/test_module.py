@@ -344,8 +344,49 @@ def test_ldap_accounts_file():
 def test_groups_filter_domain_users():
     """Domain Users (primäre Gruppe, nicht in member) für jeden Nutzer im Claim groups."""
     f = authelia()["authentication_backend"]["ldap"]["groups_filter"]
-    assert f == "(&(|(member={dn})(cn=Domain Users))(|(sAMAccountType=268435456)(sAMAccountType=536870912)))"
+    # Verschachtelte Gruppen über LDAP_MATCHING_RULE_IN_CHAIN
+    assert f == ("(&(|(member:1.2.840.113556.1.4.1941:={dn})(cn=Domain Users))"
+                 "(|(sAMAccountType=268435456)(sAMAccountType=536870912)))")
     assert f.count("(") == f.count(")")
+
+
+def test_when_created_claim():
+    """Scope havora_ad: whenCreated als havora_ad_created, nur für Clients, die ihn anfordern."""
+    chat = {"id": "matrix", "name": "Chat", "module": "chat", "secret": "oidc_matrix",
+            "redirect_uris": ["https://account.muster.de/upstream/callback/X"],
+            "scopes": ["openid", "profile", "email", "groups", "havora_ad"],
+            "token_endpoint_auth_method": "client_secret_basic"}
+    config = authelia(clients=CLIENTS + [chat])
+    extra = config["authentication_backend"]["ldap"]["attributes"]["extra"]
+    assert extra == {"whenCreated": {"name": "havora_ad_created", "value_type": "string"}}
+    oidc = config["identity_providers"]["oidc"]
+    assert oidc["scopes"] == {"havora_ad": {"claims": ["havora_ad_created"]}}
+    assert oidc["claims_policies"]["havora_ad"]["custom_claims"] == {
+        "havora_ad_created": {"attribute": "havora_ad_created"}}
+    bulwark, matrix = oidc["clients"]
+    assert "claims_policy" not in bulwark and matrix["claims_policy"] == "havora_ad"
+    assert matrix["scopes"] == ["openid", "profile", "email", "groups", "havora_ad"]
+
+
+def test_allowed_groups_policy():
+    """allowed_groups (havora-core >= 0.13.0): eigene Policy, Standard deny, 2FA nur für die Gruppen."""
+    chat = dict(CLIENTS[0], id="matrix-web", allowed_groups=["havora-chat-users", "Chef & Co"])
+    nobody = dict(CLIENTS[0], id="leer", allowed_groups=[])
+    everyone = dict(CLIENTS[0], id="alle", allowed_groups=None)
+    oidc = authelia(clients=CLIENTS + [chat, nobody, everyone])["identity_providers"]["oidc"]
+    policies = oidc["authorization_policies"]
+    assert set(policies) == {"havora_matrix_web", "havora_leer"}
+    assert policies["havora_matrix_web"] == {"default_policy": "deny", "rules": [
+        {"policy": "two_factor", "subject": ["group:havora-chat-users", "group:Chef & Co"]}]}
+    assert policies["havora_leer"]["default_policy"] == "deny"
+    assert policies["havora_leer"]["rules"] == [{"policy": "deny", "networks": ["0.0.0.0/0", "::/0"]}]
+    clients = {c["client_id"]: c for c in oidc["clients"]}
+    assert clients["matrix-web"]["authorization_policy"] == "havora_matrix_web"
+    assert clients["leer"]["authorization_policy"] == "havora_leer"
+    # Ohne allowed_groups (bzw. älterer Kern): 2FA für alle
+    assert clients["alle"]["authorization_policy"] == "two_factor"
+    assert clients["bulwark"]["authorization_policy"] == "two_factor"
+    assert "authorization_policies" not in authelia()["identity_providers"]["oidc"]
 
 
 def test_without_clients_no_oidc():

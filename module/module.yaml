@@ -128,3 +128,7 @@ quadlets:
   - file: havora-identity-authelia.container
   - file: havora-identity-samadcon.container
     when: "config.identity.samadcon.enabled"
+enable:
+  # Zweiten Faktor (TOTP, WebAuthn) in Authelia zurücksetzen, wenn ein
+  # AD-Konto gelöscht bzw. gleichnamig neu angelegt wurde (whenCreated)
+  - havora-identity-mfa-guard.timer
