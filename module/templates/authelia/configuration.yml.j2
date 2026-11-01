@@ -15,7 +15,9 @@ server:
   address: tcp://:9091/
   # Logo (Bildmarke von Havora als App-Icon) und Favicon für die
   # Anmeldeseite, auch als Logo in den Mails (/static/media/logo.png);
-  # aus dem Paket (module/assets), schreibgeschützt eingehängt
+  # aus havora-branding (/usr/share/havora/branding/web, app-icon.png und
+  # favicon.ico), beim Start nach %h/assets kopiert; ohne havora-branding
+  # leer und Authelia bei seinem eigenen Logo
   asset_path: /havora/assets/
   endpoints:
     authz:

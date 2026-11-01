@@ -19,8 +19,9 @@ Pod=havora-identity.pod
 Volume=%h/authelia:/config
 # CA des DC (selbst signiert) für LDAPS
 Volume=%h/lib/private/tls/ca.pem:/etc/havora/certs/samba-ca.pem:ro
-# Logo und Favicon der Anmeldeseite (server.asset_path)
-Volume=/usr/share/havora/modules/identity/assets:/havora/assets:ro
+# Logo und Favicon der Anmeldeseite (server.asset_path): aus havora-branding
+# (ExecStartPre), ohne das Paket leer und Authelia bei seinen eigenen
+Volume=%h/assets:/havora/assets:ro
 {% if smtp_local() %}
 # Wurzeln des Hosts (auch eigene unter /usr/local/share/ca-certificates) für
 # STARTTLS zu Stalwart, dessen Zertifikat von havora-proxy kommt
@@ -41,6 +42,7 @@ HealthOnFailure=kill
 AutoUpdate=registry
 
 [Service]
+ExecStartPre=sh -c 'rm -rf %h/assets && mkdir -p %h/assets && if [ -r /usr/share/havora/branding/web/app-icon.png ] && [ -r /usr/share/havora/branding/web/favicon.ico ]; then cp /usr/share/havora/branding/web/app-icon.png %h/assets/logo.png && cp /usr/share/havora/branding/web/favicon.ico %h/assets/favicon.ico; fi'
 Restart=on-failure
 RestartSec=10s
 TimeoutStartSec=120
