@@ -1,0 +1,20 @@
+{#- Event notice: password changed or reset, second factor added or
+    removed (titles and details from Authelia 4.39) -#}
+{%- from 'authelia/mail/macros.j2' import customer with context -%}
+{{ customer() }}: Change to your account
+{% raw %}
+Hello {{ .DisplayName }},
+
+{{ if eq .Title "Password changed successfully" }}{{ if eq (index .Details "Action") "Password Reset" }}Your password was reset.{{ else }}Your password was changed.{{ end }}{{ else if eq .Title "Second Factor Method Added" }}A second factor was added to your account.{{ else if eq .Title "Second Factor Method Removed" }}A second factor was removed from your account.{{ else }}Your account was changed: {{ .Title }}{{ end }}
+{{ if or (eq .Title "Second Factor Method Added") (eq .Title "Second Factor Method Removed") }}
+Type: {{ if eq (index .Details "Category") "One-Time Password" }}authenticator app (one-time code){{ else if eq (index .Details "Category") "WebAuthn Credential" }}security key or passkey{{ else }}{{ index .Details "Category" }}{{ end }}{{ with index .Details "Description" }} "{{ . }}"{{ end }}
+{{ end }}
+If this was you, there is nothing else to do.
+
+This was not you? Then please contact your administrator right away.
+
+Triggered from IP address {{ .RemoteIP }}.
+{% endraw %}
+-- 
+This message was sent automatically by the sign-in service of
+{{ customer() }} ({{ hostname('sso') }}). Please do not reply.

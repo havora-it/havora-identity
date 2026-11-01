@@ -1,0 +1,17 @@
+{#- Link by mail; in Authelia 4.39 only for "Reset password?" -#}
+{%- from 'authelia/mail/macros.j2' import go, customer, link, button, page with context -%}
+{%- call page('en', 'Reset your password', 'This message was sent automatically by the sign-in service of ' ~ customer() ~ ' (' ~ hostname('sso') ~ '). Please do not reply.') -%}
+<p style="margin:0 0 16px 0;">Hello {{ go('.DisplayName') }},</p>
+{{ go('if eq .Title "Reset your password"') }}
+<p style="margin:0 0 16px 0;">a password reset was requested for your account. Use this link to set a new password:</p>
+{{ button(go('.LinkURL'), 'Set new password') }}
+<p style="margin:0 0 16px 0;">The link is valid for 15 minutes and can be used once. Your second factor (authenticator app or security key) stays the same; after the reset, sign in with the new password and your second factor.</p>
+<p style="margin:0 0 16px 0;font-size:13px;color:#4A5B70;">If the button does not work, copy this address into your browser:<br>{{ link(go('.LinkURL'), go('.LinkURL')) }}</p>
+<p style="margin:0 0 16px 0;"><strong>You did not request this?</strong> Then ignore this message, your password stays the same. Use this link to revoke the link right away:<br>{{ link(go('.RevocationLinkURL'), 'Revoke link') }}</p>
+{{ go('else') }}
+<p style="margin:0 0 16px 0;">an action was requested for your account ({{ go('.Title') }}). Open this link to confirm it:</p>
+{{ button(go('.LinkURL'), 'Confirm') }}
+<p style="margin:0 0 16px 0;"><strong>You did not request this?</strong> Then revoke the link and inform your administrator:<br>{{ link(go('.RevocationLinkURL'), 'Revoke link') }}</p>
+{{ go('end') }}
+<p style="margin:0;font-size:13px;color:#4A5B70;">Requested from IP address {{ go('.RemoteIP') }}.</p>
+{%- endcall %}

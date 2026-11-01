@@ -1,0 +1,15 @@
+{#- Hinweis auf ein Ereignis: Passwort geändert bzw. zurückgesetzt, zweiter
+    Faktor hinzugefügt bzw. entfernt (Titel und Details von Authelia 4.39) -#}
+{%- from 'authelia/mail/macros.j2' import customer, page with context -%}
+{%- call page('de', 'Änderung an Ihrem Benutzerkonto',
+    'Diese Nachricht hat die Anmeldung von ' ~ customer() ~ ' (' ~ hostname('sso') ~ ') automatisch verschickt. Bitte antworten Sie nicht darauf.') -%}
+{% raw -%}
+<p style="margin:0 0 16px 0;">Hallo {{ .DisplayName }},</p>
+<p style="margin:0 0 16px 0;"><strong>{{ if eq .Title "Password changed successfully" }}{{ if eq (index .Details "Action") "Password Reset" }}Ihr Passwort wurde zurückgesetzt.{{ else }}Ihr Passwort wurde geändert.{{ end }}{{ else if eq .Title "Second Factor Method Added" }}Ihrem Konto wurde ein zweiter Faktor hinzugefügt.{{ else if eq .Title "Second Factor Method Removed" }}Von Ihrem Konto wurde ein zweiter Faktor entfernt.{{ else }}An Ihrem Konto wurde etwas geändert: {{ .Title }}{{ end }}</strong></p>
+{{ if or (eq .Title "Second Factor Method Added") (eq .Title "Second Factor Method Removed") }}<p style="margin:0 0 16px 0;">Art: {{ if eq (index .Details "Category") "One-Time Password" }}Authenticator-App (Einmalcode){{ else if eq (index .Details "Category") "WebAuthn Credential" }}Sicherheitsschlüssel bzw. Passkey{{ else }}{{ index .Details "Category" }}{{ end }}{{ with index .Details "Description" }} „{{ . }}“{{ end }}</p>
+{{ end -}}
+<p style="margin:0 0 16px 0;">Wenn Sie das selbst waren, ist nichts weiter zu tun.</p>
+<p style="margin:0 0 16px 0;"><strong>Sie waren das nicht?</strong> Dann wenden Sie sich bitte sofort an Ihren Administrator.</p>
+<p style="margin:0;font-size:13px;color:#4A5B70;">Ausgelöst von der IP-Adresse {{ .RemoteIP }}.</p>
+{%- endraw %}
+{%- endcall %}

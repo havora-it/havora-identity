@@ -1,0 +1,18 @@
+{#- Link per Mail; in Authelia 4.39 nur für "Passwort vergessen?" -#}
+{%- from 'authelia/mail/macros.j2' import go, customer, link, button, page with context -%}
+{%- call page('de', 'Passwort zurücksetzen',
+    'Diese Nachricht hat die Anmeldung von ' ~ customer() ~ ' (' ~ hostname('sso') ~ ') automatisch verschickt. Bitte antworten Sie nicht darauf.') -%}
+<p style="margin:0 0 16px 0;">Hallo {{ go('.DisplayName') }},</p>
+{{ go('if eq .Title "Reset your password"') }}
+<p style="margin:0 0 16px 0;">für Ihr Benutzerkonto wurde angefordert, das Passwort zurückzusetzen. Über diesen Link legen Sie ein neues Passwort fest:</p>
+{{ button(go('.LinkURL'), 'Neues Passwort festlegen') }}
+<p style="margin:0 0 16px 0;">Der Link ist 15 Minuten gültig und nur einmal nutzbar. Ihr zweiter Faktor (Authenticator-App oder Sicherheitsschlüssel) bleibt unverändert; nach dem Zurücksetzen melden Sie sich mit dem neuen Passwort und dem zweiten Faktor an.</p>
+<p style="margin:0 0 16px 0;font-size:13px;color:#4A5B70;">Falls der Knopf nicht funktioniert, kopieren Sie diese Adresse in Ihren Browser:<br>{{ link(go('.LinkURL'), go('.LinkURL')) }}</p>
+<p style="margin:0 0 16px 0;"><strong>Sie haben das nicht angefordert?</strong> Dann ignorieren Sie diese Mail, Ihr Passwort bleibt unverändert. Mit diesem Link machen Sie den Link sofort ungültig:<br>{{ link(go('.RevocationLinkURL'), 'Link ungültig machen') }}</p>
+{{ go('else') }}
+<p style="margin:0 0 16px 0;">für Ihr Benutzerkonto wurde eine Aktion angefordert ({{ go('.Title') }}). Zum Bestätigen öffnen Sie diesen Link:</p>
+{{ button(go('.LinkURL'), 'Bestätigen') }}
+<p style="margin:0 0 16px 0;"><strong>Sie haben das nicht angefordert?</strong> Dann machen Sie den Link ungültig und informieren Sie Ihren Administrator:<br>{{ link(go('.RevocationLinkURL'), 'Link ungültig machen') }}</p>
+{{ go('end') }}
+<p style="margin:0;font-size:13px;color:#4A5B70;">Angefordert von der IP-Adresse {{ go('.RemoteIP') }}.</p>
+{%- endcall %}

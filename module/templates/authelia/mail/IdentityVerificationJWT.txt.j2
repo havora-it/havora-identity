@@ -1,0 +1,3 @@
+{#- Mail-Vorlage für Authelia in der Sprache aus customer.locale (de, sonst en) -#}
+{%- from 'authelia/mail/macros.j2' import language with context -%}
+{% include 'authelia/mail/' ~ language() ~ '/IdentityVerificationJWT.txt.j2' %}

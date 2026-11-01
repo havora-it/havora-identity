@@ -1,0 +1,12 @@
+{#- Einmal-Code (Einrichtung des zweiten Faktors, Passwort ändern) -#}
+{%- from 'authelia/mail/macros.j2' import go, customer, link, page with context -%}
+{%- call page('de', 'Ihr Bestätigungscode für die Anmeldung',
+    'Diese Nachricht hat die Anmeldung von ' ~ customer() ~ ' (' ~ hostname('sso') ~ ') automatisch verschickt. Bitte antworten Sie nicht darauf.') -%}
+<p style="margin:0 0 16px 0;">Hallo {{ go('.DisplayName') }},</p>
+<p style="margin:0 0 16px 0;">für Ihr Benutzerkonto wurde ein Bestätigungscode angefordert, um Sicherheitseinstellungen zu ändern, zum Beispiel einen zweiten Faktor einzurichten oder das Passwort zu ändern.</p>
+<p style="margin:0 0 8px 0;">Geben Sie diesen Code auf der Anmeldeseite in Ihrem Browser ein:</p>
+<p id="one-time-code" style="margin:0 0 16px 0;padding:12px;background-color:#EEF2F5;border-radius:4px;text-align:center;font-family:Consolas,Menlo,monospace;font-size:24px;font-weight:700;letter-spacing:6px;color:#0B1A2E;">{{ go('.OneTimeCode') }}</p>
+<p style="margin:0 0 16px 0;">Der Code ist 5 Minuten gültig. Geben Sie ihn an niemanden weiter, auch nicht am Telefon.</p>
+<p style="margin:0 0 16px 0;"><strong>Sie haben keinen Code angefordert?</strong> Dann kennt möglicherweise jemand Ihr Passwort. Machen Sie den Code ungültig, ändern Sie Ihr Passwort und informieren Sie Ihren Administrator:<br>{{ link(go('.RevocationLinkURL'), 'Code ungültig machen') }}</p>
+<p style="margin:0;font-size:13px;color:#4A5B70;">Angefordert von der IP-Adresse {{ go('.RemoteIP') }}.</p>
+{%- endcall %}

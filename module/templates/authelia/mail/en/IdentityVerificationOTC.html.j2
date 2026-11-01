@@ -1,0 +1,11 @@
+{#- One-time code (second factor setup, password change) -#}
+{%- from 'authelia/mail/macros.j2' import go, customer, link, page with context -%}
+{%- call page('en', 'Your confirmation code', 'This message was sent automatically by the sign-in service of ' ~ customer() ~ ' (' ~ hostname('sso') ~ '). Please do not reply.') -%}
+<p style="margin:0 0 16px 0;">Hello {{ go('.DisplayName') }},</p>
+<p style="margin:0 0 16px 0;">a confirmation code was requested for your account to change security settings, for example to set up a second factor or to change your password.</p>
+<p style="margin:0 0 8px 0;">Enter this code on the sign-in page in your browser:</p>
+<p id="one-time-code" style="margin:0 0 16px 0;padding:12px;background-color:#EEF2F5;border-radius:4px;text-align:center;font-family:Consolas,Menlo,monospace;font-size:24px;font-weight:700;letter-spacing:6px;color:#0B1A2E;">{{ go('.OneTimeCode') }}</p>
+<p style="margin:0 0 16px 0;">The code is valid for 5 minutes. Do not share it with anyone, not even on the phone.</p>
+<p style="margin:0 0 16px 0;"><strong>You did not request a code?</strong> Then someone may know your password. Revoke the code, change your password and inform your administrator:<br>{{ link(go('.RevocationLinkURL'), 'Revoke code') }}</p>
+<p style="margin:0;font-size:13px;color:#4A5B70;">Requested from IP address {{ go('.RemoteIP') }}.</p>
+{%- endcall %}

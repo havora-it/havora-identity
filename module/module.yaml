@@ -93,6 +93,45 @@ files:
     owner: hv-identity
     reload: [havora-identity-authelia.service]
     restart: true
+  # Mail-Vorlagen von Authelia in der Sprache aus customer.locale (de,
+  # sonst en), Fußzeile mit dem Kundennamen, Farben und Bildmarke von Havora
+  # (templates/authelia/mail/macros.j2); Authelia liest sie beim Start
+  - template: authelia/mail/Event.html.j2
+    dest: "{{ home }}/authelia/templates/Event.html"
+    mode: "0640"
+    owner: hv-identity
+    reload: [havora-identity-authelia.service]
+    restart: true
+  - template: authelia/mail/Event.txt.j2
+    dest: "{{ home }}/authelia/templates/Event.txt"
+    mode: "0640"
+    owner: hv-identity
+    reload: [havora-identity-authelia.service]
+    restart: true
+  - template: authelia/mail/IdentityVerificationJWT.html.j2
+    dest: "{{ home }}/authelia/templates/IdentityVerificationJWT.html"
+    mode: "0640"
+    owner: hv-identity
+    reload: [havora-identity-authelia.service]
+    restart: true
+  - template: authelia/mail/IdentityVerificationJWT.txt.j2
+    dest: "{{ home }}/authelia/templates/IdentityVerificationJWT.txt"
+    mode: "0640"
+    owner: hv-identity
+    reload: [havora-identity-authelia.service]
+    restart: true
+  - template: authelia/mail/IdentityVerificationOTC.html.j2
+    dest: "{{ home }}/authelia/templates/IdentityVerificationOTC.html"
+    mode: "0640"
+    owner: hv-identity
+    reload: [havora-identity-authelia.service]
+    restart: true
+  - template: authelia/mail/IdentityVerificationOTC.txt.j2
+    dest: "{{ home }}/authelia/templates/IdentityVerificationOTC.txt"
+    mode: "0640"
+    owner: hv-identity
+    reload: [havora-identity-authelia.service]
+    restart: true
   - template: authelia/configuration.yml.j2
     dest: "{{ home }}/authelia/configuration.yml"
     mode: "0600"

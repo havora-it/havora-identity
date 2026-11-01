@@ -1,0 +1,38 @@
+{#- Link by mail; in Authelia 4.39 only for "Reset password?" -#}
+{%- from 'authelia/mail/macros.j2' import go, customer with context -%}
+{{ go('if eq .Title "Reset your password"') -}}
+{{ customer() }}: Reset your password
+
+Hello {{ go('.DisplayName') }},
+
+a password reset was requested for your account. Use this link to set a
+new password:
+
+{{ go('.LinkURL') }}
+
+The link is valid for 15 minutes and can be used once. Your second factor
+(authenticator app or security key) stays the same; after the reset,
+sign in with the new password and your second factor.
+
+You did not request this? Then ignore this message, your password stays
+the same. Use this link to revoke the link right away:
+{{ go('else') }}
+{{ customer() }}: Confirmation
+
+Hello {{ go('.DisplayName') }},
+
+an action was requested for your account ({{ go('.Title') }}). Open this
+link to confirm it:
+
+{{ go('.LinkURL') }}
+
+You did not request this? Then revoke the link with this link and inform
+your administrator:
+{{ go('end') }}
+{{ go('.RevocationLinkURL') }}
+
+Requested from IP address {{ go('.RemoteIP') }}.
+
+-- 
+This message was sent automatically by the sign-in service of
+{{ customer() }} ({{ hostname('sso') }}). Please do not reply.

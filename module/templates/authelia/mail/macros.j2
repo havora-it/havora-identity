@@ -1,0 +1,72 @@
+{#- Gemeinsames für die Mail-Vorlagen von Authelia (notifier.template_path).
+
+    Die Vorlagen sind zweistufig: havora rendert sie mit Jinja2 (Sprache,
+    Kundenname, Adresse der Anmeldung), Authelia füllt sie danach als
+    Go-Template (Name, Code, Link). Go-Ausdrücke schreibt go('.Feld').
+
+    Marke (freehold-brand, design/logo-richtlinie.md): Nacht #0B1A2E (Text),
+    Dämmerung #1E3A5F (Primärfarbe, Links, Knopf), Gischt #EEF2F5 (heller
+    Grund), Schiefer #4A5B70 (Zweitschrift). Bildmarke als App-Icon, das
+    Authelia als Logo ausliefert (assets/logo.png unter
+    https://sso.<domain>/static/media/logo.png); die Wortmarke wird nicht
+    als Text nachgesetzt (Logo-Richtlinie). -#}
+
+{#- Sprache der Mails aus customer.locale: de_* deutsch, sonst englisch -#}
+{%- macro language() -%}
+{{ 'de' if (config.customer.locale | default('de_DE'))[:2] == 'de' else 'en' }}
+{%- endmacro -%}
+
+{#- Go-Ausdruck {{ … }} für Authelia -#}
+{%- macro go(expression) -%}
+{{ '{{ ' ~ expression ~ ' }}' }}
+{%- endmacro -%}
+
+{#- Kundenname als Go-Zeichenkette: Authelia setzt ihn ein (im HTML
+    maskiert), geschweifte Klammern im Namen bleiben Text -#}
+{%- macro customer() -%}
+{{ go(config.customer.name | tojson) }}
+{%- endmacro -%}
+
+{%- macro link(url, text) -%}
+<a href="{{ url }}" style="color:#1E3A5F;text-decoration:underline;word-break:break-all;">{{ text }}</a>
+{%- endmacro -%}
+
+{%- macro button(url, text) -%}
+<table role="presentation" cellpadding="0" cellspacing="0" style="margin:20px 0;"><tr><td style="background-color:#1E3A5F;border-radius:4px;"><a href="{{ url }}" style="display:inline-block;padding:12px 24px;font-size:15px;font-weight:600;color:#FFFFFF;text-decoration:none;">{{ text }}</a></td></tr></table>
+{%- endmacro -%}
+
+{#- HTML-Rahmen: heller Grund, Karte mit Linie in Dämmerung, Logo, Text,
+    Fußzeile mit dem Kundennamen (kein Branding von Authelia) -#}
+{%- macro page(lang, preheader, footer) -%}
+{%- set sso = hostname('sso') -%}
+<!DOCTYPE html>
+<html lang="{{ lang }}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>{{ go('.Title') }}</title>
+</head>
+<body style="margin:0;padding:0;background-color:#EEF2F5;">
+<div style="display:none;max-height:0;overflow:hidden;opacity:0;">{{ preheader }}</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:#EEF2F5;">
+<tr><td align="center" style="padding:24px 12px;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background-color:#FFFFFF;border-top:4px solid #1E3A5F;border-radius:6px;">
+<tr><td style="padding:24px 32px 0 32px;">
+<table role="presentation" cellpadding="0" cellspacing="0"><tr>
+<td style="vertical-align:middle;"><img src="https://{{ sso }}/static/media/logo.png" width="40" height="40" alt="" style="display:block;border:0;width:40px;height:40px;border-radius:8px;"></td>
+<td style="vertical-align:middle;padding-left:12px;font-family:Helvetica,Arial,sans-serif;font-size:16px;font-weight:600;color:#0B1A2E;">{{ customer() }}</td>
+</tr></table>
+</td></tr>
+<tr><td style="padding:16px 32px 8px 32px;font-family:Helvetica,Arial,sans-serif;font-size:15px;line-height:1.55;color:#0B1A2E;">
+{{ caller() }}
+</td></tr>
+<tr><td style="padding:16px 32px 24px 32px;border-top:1px solid #EEF2F5;font-family:Helvetica,Arial,sans-serif;font-size:12px;line-height:1.5;color:#4A5B70;">
+{{ footer }}
+</td></tr>
+</table>
+</td></tr>
+</table>
+</body>
+</html>
+{%- endmacro -%}

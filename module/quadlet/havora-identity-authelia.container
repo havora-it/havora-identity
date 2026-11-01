@@ -19,6 +19,8 @@ Pod=havora-identity.pod
 Volume=%h/authelia:/config
 # CA des DC (selbst signiert) für LDAPS
 Volume=%h/lib/private/tls/ca.pem:/etc/havora/certs/samba-ca.pem:ro
+# Logo und Favicon der Anmeldeseite (server.asset_path)
+Volume=/usr/share/havora/modules/identity/assets:/havora/assets:ro
 {% if smtp_local() %}
 # Wurzeln des Hosts (auch eigene unter /usr/local/share/ca-certificates) für
 # STARTTLS zu Stalwart, dessen Zertifikat von havora-proxy kommt
