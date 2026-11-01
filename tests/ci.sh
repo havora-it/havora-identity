@@ -36,6 +36,10 @@ test -x /usr/share/havora/modules/identity/scripts/reset-acl
 test -x /usr/share/havora/modules/identity/scripts/password-policy
 test -f /usr/share/havora/modules/identity/lib/havora_totp.py
 test -f /usr/share/havora/modules/identity/lib/havora_sheet.py
+test -f /usr/share/havora/modules/identity/invite/invite_server.py
+test -f /usr/share/havora/modules/identity/invite/static/invite.css
+test -f /usr/share/havora/modules/identity/quadlet/havora-identity-invite.container
+havora-identity user invite --help | grep -q -- --revoke
 havora-identity user sheet --help | grep -q -- --regenerate
 havora-identity credentials x 2>&1 | grep -q "keine Nutzerliste"
 test -f /usr/lib/systemd/system/havora-identity-mfa-guard.timer

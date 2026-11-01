@@ -1,0 +1,530 @@
+"""Einladungslinks: Ablage (invite_store), Willkommensseite (invite_server), havora-identity user invite."""
+import datetime
+import http.client
+import importlib.machinery
+import importlib.util
+import io
+import json
+import os
+import sqlite3
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+INVITE = ROOT / "module" / "invite"
+LIB = ROOT / "module" / "lib"
+sys.path.insert(0, str(INVITE))
+sys.path.insert(0, str(LIB))
+import invite_server as srv  # noqa: E402
+import invite_store as store_mod  # noqa: E402
+
+UTC = datetime.timezone.utc
+NOW = datetime.datetime(2026, 11, 1, 12, 0, tzinfo=UTC)
+DOMAIN_SID = "S-1-5-21-1-2-3"
+USERS_SID = f"{DOMAIN_SID}-513"
+
+
+def load_tool():
+    loader = importlib.machinery.SourceFileLoader("havora_identity_invite", str(ROOT / "sbin" / "havora-identity"))
+    spec = importlib.util.spec_from_loader("havora_identity_invite", loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+tool = load_tool()
+tool.LIB = str(LIB)
+tool.INVITE = str(INVITE)
+
+
+# --- Ablage --------------------------------------------------------------------
+
+@pytest.fixture
+def store(tmp_path):
+    root = tmp_path / "invite"
+    root.mkdir()
+    return store_mod.Store(root)
+
+
+def test_parse_valid():
+    assert store_mod.parse_valid("7d") == 7 * 86400
+    assert store_mod.parse_valid("48h") == 48 * 3600
+    assert store_mod.parse_valid("90m") == 5400
+    for bad in ("0d", "31d", "30m", "7", "7w", "", None, "-1d"):
+        with pytest.raises(store_mod.InviteError):
+            store_mod.parse_valid(bad)
+
+
+def test_token_only_hashed(store):
+    token, record = store.create("anna", "20261101100000.0Z", 7 * 86400, now=NOW)
+    assert store_mod.valid_format(token) and len(token) == 43
+    files = list(store.dir.iterdir())
+    assert [f.name for f in files] == [store_mod.token_hash(token) + ".json"]
+    assert oct(files[0].stat().st_mode & 0o777) == "0o600" and oct(store.dir.stat().st_mode & 0o777) == "0o700"
+    assert token not in files[0].read_text()
+    assert record["expires_at"] == "2026-11-08T12:00:00Z" and record["used_at"] is None
+    digest, found = store.check(token, now=NOW)
+    assert digest == store_mod.token_hash(token) and found["user"] == "anna"
+
+
+def test_check_rejects(store):
+    token, _ = store.create("anna", "w", 3600, now=NOW)
+    assert store.check("kurz", now=NOW) == (None, "format")
+    assert store.check("A" * 43, now=NOW) == (None, "unbekannt")
+    assert store.check(token + "x", now=NOW) == (None, "format")
+    assert store.check("../../etc/passwd" + "a" * 27, now=NOW)[0] is None
+    # Ablauf
+    assert store.check(token, now=NOW + datetime.timedelta(minutes=59))[0] is not None
+    assert store.check(token, now=NOW + datetime.timedelta(hours=1)) == (None, store_mod.EXPIRED)
+
+
+def test_single_use(store):
+    token, _ = store.create("anna", "w", 3600, now=NOW)
+    digest, _ = store.check(token, now=NOW)
+    assert store.consume(digest, now=NOW) is not None
+    assert store.check(token, now=NOW) == (None, store_mod.USED)
+    assert store.consume(digest, now=NOW) is None
+
+
+def test_consume_failure_keeps_link_open(store):
+    token, _ = store.create("anna", "w", 3600, now=NOW)
+    digest, _ = store.check(token, now=NOW)
+
+    def boom(record):
+        raise srv.PolicyError("zu kurz")
+    with pytest.raises(srv.PolicyError):
+        store.consume(digest, now=NOW, before=boom)
+    assert store.check(token, now=NOW)[0] == digest
+    called = []
+    assert store.consume(digest, now=NOW, before=called.append)["used_at"]
+    assert called and called[0]["user"] == "anna"
+
+
+def test_new_invite_revokes_old_and_revoke(store):
+    old, _ = store.create("anna", "w", 3600, now=NOW)
+    other, _ = store.create("ben", "w", 3600, now=NOW)
+    new, _ = store.create("Anna", "w", 3600, now=NOW + datetime.timedelta(seconds=1))
+    assert store.check(old, now=NOW) == (None, store_mod.REVOKED)
+    assert store.check(new, now=NOW)[0] and store.check(other, now=NOW)[0]
+    assert store.revoke("anna", now=NOW) == 1 and store.revoke("anna", now=NOW) == 0
+    assert store.check(new, now=NOW) == (None, store_mod.REVOKED)
+    assert store.latest()["anna"]["revoked_at"]
+
+
+def test_cleanup(store):
+    used, _ = store.create("anna", "w", 3600, now=NOW)
+    store.consume(store_mod.token_hash(used), now=NOW)
+    store.create("ben", "w", 3600, now=NOW)       # bleibt offen
+    later = NOW + datetime.timedelta(days=40)
+    assert store.cleanup(now=NOW) == 0
+    # ben ist inzwischen abgelaufen (seit 40 Tagen), anna benutzt: beide weg
+    assert store.cleanup(now=later) == 2 and store.records() == []
+
+
+def test_store_missing_root(tmp_path):
+    with pytest.raises(store_mod.InviteError):
+        store_mod.Store(tmp_path / "fehlt").create("anna", "w", 3600)
+
+
+# --- Willkommensseite ----------------------------------------------------------
+
+def account(name, rid=1105, groups=(), uac=512, sids=(), when="20261101100000.0Z"):
+    return {"dn": f"CN={name},CN=Users,DC=ad,DC=muster,DC=de", "sam": name, "when_created": when,
+            "display_name": name.title(), "mail": f"{name}@muster.de", "uac": uac, "sid": f"{DOMAIN_SID}-{rid}",
+            "sids": {USERS_SID, *sids}, "groups": [g.lower() for g in groups]}
+
+
+def test_excluded():
+    assert srv.excluded(account("anna")) is None
+    assert srv.excluded(None) == "kein-konto"
+    assert srv.excluded(account("anna", uac=514)) == "deaktiviert"
+    assert srv.excluded(account("chef", sids={f"{DOMAIN_SID}-512"})) == "admin"       # Domain Admins (auch verschachtelt)
+    assert srv.excluded(account("op", sids={"S-1-5-32-548"})) == "admin"              # Account Operators
+    assert srv.excluded(account("x", rid=500)) == "admin"                             # Administrator
+    assert srv.excluded(account("havora-ldap-mail")) == "dienstkonto"
+    assert srv.excluded(account("svc", groups=["havora-service-accounts"])) == "dienstkonto"
+    # gleiche RID in einer fremden Domäne zählt nicht
+    assert srv.excluded(account("anna", sids={"S-1-5-21-9-9-9-512"})) is None
+
+
+def test_totp_verify_and_uri():
+    secret = srv.new_secret()
+    assert len(secret) == 52
+    now = 1_800_000_000
+    code = srv.hotp(secret, now // 30)
+    assert srv.verify(secret, code, now=now) and srv.verify(secret, f"{code[:3]} {code[3:]}", now=now)
+    assert srv.verify(secret, srv.hotp(secret, now // 30 - 1), now=now)
+    assert not srv.verify(secret, srv.hotp(secret, now // 30 - 3), now=now)
+    assert not srv.verify(secret, "12345", now=now) and not srv.verify(secret, "", now=now)
+    # RFC 6238, Anhang B (SHA1, 8 Stellen)
+    rfc = __import__("base64").b32encode(b"12345678901234567890").decode()
+    assert srv.hotp(rfc, 59 // 30, 8) == "94287082"
+    uri = srv.otpauth(secret, srv.app_issuer("Müller & Söhne GmbH"), "anna")
+    assert uri.startswith("otpauth://totp/M%C3%BCller%20und%20S%C3%B6hne%20GmbH:anna?secret=")
+
+
+class FakeDirectory:
+    def __init__(self, **accounts):
+        self.accounts = accounts
+        self.passwords = {}
+        self.down = False
+        self.policy = 12
+
+    def account(self, user):
+        if self.down:
+            raise srv.Unavailable("aus")
+        return self.accounts.get(user)
+
+    def min_length(self):
+        return self.policy
+
+    def set_password(self, dn, password):
+        if "anna" in password.lower() or len(password) < self.policy:
+            raise srv.PolicyError("check_password_restrictions")
+        self.passwords[dn] = password
+
+
+class FakeAuthelia:
+    def __init__(self):
+        self.stored = {}
+
+    def store(self, user, secret):
+        self.stored[user] = secret
+        return "2026-11-01 12:00:00"
+
+
+@pytest.fixture
+def app(tmp_path, monkeypatch):
+    monkeypatch.setattr(srv, "FLOOR", 0)
+    root = tmp_path / "invite"
+    root.mkdir()
+    st = store_mod.Store(root)
+    directory = FakeDirectory(anna=account("anna"), chef=account("chef", sids={f"{DOMAIN_SID}-512"}))
+    cfg = {"start_url": "https://start.muster.de", "customer": "Muster & Söhne", "locale": "de_DE",
+           "links": [{"key": "webmail", "url": "https://webmail.muster.de"},
+                     {"key": "sso", "url": "https://sso.muster.de"}],
+           "authelia": {"digits": 6, "period": 30}}
+    return srv.App(cfg, store=st, directory=directory, authelia=FakeAuthelia())
+
+
+def test_flow(app, capsys):
+    token, _ = app.store.create("anna", "20261101100000.0Z", 3600)
+    status, _, sid = app.open_link(token, "192.0.2.7")
+    assert status == 303 and sid
+    session = app.sessions.get(sid)
+    assert session["stage"] == "password" and session["user"] == "anna"
+    page = app.password_page(session)
+    assert "Hallo Anna" in page and 'autocomplete="new-password"' in page and session["csrf"] in page
+    # Prüfungen vor dem AD
+    assert app.submit_password(session, {"password": "a", "password2": "b"}, "ip")[0] == 400
+    assert app.submit_password(session, {"password": "kurz", "password2": "kurz"}, "ip")[0] == 400
+    # Richtlinie des AD: Link bleibt offen
+    status, page = app.submit_password(session, {"password": "Anna-ist-toll-1", "password2": "Anna-ist-toll-1"}, "ip")
+    assert status == 400 and "erfüllt die Regeln nicht" in page
+    assert app.store.check(token)[0]
+    assert app.submit_password(session, {"password": "Gutes Passwort 42!", "password2": "Gutes Passwort 42!"},
+                               "ip") == (303, "")
+    assert app.directory.passwords == {account("anna")["dn"]: "Gutes Passwort 42!"}
+    assert app.store.check(token) == (None, store_mod.USED)
+    assert session["stage"] == "totp" and session["totp_secret"]
+    page = app.totp_page(session)
+    assert "<svg" in page and "Ihr Passwort ist festgelegt" in page and "Passwortsafe" in page
+    assert "Ente Auth" in page and "Bitwarden Authenticator" in page
+    # falscher Code, dann richtiger
+    assert app.submit_totp(session, {"code": "000000"}, "ip")[0] == 400
+    secret = session["totp_secret"]
+    assert app.submit_totp(session, {"code": srv.hotp(secret, int(time.time() // 30))}, "ip") == (303, "")
+    assert app.authelia.stored == {"anna": secret} and session["stage"] == "done"
+    done = app.done_page()
+    assert "https://webmail.muster.de" in done and "verbraucht" in done
+    # Link ein zweites Mal
+    status, page, sid2 = app.open_link(token, "192.0.2.7")
+    assert status == 404 and sid2 is None and "funktioniert nicht" in page
+    log = capsys.readouterr().out
+    assert token not in log and "Gutes Passwort" not in log and secret not in log
+    assert "event=password_set ip=ip user=anna" in log and "event=totp_set" in log
+    assert "event=link_invalid ip=192.0.2.7 reason=genutzt user=anna" in log
+
+
+def test_same_error_for_all_invalid_links(app, capsys):
+    expired, _ = app.store.create("anna", "20261101100000.0Z", 3600, now=NOW - datetime.timedelta(days=1))
+    admin, _ = app.store.create("chef", "20261101100000.0Z", 3600)
+    gone, _ = app.store.create("weg", "20261101100000.0Z", 3600)
+    pages = set()
+    for token in (expired, admin, gone, "A" * 43, "x"):
+        status, page, sid = app.open_link(token, "192.0.2.9")
+        assert status == 404 and sid is None
+        pages.add(page)
+    assert len(pages) == 1
+    log = capsys.readouterr().out
+    assert "reason=admin" in log and "reason=abgelaufen" in log and "reason=kein-konto" in log
+    assert "reason=format" in log and "reason=unbekannt" in log
+
+
+def test_reused_name_other_account(app):
+    token, _ = app.store.create("anna", "20250101000000.0Z", 3600)
+    assert app.open_link(token, "ip")[0] == 404
+
+
+def test_admin_since_invite(app):
+    """Wird das Konto nach dem Öffnen Admin, scheitert das Setzen (Prüfung unter der Sperre)."""
+    token, _ = app.store.create("anna", "20261101100000.0Z", 3600)
+    _, _, sid = app.open_link(token, "ip")
+    app.directory.accounts["anna"] = account("anna", sids={f"{DOMAIN_SID}-512"})
+    status, _ = app.submit_password(app.sessions.get(sid), {"password": "Gutes Passwort 42!",
+                                                            "password2": "Gutes Passwort 42!"}, "ip")
+    assert status == 404 and app.directory.passwords == {}
+    assert app.store.check(token)[0]
+
+
+def test_rate_limit(app):
+    for _ in range(srv.FAIL_PER_IP):
+        assert app.open_link("A" * 43, "192.0.2.66")[0] == 404
+    token, _ = app.store.create("anna", "20261101100000.0Z", 3600)
+    assert app.open_link(token, "192.0.2.66")[0] == 429
+    assert app.open_link(token, "192.0.2.67")[0] == 303
+
+
+def test_dc_down(app):
+    token, _ = app.store.create("anna", "20261101100000.0Z", 3600)
+    app.directory.down = True
+    assert app.open_link(token, "ip")[0] == 503
+    app.directory.down = False
+    assert app.open_link(token, "ip")[0] == 303
+
+
+def test_constant_time_floor(app, monkeypatch):
+    monkeypatch.setattr(srv, "FLOOR", 0.2)
+    start = time.monotonic()
+    app.open_link("A" * 43, "ip")
+    assert time.monotonic() - start >= 0.2
+
+
+# --- HTTP ----------------------------------------------------------------------
+
+@pytest.fixture
+def http_app(app):
+    srv.Handler.app = app
+    server = srv.Server(("127.0.0.1", 0), srv.Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield app, server.server_address[1]
+    server.shutdown()
+
+
+def request(port, method, path, body=None, cookie=None, origin="https://start.muster.de"):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    headers = {"X-Forwarded-For": "192.0.2.7"}
+    if cookie:
+        headers["Cookie"] = cookie
+    if body is not None:
+        headers["Content-Type"] = "application/x-www-form-urlencoded"
+        if origin:
+            headers["Origin"] = origin
+        body = "&".join(f"{k}={__import__('urllib.parse').parse.quote(v)}" for k, v in body.items())
+    conn.request(method, path, body=body, headers=headers)
+    response = conn.getresponse()
+    return response.status, {k.lower(): v for k, v in response.getheaders()}, response.read().decode()
+
+
+def test_http(http_app):
+    app, port = http_app
+    token, _ = app.store.create("anna", "20261101100000.0Z", 3600)
+    status, headers, _ = request(port, "GET", f"/i/{token}")
+    assert status == 303 and headers["location"] == "/"
+    cookie = headers["set-cookie"]
+    assert cookie.startswith("__Host-havora_invite=") and "Secure" in cookie and "HttpOnly" in cookie
+    assert "SameSite=Strict" in cookie
+    assert "script-src" not in headers["content-security-policy"]
+    assert "default-src 'none'" in headers["content-security-policy"]
+    assert headers["referrer-policy"] == "no-referrer" and headers["cache-control"] == "no-store"
+    jar = cookie.split(";", 1)[0]
+    status, headers, page = request(port, "GET", "/", cookie=jar)
+    assert status == 200 and "Neues Passwort" in page
+    csrf = page.split('name="csrf" value="', 1)[1].split('"', 1)[0]
+    form = {"csrf": csrf, "password": "Gutes Passwort 42!", "password2": "Gutes Passwort 42!"}
+    # ohne CSRF-Token, mit fremdem Origin, ohne Sitzung: abgewiesen, Link bleibt offen
+    assert request(port, "POST", "/password", dict(form, csrf="falsch"), cookie=jar)[0] == 400
+    assert request(port, "POST", "/password", form, cookie=jar, origin="https://evil.example")[0] == 400
+    assert request(port, "POST", "/password", form)[0] == 400
+    assert app.store.check(token)[0]
+    status, headers, _ = request(port, "POST", "/password", form, cookie=jar)
+    assert status == 303
+    status, _, page = request(port, "GET", "/", cookie=jar)
+    assert "<svg" in page and "Code aus der App" in page
+    session = app.sessions.get(jar.split("=", 1)[1])
+    code = srv.hotp(session["totp_secret"], int(time.time() // 30))
+    assert request(port, "POST", "/totp", {"csrf": csrf, "code": code}, cookie=jar)[0] == 303
+    status, headers, page = request(port, "GET", "/", cookie=jar)
+    assert "Fertig" in page and "Max-Age=0" in headers["set-cookie"]
+    # Sitzung ist weg
+    assert "Einladungslink" in request(port, "GET", "/", cookie=jar)[2]
+    # Statisches und Gesundheit
+    assert request(port, "GET", "/static/invite.css")[0] == 200
+    assert request(port, "GET", "/health")[2] == "ok"
+    assert request(port, "GET", "/etc/passwd")[0] == 404
+
+
+def test_page_texts_english(app):
+    app.t = srv.invite_texts.texts("en_GB")
+    assert "does not work" in app.invalid()
+    app.branding = True
+    assert "logo-dunkel.svg" in app.invalid() and 'lang="en"' in app.invalid()
+
+
+def test_qr_svg():
+    pytest.importorskip("qrcode")
+    svg = srv.qr_svg("otpauth://totp/x:y?secret=AB")
+    assert svg.startswith('<svg class="qr"') and 'fill="#0b1a2e"' in svg and "style=" not in svg
+
+
+def test_authelia_import(tmp_path, monkeypatch):
+    """Import über das Programm authelia (Attrappe): YAML mit Base64 des Schlüssels, Datei danach weg."""
+    monkeypatch.setattr(srv, "RUN", tmp_path / "run")
+    db = tmp_path / "db.sqlite3"
+    con = sqlite3.connect(db)
+    con.execute("CREATE TABLE totp_configurations (username TEXT, created_at TEXT)")
+    con.commit()
+    con.close()
+    seen = {}
+
+    def fake(cmd, **kw):
+        seen["cmd"] = cmd
+        seen["yaml"] = Path(cmd[5]).read_text()
+        seen["mode"] = oct(Path(cmd[5]).stat().st_mode & 0o777)
+        c = sqlite3.connect(db)
+        c.execute("INSERT INTO totp_configurations VALUES ('anna', '2026-11-01')")
+        c.commit()
+        c.close()
+        return srv.subprocess.CompletedProcess(cmd, 0, "Successfully imported 1", "")
+    monkeypatch.setattr(srv.subprocess, "run", fake)
+    a = srv.Authelia({"authelia": {"db": str(db), "encryption_key": "k" * 64, "issuer": "sso.muster.de",
+                                   "digits": 6, "period": 30}})
+    assert oct(a.conf.stat().st_mode & 0o777) == "0o600" and "k" * 64 in a.conf.read_text()
+    assert a.store("anna", "ABCDEF") == "2026-11-01"
+    assert seen["cmd"][1:5] == ["storage", "user", "totp", "import"] and seen["mode"] == "0o600"
+    assert "secret: QUJDREVG" in seen["yaml"] and 'username: "anna"' in seen["yaml"]
+    assert list((tmp_path / "run").glob("totp-*")) == []
+
+
+# --- havora-identity user invite -------------------------------------------------
+
+class DC:
+    def __init__(self, **accounts):
+        self.accounts = accounts
+
+    def __call__(self, cmd, **kw):
+        names = [n for n in self.accounts if f"sAMAccountName={n})" in cmd[4]] \
+            if "sAMAccountName=" in cmd[4] else list(self.accounts)
+        out = ""
+        for n in names:
+            a = self.accounts[n]
+            out += (f"dn: CN={n},CN=Users,DC=ad,DC=muster,DC=de\nsAMAccountName: {n}\n"
+                    f"pwdLastSet: {a.get('pwdLastSet', '100')}\nuserAccountControl: {a.get('uac', 512)}\n"
+                    f"whenCreated: 20261101100000.0Z\ndisplayName: {n.title()}\nmail: {n}@muster.de\n\n")
+        return tool.subprocess.CompletedProcess(cmd, 0, out, "")
+
+
+@pytest.fixture
+def cli(tmp_path, monkeypatch):
+    monkeypatch.setattr(tool, "HOME", tmp_path)
+    (tmp_path / "invite").mkdir()
+    (tmp_path / "invite.json").write_text(json.dumps({"start_url": "https://start.muster.de", "valid": "7d",
+                                                      "customer": "Muster GmbH", "locale": "de_DE",
+                                                      "sso_url": "https://sso.muster.de"}))
+    (tmp_path / "authelia").mkdir()
+    con = sqlite3.connect(tmp_path / "authelia" / "db.sqlite3")
+    con.executescript("CREATE TABLE totp_configurations (username TEXT, created_at TEXT, last_used_at TEXT);"
+                      "CREATE TABLE webauthn_credentials (username TEXT);")
+    con.commit()
+    con.close()
+    totp = tool.totp_lib()
+    monkeypatch.setattr(totp, "HOME", tmp_path)
+    monkeypatch.setattr(totp, "STATE", tmp_path / "totp.json")
+    states = tmp_path / "lib/private/havora-users"
+    states.mkdir(parents=True)
+    for name in ("anna", "ben"):
+        (states / f"{name}.json").write_text(json.dumps({"created": True, "pwdLastSet": "100"}))
+    dc = DC(anna={}, ben={"pwdLastSet": "200"}, chef={}, **{"havora-ldap-mail": {}})
+
+    class Acl:
+        @staticmethod
+        def plan(run=None):
+            return (None, None, None, None, {"CN=chef,CN=Users,DC=ad,DC=muster,DC=de": "chef",
+                                             "CN=havora-ldap-mail,CN=Users,DC=ad,DC=muster,DC=de": "x"}, {})
+    monkeypatch.setattr(tool, "load_reset_acl", lambda: Acl)
+    monkeypatch.setattr("sys.stdin", io.StringIO(""))
+
+    def add_totp(name):
+        c = sqlite3.connect(tmp_path / "authelia" / "db.sqlite3")
+        c.execute("INSERT INTO totp_configurations VALUES (?, '2026-11-01', NULL)", (name,))
+        c.commit()
+        c.close()
+    return dc, add_totp, tmp_path
+
+
+def test_invite_cli(cli, capsys):
+    dc, add_totp, home = cli
+    assert tool.invite(["anna"], run=dc, tty=False) == 0
+    out, err = capsys.readouterr()
+    url = next(line.strip() for line in out.splitlines() if "/i/" in line)
+    assert url.startswith("https://start.muster.de/i/") and "gültig bis" in out
+    token = url.rsplit("/", 1)[1]
+    store = store_mod.Store(home / "invite")
+    assert store.check(token)[1]["user"] == "anna" and token not in json.dumps(store.records())
+    assert "Messenger" in err
+    # Status zeigt die offene Einladung
+    status = io.StringIO()
+    tool.status(run=dc, out=status)
+    rows = {line.split()[0]: line.split()[1:] for line in status.getvalue().splitlines()}
+    assert rows["anna"][3].startswith("offen-bis-") and rows["ben"][3] == "-"
+    # Neue Einladung widerruft die alte
+    assert tool.invite(["anna"], valid="2h", run=dc, tty=False) == 0
+    assert store.check(token) == (None, store_mod.REVOKED)
+    assert tool.invite(["anna"], revoke=True) == 0
+    status = io.StringIO()
+    tool.status("anna", run=dc, out=status)
+    assert status.getvalue().splitlines()[1].split()[4] == "widerrufen"
+
+
+def test_invite_refuses(cli, capsys):
+    dc, add_totp, home = cli
+    assert tool.invite(["chef"], run=dc) == 1 and "Admin" in capsys.readouterr().err
+    assert tool.invite(["havora-ldap-mail"], run=dc) == 1
+    assert tool.invite(["fehlt"], run=dc) == 1
+    assert tool.invite(["anna"], valid="99d", run=dc) == 2
+    # ben: eigenes Passwort, aber kein zweiter Faktor: erlaubt
+    assert tool.invite(["ben"], run=dc, tty=False) == 0
+    capsys.readouterr()
+    # mit TOTP: nur mit --force (und Rückfrage)
+    add_totp("ben")
+    assert tool.invite(["ben"], run=dc) == 1 and "--force" in capsys.readouterr().err
+    assert tool.invite(["ben"], force=True, run=dc) == 1          # ohne Terminal und --yes
+    assert tool.invite(["ben"], force=True, yes=True, run=dc, tty=False) == 0
+    assert store_mod.Store(home / "invite").latest()["ben"]["force"] is True
+    # anna: Erstpasswort gilt, vorab erzeugter TOTP: kein --force nötig
+    add_totp("anna")
+    assert tool.invite(["anna"], run=dc, tty=False) == 0
+
+
+def test_invite_disabled(cli, capsys):
+    dc, add_totp, home = cli
+    (home / "invite.json").unlink()
+    assert tool.invite(["anna"], run=dc) == 1 and "abgeschaltet" in capsys.readouterr().err
+
+
+def test_invite_pdf(cli, capsys, tmp_path):
+    core = os.environ.get("HAVORA_CORE_SRC", "/usr/share/havora-core")
+    if importlib.util.find_spec("qrcode") is None or not (Path(core) / "havora" / "pdf.py").exists():
+        pytest.skip("havora.pdf (havora-core) bzw. python3-qrcode fehlt")
+    tool.CORE = core
+    dc, add_totp, home = cli
+    out = tmp_path / "pdf" / "einladung.pdf"
+    out.parent.mkdir()
+    assert tool.invite(["anna", "ben"], output=str(out), run=dc, allow_zfs=True) == 0
+    data = out.read_bytes()
+    assert data.startswith(b"%PDF") and b"/Count 2" in data and oct(out.stat().st_mode & 0o777) == "0o600"
