@@ -148,7 +148,12 @@ def code_in(message):
 
 
 def otc_from_imap(user):
-    """Mit havora-mail sendet Authelia über Stalwart: Code aus dem Postfach (ungelesen, neueste zuerst)."""
+    """Mit havora-mail sendet Authelia über Stalwart: Code aus dem Postfach (ungelesen, neueste zuerst).
+
+    Anmeldung als Master mit dem Verwaltungszugang von Stalwart (nur vom
+    Server): Das AD-Passwort gilt ab havora-mail 0.5 nicht mehr an IMAP (nur
+    Geräte-Passwörter), und für ein Geräte-Passwort aus dem Webmailer bräuchte
+    es den zweiten Faktor, der hier erst eingerichtet wird."""
     import imaplib
     import socket
     ctx = ssl.create_default_context()
@@ -163,7 +168,11 @@ def otc_from_imap(user):
     deadline = time.time() + 90
     while time.time() < deadline:
         m = Conn(host, 4993)
-        m.login(f"{user}@{domain()}", state()["users"][user])
+        admin = Path("/var/lib/havora/secrets/mail_admin")
+        if admin.exists():
+            m.login(f"{user}@{domain()}%havora", admin.read_text().strip())
+        else:
+            m.login(f"{user}@{domain()}", state()["users"][user])
         m.select("INBOX")
         _, ids = m.search(None, "UNSEEN")
         for i in reversed(ids[0].split()):
