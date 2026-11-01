@@ -1,3 +1,24 @@
+havora-identity (0.14.0) unstable; urgency=medium
+
+  * Mails von Authelia in der Systemsprache (Entscheidung Thorsten
+    2026-11-01): eigene Vorlagen (notifier.template_path) für Einmal-Code,
+    Link "Passwort vergessen?" und Hinweise, je HTML und Text, deutsch für
+    customer.locale de_*, sonst englisch. Fußzeile mit dem Kundennamen statt
+    Authelia-Branding, HTML dezent in den Farben von Havora mit Bildmarke;
+    deutscher Betreff fest "[<Kunde>] Ihr Benutzerkonto".
+  * Logo und Favicon der Anmeldeseite aus freehold-brand (server.asset_path).
+  * Erstpasswort und Passwortwechsel wie im AD-Betrieb: havora-identity user
+    must-change NAME (pwdLastSet=0, --undo hebt auf) nach der Einrichtung
+    der Geräte; users[].must_change_password setzt es gleich beim Anlegen
+    (havora-core >= 0.16.0). havora-identity user status zeigt ausstehende
+    Wechsel, credentials ebenso.
+  * Authelia: users_filter schließt pwdLastSet=0 nicht mehr aus. Anmelden
+    geht mit ausstehendem Wechsel weiter nicht (AD, Fehler 773), aber
+    "Passwort vergessen?" setzt ein neues Passwort und hebt den Zwang auf
+    (Weg ohne Windows-Domänenrechner).
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Sun, 01 Nov 2026 23:00:00 +0100
+
 havora-identity (0.13.0) unstable; urgency=medium
 
   * Passwortrichtlinie (Entscheidung Thorsten 2026-11-01, scripts/password-
