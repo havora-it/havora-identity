@@ -172,6 +172,11 @@ files:
     when: "config.crowdsec is defined"
     check: [crowdsec, -c, /etc/crowdsec/config.yaml, -t, -error]
     reload: [crowdsec.service]
+  # unbound des Hosts fragt für die AD-Zone den DC (havora-host: unbound)
+  - template: unbound.conf.j2
+    dest: /etc/unbound/unbound.conf.d/havora-identity.conf
+    check: [unbound-checkconf]
+    reload: [unbound.service]
   - template: chrony-samba.conf.j2
     dest: /etc/chrony/conf.d/samba.conf
     check: [chronyd, -p, -f, /etc/chrony/chrony.conf]

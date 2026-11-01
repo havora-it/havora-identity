@@ -640,3 +640,15 @@ def test_users_file():
     quadlet = render("havora-identity-samba-accounts.container", quadlet=True)
     assert "Volume=%h/users.json:/etc/havora/users.json:ro" in quadlet
     assert "Volume=/usr/share/havora/modules/identity/scripts/users:/usr/local/sbin/havora-users:ro" in quadlet
+
+
+def test_unbound_asks_dc_for_ad_zone():
+    """Host-unbound löst die AD-Zone beim DC auf (Samba DNS 127.0.0.1:10053), nicht beim Upstream."""
+    realm = CONFIG["identity"]["realm"].lower()
+    text = render("unbound.conf.j2")
+    assert f'name: "{realm}"' in text and "stub-addr: 127.0.0.1@10053" in text
+    assert f'domain-insecure: "{realm}"' in text and "do-not-query-localhost: no" in text
+    meta = yaml.safe_load((MODULE / "module.yaml").read_text())
+    entry = [f for f in meta["files"] if f["template"] == "unbound.conf.j2"][0]
+    assert entry["dest"] == "/etc/unbound/unbound.conf.d/havora-identity.conf"
+    assert entry["reload"] == ["unbound.service"]

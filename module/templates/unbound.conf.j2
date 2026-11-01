@@ -1,0 +1,13 @@
+# Von havora verwaltet (Modul identity) – nicht von Hand ändern.
+# AD-Zone {{ config.identity.realm | lower }} beim DC (Samba DNS auf 127.0.0.1:10053)
+# statt beim Upstream: Der Server und seine Container lösen die Namen des AD
+# auf, und interne Namen gehen nicht an Quad9 & Co. Die Zone ist nicht
+# signiert (DNSSEC-Validierung dafür aus).
+server:
+	do-not-query-localhost: no
+	domain-insecure: "{{ config.identity.realm | lower }}"
+	private-domain: "{{ config.identity.realm | lower }}"
+
+stub-zone:
+	name: "{{ config.identity.realm | lower }}"
+	stub-addr: 127.0.0.1@10053
