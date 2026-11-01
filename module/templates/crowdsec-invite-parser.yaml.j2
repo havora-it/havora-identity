@@ -1,0 +1,25 @@
+# Von havora verwaltet (Modul identity) – nicht von Hand ändern.
+# Willkommensseite für Einladungslinks (havora-identity-invite, Kennung
+# havora-invite im Journal). Zeilen wie
+#   event=link_invalid ip=192.0.2.9 reason=unbekannt
+#   event=form_rejected ip=192.0.2.9 reason=csrf
+#   event=totp_wrong ip=192.0.2.9 user=ina.neu
+# Nie mit Token oder Passwort. Fehlversuche (link_invalid, form_rejected,
+# rate_limited) zählt das Szenario havora/identity-invite-bf.
+onsuccess: next_stage
+filter: "evt.Parsed.program == 'havora-invite'"
+name: havora/identity-invite-logs
+description: "Willkommensseite für Einladungslinks (havora-identity)"
+nodes:
+  - grok:
+      pattern: '^event=%{WORD:invite_event} ip=%{IP:invite_ip}(?: reason=%{NOTSPACE:invite_reason})?(?: user=%{NOTSPACE:invite_user})?'
+      apply_on: message
+statics:
+  - meta: service
+    value: havora-invite
+  - meta: log_type
+    expression: "evt.Parsed.invite_event in ['link_invalid', 'form_rejected', 'rate_limited'] ? 'invite_failed' : 'invite_' + evt.Parsed.invite_event"
+  - meta: source_ip
+    expression: evt.Parsed.invite_ip
+  - meta: username
+    expression: evt.Parsed.invite_user

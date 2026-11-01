@@ -87,6 +87,24 @@
               "description": "Sprache der Oberfläche, solange niemand eine wählt"
             }
           }
+        },
+        "invite": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Einladungslinks (havora-identity user invite): Willkommensseite unter start.<domain.primary> (öffentlich, Adresse übersteuerbar mit domain.hostnames.start), auf der neue Nutzer ihr Passwort festlegen und den zweiten Faktor (TOTP) einrichten",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "default": true,
+              "description": "false: Willkommensseite abgeschaltet (Container und Adresse weg), Einrichtung nur mit dem Einrichtungsblatt"
+            },
+            "valid": {
+              "type": "string",
+              "pattern": "^[0-9]+[dhm]$",
+              "default": "7d",
+              "description": "Gültigkeit eines Links, wenn user invite --valid nicht angegeben ist: Zahl mit d, h oder m (1h bis 30d)"
+            }
+          }
         }
       }
     },

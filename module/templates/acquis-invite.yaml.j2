@@ -1,0 +1,9 @@
+# Von havora verwaltet (Modul identity) – nicht von Hand ändern.
+# Willkommensseite für Einladungslinks (Container havora-identity-invite,
+# Kennung havora-invite): Parser havora/identity-invite-logs, Szenario
+# havora/identity-invite-bf (Raten von Links).
+source: journalctl
+journalctl_filter:
+  - CONTAINER_NAME=havora-identity-invite
+labels:
+  type: syslog

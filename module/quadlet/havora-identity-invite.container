@@ -1,0 +1,60 @@
+# Willkommensseite für Einladungslinks (start.<domain>, öffentlich über
+# havora-proxy): Link prüfen, eigenes Passwort im AD, TOTP in Authelia.
+# Programm aus dem Paket (module/invite), Laufzeit ist das Image von Samba
+# (Python 3 mit den Samba-Bibliotheken für LDAP), das Programm authelia für
+# den Import des TOTP kommt aus dessen Image (Mount=type=image).
+# Abschaltbar: identity.invite.enabled
+[Unit]
+Description=Havora: Willkommensseite für Einladungen
+Wants=havora-identity-authelia.service
+After=havora-identity-authelia.service havora-identity-samba.service
+ConditionPathIsMountPoint=%h/authelia
+
+[Container]
+Image=registry.havora-it.de/havora-identity/samba:4.24
+ContainerName=havora-identity-invite
+# Ausgabe ins Journal mit der Kennung havora-invite (CrowdSec-Parser
+# havora/identity-invite: Fehlversuche je Adresse)
+LogDriver=journald
+LogOpt=tag=havora-invite
+Pod=havora-identity.pod
+Environment=TZ={{ config.customer.timezone }}
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=PYTHONPATH=/opt/havora-invite-vendor
+# Programm, QR-Bibliothek des Hosts (python3-qrcode, rein Python), Programm
+# authelia (nur storage user totp import)
+Volume=/usr/share/havora/modules/identity/invite:/opt/havora-invite:ro
+Volume=/usr/lib/python3/dist-packages/qrcode:/opt/havora-invite-vendor/qrcode:ro
+Mount=type=image,source=registry.havora-it.de/havora-identity/authelia:4.39,destination=/opt/authelia,rw=false
+# Konfiguration mit LDAP-Passwort von havora-authelia und Schlüssel der
+# Datenbank von Authelia (0600), Einladungen (nur SHA-256 der Token),
+# Datenbank von Authelia (SQLite braucht das Verzeichnis)
+Volume=%h/invite.json:/etc/havora-invite/config.json:ro
+Volume=%h/invite:/var/lib/havora-invite
+Volume=%h/authelia:/authelia
+Tmpfs=/run/havora-invite:rw,mode=0700,size=8m
+Tmpfs=/tmp:rw,mode=1777,size=8m
+ReadOnly=true
+Exec=python3 /opt/havora-invite/invite_server.py
+NoNewPrivileges=true
+DropCapability=all
+HealthCmd=python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9092/health', timeout=5)"
+HealthInterval=30s
+HealthStartPeriod=20s
+HealthRetries=3
+Notify=healthy
+HealthOnFailure=kill
+AutoUpdate=registry
+
+[Service]
+# Einladungen liegen im Home (Dataset identity); Logo nur, wenn
+# havora-branding installiert ist (sonst Wortmarke als Text)
+ExecStartPre=sh -c 'mkdir -p %h/invite && chmod 0700 %h/invite && if [ -r /usr/share/havora/branding/web/logo-hell.svg ]; then touch %h/invite/branding; else rm -f %h/invite/branding; fi'
+Restart=on-failure
+RestartSec=10s
+TimeoutStartSec=120
+MemoryHigh=128M
+MemoryMax=192M
+
+[Install]
+WantedBy=default.target

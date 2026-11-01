@@ -1,0 +1,22 @@
+# Von havora verwaltet (Modul identity) – nicht von Hand ändern.
+# Raten von Einladungslinks: Ein gültiges Token (256 Bit) ist nicht zu
+# erraten; wer mehrfach ungültige Links bzw. Formulare ohne Sitzung schickt,
+# probiert. 5 Fehlversuche, einer je 30 Sekunden verfällt; Sperre über die
+# Bouncer (nftables, Caddy) nach den Vorgaben der LAPI (Standard 4 h).
+type: leaky
+name: havora/identity-invite-bf
+description: "Raten von Einladungslinks an der Willkommensseite (havora-identity)"
+filter: "evt.Meta.service == 'havora-invite' && evt.Meta.log_type == 'invite_failed'"
+groupby: evt.Meta.source_ip
+capacity: 4
+leakspeed: 30s
+blackhole: 5m
+labels:
+  service: havora-invite
+  confidence: 3
+  spoofable: 0
+  classification:
+    - attack.T1110
+  label: "Raten von Einladungslinks (havora-identity)"
+  behavior: "http:bruteforce"
+  remediation: true

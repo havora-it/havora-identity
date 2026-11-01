@@ -1,3 +1,15 @@
 # Von havora verwaltet (Modul identity) – nicht von Hand ändern.
 # Authelia öffentlich: Anmeldung, 2FA, OIDC (Schnittstelle: README von havora-proxy)
 import havora-route {{ hostname('sso') }} public 127.0.0.1:9091
+{%- if config.identity.invite.enabled %}
+
+# Willkommensseite für Einladungslinks, öffentlich (CrowdSec-Bouncer davor,
+# Begrenzung je Adresse im Dienst). Links tragen das Token im Pfad (/i/…):
+# nicht ins Zugriffsprotokoll von Caddy; Fehlversuche protokolliert der
+# Dienst selbst (ohne Token) für CrowdSec
+{{ hostname('start') }} {
+	import havora-public
+	log_skip /i/*
+	reverse_proxy 127.0.0.1:9092
+}
+{%- endif %}

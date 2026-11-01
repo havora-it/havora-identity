@@ -23,9 +23,10 @@ datasets:
   - name: identity/samadcon
 # host: unbound als DNS-Forwarder, Firewall, chrony
 requires: [host]
-# sso.<domain> (Authelia, öffentlich), admin.<domain> (SAMADCON, intern);
+# sso.<domain> (Authelia, öffentlich), admin.<domain> (SAMADCON, intern),
+# start.<domain> (Willkommensseite für Einladungslinks, öffentlich);
 # übersteuerbar mit domain.hostnames
-hostnames: [sso, admin]
+hostnames: [sso, admin, start]
 secrets:
   - {name: samba_admin, type: password}
   # Dienstkonto havora-authelia im AD (LDAP: lesen, Kennwort normaler Nutzer
@@ -39,7 +40,7 @@ secrets:
 # Legt die Nutzer der Antwortdatei (users) im AD an; havora erzeugt je
 # Nutzer das Secret user_<name> mit dem Erstpasswort (havora-core >= 0.15.0)
 user_passwords: true
-healthchecks: [havora-identity-samba, havora-identity-authelia, havora-identity-samadcon]
+healthchecks: [havora-identity-samba, havora-identity-authelia, havora-identity-samadcon, havora-identity-invite]
 # Authelia verschickt Mail (Einmal-Codes, Hinweise): ohne havora-mail über
 # smtp, sonst über Stalwart (Konto havora-smtp-identity)
 smtp:
@@ -143,6 +144,16 @@ files:
     owner: hv-identity
     reload: [havora-identity-authelia.service]
     restart: true
+  # Willkommensseite für Einladungslinks (havora-identity user invite):
+  # LDAP-Passwort von havora-authelia und Schlüssel der Datenbank von
+  # Authelia, nur für den Container havora-identity-invite
+  - template: invite.json.j2
+    dest: "{{ home }}/invite.json"
+    mode: "0600"
+    owner: hv-identity
+    when: "config.identity.invite.enabled"
+    reload: [havora-identity-invite.service]
+    restart: true
   # Adressen bei havora-proxy (Schnittstelle: README von havora-proxy);
   # erst, wenn das Modul proxy installiert ist. check überspringt havora-proxy
   # selbst, solange Caddy noch nicht eingerichtet ist
@@ -167,6 +178,22 @@ files:
     reload: [apparmor.service]
   # Anmeldungen an Authelia aus dem Journal (Collection
   # LePresidente/authelia, crowdsec/hub.txt); nur mit havora-crowdsec
+  # Willkommensseite: eigener Parser und Szenario (Raten von Links)
+  - template: crowdsec-invite-parser.yaml.j2
+    dest: /etc/crowdsec/parsers/s01-parse/havora-identity-invite.yaml
+    when: "config.crowdsec is defined and config.identity.invite.enabled"
+    check: [crowdsec, -c, /etc/crowdsec/config.yaml, -t, -error]
+    reload: [crowdsec.service]
+  - template: crowdsec-invite-scenario.yaml.j2
+    dest: /etc/crowdsec/scenarios/havora-identity-invite-bf.yaml
+    when: "config.crowdsec is defined and config.identity.invite.enabled"
+    check: [crowdsec, -c, /etc/crowdsec/config.yaml, -t, -error]
+    reload: [crowdsec.service]
+  - template: acquis-invite.yaml.j2
+    dest: /etc/crowdsec/acquis.d/havora-identity-invite.yaml
+    when: "config.crowdsec is defined and config.identity.invite.enabled"
+    check: [crowdsec, -c, /etc/crowdsec/config.yaml, -t, -error]
+    reload: [crowdsec.service]
   - template: acquis.yaml.j2
     dest: /etc/crowdsec/acquis.d/havora-identity.yaml
     when: "config.crowdsec is defined"
@@ -189,6 +216,8 @@ quadlets:
   - file: havora-identity-authelia.container
   - file: havora-identity-samadcon.container
     when: "config.identity.samadcon.enabled"
+  - file: havora-identity-invite.container
+    when: "config.identity.invite.enabled"
 enable:
   # Zweiten Faktor (TOTP, WebAuthn) in Authelia zurücksetzen, wenn ein
   # AD-Konto gelöscht bzw. gleichnamig neu angelegt wurde (whenCreated)
