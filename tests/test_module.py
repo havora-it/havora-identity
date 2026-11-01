@@ -88,7 +88,8 @@ RESERVED_ACCOUNTS = [{"name": "havora-admin", "module": "mail", "kind": "lokal"}
                      {"name": "havora-smtp-identity", "module": "identity", "kind": "smtp"}]
 
 
-def ldap_user_filter(allow=()):
+def ldap_user_filter(allow=(), service=True):
+    """Wie Renderer._ldap_user_filter (havora-core 0.23.0), Realm aus CONFIG."""
     parts = []
     for v in RESERVED["prefixes"]:
         parts += [f"(sAMAccountName={v}*)", f"(userPrincipalName={v}*)", f"(mail={v}*)", f"(proxyAddresses=smtp:{v}*)"]
@@ -96,7 +97,10 @@ def ldap_user_filter(allow=()):
         parts += [f"(sAMAccountName={v})", f"(userPrincipalName={v}@*)", f"(mail={v}@*)",
                   f"(proxyAddresses=smtp:{v}@*)"]
     clause = "(!(|" + "".join(parts) + "))"
-    return "(|" + "".join(f"(sAMAccountName={a})" for a in allow) + clause + ")" if allow else clause
+    base_dn = "DC=" + ",DC=".join(CONFIG["identity"]["realm"].lower().split("."))
+    exempt = [f"(memberOf=CN=havora-service-accounts,CN=Users,{base_dn})"] if service else []
+    exempt += [f"(sAMAccountName={a})" for a in allow]
+    return "(|" + "".join(exempt) + clause + ")" if exempt else clause
 
 
 def env(directory, config, clients, accounts=ACCOUNTS):
