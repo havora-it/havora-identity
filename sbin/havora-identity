@@ -592,8 +592,8 @@ def sheet(names, all_users=False, output=None, regenerate=False, yes=False, allo
         sys.path.insert(1, CORE)
     from havora import pdf
     from havora.errors import HavoraError
+    totp = totp_lib()   # setzt LIB in sys.path, auch für havora_sheet
     import havora_sheet
-    totp = totp_lib()
     try:
         pdf.check_output(output, allow_zfs, "Das Einrichtungsblatt",
                          f"havora-identity user sheet {' '.join(names) or '--all'}")
