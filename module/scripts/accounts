@@ -121,7 +121,10 @@ echo "Dienstkonten aktuell"
 # Reservierte Namen: OU Havora-System mit deaktivierten Platzhaltern für
 # Konten, die nur lokal in Modulen existieren (scripts/reserved apply)
 if [ -x /usr/local/sbin/havora-reserved ]; then
-	python3 /usr/local/sbin/havora-reserved apply /etc/havora/reserved.json
+	# Scheitert der Abgleich, startet Authelia trotzdem: Die Prüfung in
+	# havora status meldet Konflikte ohnehin
+	python3 /usr/local/sbin/havora-reserved apply /etc/havora/reserved.json ||
+		echo "WARNUNG reservierte Namen: Abgleich gescheitert (siehe oben)"
 fi
 
 # Nutzer aus der Antwortdatei (scripts/users, Liste /etc/havora/users.json)

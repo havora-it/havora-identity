@@ -260,7 +260,7 @@ class SambaTool:
 def apply(config, ad):
     """OU, Löschschutz und Platzhalter sicherstellen; Meldungen fürs Journal."""
     messages = []
-    domain_dn = ad.domain_dn()
+    domain_dn = config.get("base_dn") or ad.domain_dn()
     ou_dn = f"OU={config['ou']},{domain_dn}"
     if not ad.exists(ou_dn):
         ad.create_ou(config["ou"], "Havora: reservierte Namen und Platzhalter (nicht ändern)")
@@ -306,7 +306,8 @@ def search(config, run=subprocess.run):
         if out.returncode != 0:
             raise RuntimeError(f"ldbsearch: {out.stderr.strip()[:200]}")
         return parse_ldif(out.stdout)
-    domain_dn = ldbsearch("-s", "base", "-b", "", "defaultNamingContext")[0]["defaultnamingcontext"][0]
+    domain_dn = config.get("base_dn") or \
+        ldbsearch("-s", "base", "-b", "", "defaultNamingContext")[0]["defaultnamingcontext"][0]
     entries = ldbsearch(ldap_filter(config), "sAMAccountName", "userPrincipalName", "mail", "proxyAddresses",
                         "objectClass", "memberOf")
     return entries, domain_dn

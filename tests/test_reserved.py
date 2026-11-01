@@ -142,6 +142,13 @@ def test_apply_creates_ou_placeholders_and_protection():
     assert "Platzhalter havora-admin angelegt" in messages
 
 
+def test_apply_uses_base_dn_from_config():
+    ad = FakeAD()
+    ad.domain_dn = None  # nicht gefragt
+    reserved.apply({**CONFIG, "base_dn": DOMAIN}, ad)
+    assert ad.accounts["havora-admin"][0] == f"CN=havora-admin,{OU}"
+
+
 def test_apply_idempotent():
     ad = FakeAD()
     reserved.apply(CONFIG, ad)

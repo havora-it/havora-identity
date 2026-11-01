@@ -728,7 +728,8 @@ def test_authelia_users_filter_excludes_reserved():
 
 def test_reserved_json():
     data = json.loads(render("reserved.json.j2"))
-    assert data == {**RESERVED, "accounts": RESERVED_ACCOUNTS}
+    base_dn = "DC=" + ",DC=".join(CONFIG["identity"]["realm"].lower().split("."))
+    assert data == {**RESERVED, "base_dn": base_dn, "accounts": RESERVED_ACCOUNTS}
     entry = next(e for e in META["files"] if e["template"] == "reserved.json.j2")
     assert entry["dest"] == "{{ home }}/reserved.json"
     assert "havora-identity-reserved.timer" in META["enable"]
