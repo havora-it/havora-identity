@@ -1,3 +1,13 @@
+havora-identity (0.15.1) unstable; urgency=medium
+
+  * unbound des Hosts fragt für die AD-Zone (<realm>) den DC: Stub-Zone auf
+    Samba DNS (127.0.0.1:10053), domain-insecure, private-domain. Bisher
+    gingen Anfragen nach Namen des AD an den Upstream (Quad9) und blieben
+    unbeantwortet; der Server und seine Container lösten das AD nicht auf
+    (aus dem ISO-Test gemeldet).
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Mon, 02 Nov 2026 00:10:00 +0100
+
 havora-identity (0.15.0) unstable; urgency=medium
 
   * TOTP-Erstausstattung (Entscheidung Thorsten 2026-11-01): havora erzeugt
