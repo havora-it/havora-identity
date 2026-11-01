@@ -600,6 +600,17 @@ def test_firewall_dnat_to_service_ip():
     assert "public" not in nft
 
 
+def test_firewall_only_internal_interfaces():
+    """access.internal_interfaces: Samba nur über diese Karten (und wg0), nicht über interne Netze."""
+    config = copy.deepcopy(CONFIG)
+    config.setdefault("access", {})["internal_interfaces"] = ["eth1"]
+    nft = render("identity.nft.j2", config)
+    rules = [line for line in nft.splitlines() if line.startswith("add rule inet host nat_prerouting")]
+    assert len(rules) == 3
+    assert all(r.split(" nat_prerouting ")[1].startswith("iifname @internal_ifaces ") for r in rules)
+    assert "internal_v4" not in nft
+
+
 def test_check_domain_registered():
     (entry,) = META["checks"]
     assert entry == {"run": "scripts/check-domain", "path": "identity/realm"}
