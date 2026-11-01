@@ -528,12 +528,10 @@ def step_reset(user="e2e-bert"):
     users[user] = password
     save(users=users)
     print(f"OK {user}: neues Passwort gesetzt")
-    # Samba nimmt das vorige Passwort noch "old password allowed period"
-    # (Vorgabe 60 min) an, auch beim LDAP-Bind von Authelia: nur berichten
+    # old password allowed period = 0 (smb.conf): sofort ungültig
     if firstfactor_ok(user, old):
-        print(f"OK {user}: HINWEIS altes Passwort gilt noch (Samba: old password allowed period, Vorgabe 60 min)")
-    else:
-        print(f"OK {user}: altes Passwort abgewiesen")
+        fail(f"{user}: altes Passwort gilt nach dem Zurücksetzen noch")
+    print(f"OK {user}: altes Passwort sofort abgewiesen")
     # Link nur einmal gültig
     status, answer = try_reset(Session(f"sso.{domain()}"), token, new_password())
     if succeeded(status, answer):
@@ -583,6 +581,28 @@ def step_reset_denied(user, mail="yes"):
         print(f"OK {user}: altes Passwort gilt weiter")
 
 
+def step_reset_length(user="e2e-bert"):
+    """Richtlinie beim Zurücksetzen: 11 Zeichen abgewiesen, 12 Zeichen mit Komplexität angenommen."""
+    token, _, s = reset_link(user)
+    if not token:
+        fail(f"{user}: keine Mail mit Link")
+    s.api("POST", "/api/reset-password/identity/finish", {"token": token})
+    short = "Kurz-Pass-1"   # 11 Zeichen, komplex
+    status, _, data = s.request("POST", "/api/reset-password", {"password": short})
+    if succeeded(status, json.loads(data or b"{}")):
+        fail(f"{user}: Passwort mit 11 Zeichen angenommen")
+    print(f"OK {user}: Passwort mit 11 Zeichen abgewiesen ({json.loads(data or b'{}').get('message')})")
+    password = "Lang-Pass-12"   # 12 Zeichen, komplex
+    status, _, data = s.request("POST", "/api/reset-password", {"password": password})
+    if not succeeded(status, json.loads(data or b"{}")):
+        fail(f"{user}: Passwort mit 12 Zeichen abgewiesen: {data[:200]!r}")
+    users = state()["users"]
+    users[user] = password
+    save(users=users)
+    second_factor(user)
+    print(f"OK {user}: Passwort mit 12 Zeichen angenommen, Anmeldung damit und mit TOTP")
+
+
 def step_change(user="e2e-bert"):
     """Angemeldet: Passwort ändern (Code per Mail, altes und neues Passwort), danach Anmeldung mit TOTP."""
     s = second_factor(user)
@@ -601,7 +621,7 @@ def step_change(user="e2e-bert"):
     users[user] = password
     save(users=users)
     if firstfactor_ok(user, old):
-        print(f"OK {user}: HINWEIS altes Passwort gilt noch (Samba: old password allowed period, Vorgabe 60 min)")
+        fail(f"{user}: altes Passwort gilt nach dem Ändern noch")
     s2 = second_factor(user)
     print(f"OK {user}: Passwort geändert (Code per Mail, falsches altes Passwort abgewiesen), Anmeldung mit "
           f"neuem Passwort und TOTP (Stufe {s2.api('GET', '/api/state')['authentication_level']})")
@@ -637,7 +657,8 @@ def main():
              "reset": lambda: step_reset(*sys.argv[2:3]),
              "reset-denied": lambda: step_reset_denied(*sys.argv[2:4]),
              "change": lambda: step_change(*sys.argv[2:3]),
-             "change-denied": lambda: step_change_denied(sys.argv[2])}
+             "change-denied": lambda: step_change_denied(sys.argv[2]),
+             "reset-length": lambda: step_reset_length(*sys.argv[2:3])}
     steps[sys.argv[1]]()
 
 
