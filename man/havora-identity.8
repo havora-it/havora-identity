@@ -11,6 +11,25 @@ havora-identity \- Werkzeuge des Verzeichnisdienstes von Havora Workspace
 .br
 .B havora-identity user status
 .RI [ name ]
+.br
+.B havora-identity user totp
+.RB [ \-\-force " [" \-\-yes ]]
+.IR name ...
+|
+.B \-\-all
+|
+.B \-\-provision
+.br
+.B havora-identity user sheet
+.RB [ \-o
+.IR datei ]
+.RB [ \-\-regenerate " [" \-\-yes ]]
+.RB [ \-\-allow\-zfs ]
+.RB [ \-\-logo
+.IR png ]
+.IR name ...
+|
+.B \-\-all
 .SH BESCHREIBUNG
 .B credentials
 gibt die Erstzugangsdaten eines Nutzers aus dem Abschnitt \fBusers\fR der
@@ -41,12 +60,49 @@ es weiter ausgibt.
 .PP
 .B user status
 zeigt alle Nutzerkonten im AD (ohne Dienstkonten) mit ausstehendem
-Passwortwechsel, ob das Erstpasswort aus der Antwortdatei noch gilt, und ob
-das Konto deaktiviert ist.
+Passwortwechsel, ob das Erstpasswort aus der Antwortdatei noch gilt, den
+TOTP in Authelia und ob das Konto deaktiviert ist. Spalte TOTP:
+\fBvorab-ungenutzt\fR (von havora erzeugt, noch nie genutzt; das
+Einrichtungsblatt lässt sich erneut drucken), \fBvorab-genutzt\fR,
+\fBeigenes\fR (vom Nutzer eingerichtet), \fB-\fR (keiner) bzw. \fB?\fR
+(Datenbank von Authelia nicht lesbar).
 .PP
-Nur root. Passwörter stehen nur auf der Standardausgabe, nie im Journal.
+.B user totp
+erzeugt einen TOTP-Schlüssel in Authelia für Konten ohne zweiten Faktor
+(TOTP-Erstausstattung). Ein vorhandener zweiter Faktor (TOTP oder
+Sicherheitsschlüssel) bleibt unverändert, außer mit
+.B \-\-force
+nach Rückfrage
+.RB ( \-\-yes
+ohne Terminal; nicht mit \fB\-\-all\fR). Dienst- und Systemkonten nie.
+.B \-\-all
+nimmt alle aktiven Nutzerkonten,
+.B \-\-provision
+nur neue Nutzer der Antwortdatei, deren Erstpasswort noch gilt, jedes nur
+einmal (so ruft es der Timer havora-identity-mfa-guard alle 5 Minuten auf).
+Der Schlüssel erscheint nie in der Ausgabe.
+.PP
+.B user sheet
+erzeugt das Einrichtungsblatt als PDF, je Nutzer eine A4-Seite: Kunde,
+Anmeldeadresse und Webmail, Benutzername, Erstpasswort (falls noch gültig),
+TOTP als QR-Code und als Text, Kurzanleitung und den Hinweis, das Blatt nach
+der Einrichtung zu vernichten. Sprache aus \fBcustomer.locale\fR, Drucklogo
+aus havora-branding. Hat das Konto keinen zweiten Faktor, erzeugt der Befehl
+den TOTP; einen von havora erzeugten, noch nie genutzten liest er erneut aus
+Authelia. Einen genutzten oder vom Nutzer eingerichteten gibt er nicht aus;
+.B \-\-regenerate
+erzeugt nach Rückfrage einen neuen (die bisherige App gilt dann nicht mehr).
+Das PDF geht nach stdout (nicht ins Terminal) oder mit
+.B \-o
+in eine neue Datei (0600), nicht auf ZFS (außer mit \fB\-\-allow\-zfs\fR).
+.B \-\-all
+nimmt alle Nutzer der Antwortdatei. Beispiel vom Arbeitsplatz:
+.B ssh root@server havora-identity user sheet anna.muster > anna.pdf
+.PP
+Nur root. Passwörter und TOTP-Schlüssel stehen nur auf der Standardausgabe bzw. im PDF, nie im Journal.
 .SH EXIT-STATUS
-0 bei Erfolg, sonst 1.
+0 bei Erfolg, sonst 1 (bei \fBuser sheet\fR mit mehreren Namen auch, wenn
+für einen davon kein Blatt entstand; die übrigen stehen im PDF).
 .SH DATEIEN
 .TP
 .I /srv/hv/identity/users.json
@@ -54,6 +110,13 @@ Nutzer der Antwortdatei mit Erstpasswort (0600, von havora apply)
 .TP
 .I /srv/hv/identity/lib/private/havora-users/
 Stand des Abgleichs je Nutzer (pwdLastSet, solange das Erstpasswort gilt)
+.TP
+.I /var/lib/havora-identity/totp.json
+TOTP-Erstausstattung: je Konto Zeitpunkt des von havora erzeugten TOTP und
+whenCreated, ohne Schlüssel
+.TP
+.I /srv/hv/identity/authelia/db.sqlite3
+Datenbank von Authelia (nur lesend: TOTP und Sicherheitsschlüssel je Nutzer)
 .SH SIEHE AUCH
 .BR havora (8),
 .BR havora-samba-exec (8)
