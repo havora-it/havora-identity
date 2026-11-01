@@ -328,7 +328,7 @@ def scan(config, run=subprocess.run, state=STATE, now=time.time):
 
 def status(state=STATE, now=time.time):
     """Eine Zeile für havora status (Checkmk: Zustand Dienst Metriken Text)."""
-    service = "Identity_Reservierte_Namen"
+    service = '"Identity_Reservierte_Namen"'
     try:
         data = json.loads(state.read_text())
     except FileNotFoundError:

@@ -270,23 +270,24 @@ def test_scan_ldbsearch_error(tmp_path):
 
 def test_status_lines(tmp_path):
     state = tmp_path / "reserved.json"
-    assert reserved.status(state).startswith("3 Identity_Reservierte_Namen - noch nicht geprüft")
+    assert reserved.status(state).startswith("3 \"Identity_Reservierte_Namen\" - noch nicht geprüft")
     reserved.scan(CONFIG, fake_run(ldif()), state, now=lambda: 1000)
     assert reserved.status(state, now=lambda: 1060) == \
-        "0 Identity_Reservierte_Namen reserved_conflicts=0;;1 keine fremden Objekte mit reservierten Namen (havora-*)"
+        "0 \"Identity_Reservierte_Namen\" reserved_conflicts=0;;1 keine fremden Objekte mit reservierten Namen (havora-*)"
     assert reserved.status(state, now=lambda: 1000 + 3 * 3600).startswith(
-        "1 Identity_Reservierte_Namen reserved_conflicts=0;;1 letzte Prüfung vor 180 min")
+        "1 \"Identity_Reservierte_Namen\" reserved_conflicts=0;;1 letzte Prüfung vor 180 min")
     reserved.scan(CONFIG, fake_run(), state, now=lambda: 1000)
     line = reserved.status(state, now=lambda: 1060)
-    assert line.startswith("2 Identity_Reservierte_Namen reserved_conflicts=3;;1 3 Objekt(e)")
+    assert line.startswith("2 \"Identity_Reservierte_Namen\" reserved_conflicts=3;;1 3 Objekt(e)")
     assert f"CN=Max,CN=Users,{DOMAIN} (mail=havora-x@muster.de)" in line
     state.write_text("{")
-    assert reserved.status(state).startswith("3 Identity_Reservierte_Namen - Ergebnis")
+    assert reserved.status(state).startswith("3 \"Identity_Reservierte_Namen\" - Ergebnis")
 
 
 def test_status_line_format(tmp_path):
     """Zeile passt zu MODULE_LINE von havora-core (Zustand Dienst Metriken Text)."""
     import re
+    import time
     state = tmp_path / "reserved.json"
     reserved.scan(CONFIG, fake_run(), state, now=lambda: 1000)
     assert re.match(r"^(0|1|2|3|P) (\S+) (\S+) (.*)$", reserved.status(state, now=lambda: 1000))
@@ -297,3 +298,14 @@ def test_load_config_defaults(tmp_path):
     assert config["prefixes"] == ["havora-"] and config["ou"] == "Havora-System"
     (tmp_path / "r.json").write_text(json.dumps({**CONFIG, "prefixes": ["Havora-"]}))
     assert reserved.load_config(tmp_path / "r.json")["prefixes"] == ["havora-"]
+
+
+def test_status_lines_match_havora_status_format(tmp_path):
+    """Jede Zeile passt zum Format von havora status (havora-core MODULE_LINE: Dienst in Anführungszeichen)."""
+    import re
+    import time
+    line_re = re.compile(r'^([0-3P]) "([^"]+)" (\S+)(?: (.*))?$')
+    state = tmp_path / "reserved.json"
+    assert line_re.match(reserved.status(state))
+    state.write_text(json.dumps({"time": int(time.time()), "findings": []}))
+    assert line_re.match(reserved.status(state))

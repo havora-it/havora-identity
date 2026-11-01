@@ -759,7 +759,7 @@ def step_reserved_placeholder(name="havora-admin"):
                               capture_output=True, text=True)
         if done.returncode == 0:
             fail(f"samba-tool {' '.join(target)} über LDAP als e2e-anna gelang (Löschschutz fehlt)")
-        if "INSUFFICIENT_ACCESS" not in done.stderr + done.stdout and "Insufficient" not in done.stderr + done.stdout:
+        if "insufficient" not in (done.stderr + done.stdout).lower():
             fail(f"samba-tool {' '.join(target)}: unerwarteter Fehler {(done.stderr or done.stdout)[-300:]!r}")
     if name not in samba("user", "list"):
         fail(f"Platzhalter {name} ist weg")
