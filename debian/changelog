@@ -3,7 +3,12 @@ havora-identity (0.17.0) unstable; urgency=medium
   * SAMADCON 0.6.26 hinter Authelia: Der Benutzer aus der Anmeldung bei
     Authelia (forward_auth in havora-proxy, Header Remote-User) steht als
     idp_user in jedem Eintrag des Audit-Logs und in der Kopfzeile
-    (SAMADCON_PROXY_USER_HEADER, nur vom Proxy 127.0.0.1 geglaubt).
+    (SAMADCON_PROXY_USER_HEADER, nur vom Proxy geglaubt).
+  * SAMADCON_TRUSTED_PROXIES ist jetzt die Dienst-Adresse statt
+    127.0.0.1: pasta reicht Verbindungen von havora-proxy auf
+    127.0.0.1:9443 mit ihr als Absender in den Pod. Mit 127.0.0.1 glaubte
+    SAMADCON dem Proxy nie; im Audit-Log stand statt der Adresse des
+    Admins die Dienst-Adresse (im E2E gefunden).
   * SAMADCON nimmt Anmeldungen nur noch über Authelia an
     (SAMADCON_PROXY_USER_REQUIRED=1): Ein Weg am Proxy vorbei auf
     127.0.0.1:9443 wird abgewiesen (idp_user_missing). Notfallweg bei

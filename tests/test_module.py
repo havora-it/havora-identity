@@ -188,8 +188,9 @@ def test_samadcon_settings():
     for target in ("/etc/samadcon/tls", "/var/cache/samadcon", "/var/lib/samadcon", "/var/log/samadcon"):
         assert re.search(rf"^Volume=%h/samadcon/\w+:{target}:U$", content, re.MULTILINE)
     # Ab SAMADCON 0.6.26: Benutzer von Authelia aus Remote-User, nur vom Proxy
-    # auf 127.0.0.1, Anmeldung am Proxy vorbei abgewiesen
-    assert env_lines["SAMADCON_TRUSTED_PROXIES"] == "127.0.0.1"
+    # (über pasta mit der Dienst-Adresse als Absender), Anmeldung am Proxy
+    # vorbei abgewiesen
+    assert env_lines["SAMADCON_TRUSTED_PROXIES"] == FACTS["service_ip"]
     assert env_lines["SAMADCON_PROXY_USER_HEADER"] == "Remote-User"
     assert env_lines["SAMADCON_PROXY_USER_REQUIRED"] == "1"
 
