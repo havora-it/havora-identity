@@ -1,3 +1,20 @@
+havora-identity (0.12.0) unstable; urgency=medium
+
+  * Passwort vergessen und ändern über Authelia für normale Nutzer
+    (Entscheidung Thorsten 2026-11-01): Link per Mail (15 Minuten,
+    einmal nutzbar) bzw. angemeldet mit Einmal-Code per Mail. Der zweite
+    Faktor bleibt unverändert und Pflicht.
+  * scripts/reset-acl: havora-authelia bekommt nur das erweiterte Recht
+    "Kennwort zurücksetzen" (User-Force-Change-Password), vererbt an
+    Objekte der Klasse user. Admins (geschützte Gruppen, auch
+    verschachtelt) und Dienstkonten per Deny-ACE ausgenommen, weil Samba
+    kein AdminSDHolder kennt. Läuft vor jedem Start von Authelia und als
+    Timer havora-identity-reset-acl alle 5 Minuten.
+  * Reset-Mail geht an mail aus dem AD; ein eigenes Attribut für eine
+    Wiederherstellungsadresse kennt Authelia 4.39 nicht (dokumentiert).
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Sun, 01 Nov 2026 18:00:00 +0100
+
 havora-identity (0.11.0) unstable; urgency=medium
 
   * Nutzer aus dem Abschnitt users der Antwortdatei im AD anlegen

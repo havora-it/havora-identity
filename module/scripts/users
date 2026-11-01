@@ -8,8 +8,8 @@ den Erstpasswörtern aus den Secrets user_<name>).
 
 Die Antwortdatei ist nur der Startbestand, das AD ist führend:
 - Fehlt ein Konto, wird es angelegt (CN = Nutzername, Erstpasswort, kein
-  Zwang zum Wechsel: Authelia meldet Konten mit pwdLastSet=0 nicht an und
-  kann selbst kein Passwort ändern).
+  Zwang zum Wechsel: Authelia meldet Konten mit pwdLastSet=0 nicht an; der
+  Nutzer ändert sein Passwort selbst in Authelia).
 - Vor-, Nachname, Anzeigename und Mail werden gesetzt, wenn sich der Wert in
   der Antwortdatei geändert hat (oder beim ersten Abgleich abweicht). Was im
   AD geändert wurde, bleibt, solange die Antwortdatei gleich bleibt.

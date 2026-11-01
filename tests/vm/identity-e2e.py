@@ -208,8 +208,9 @@ def step_totp(user="e2e-anna"):
     last = max((p.name for p in SINK.glob("*.eml")), default="")
     s.api("POST", "/api/user/session/elevation")
     code, to, _ = otc_from_mail(last, user)
-    if f"{user}@" not in (to or ""):
-        fail(f"Mail an {to}, erwartet {user}@…")
+    # Adresse aus dem AD (mail), nicht zwingend <user>@
+    if f"@{domain()}>" not in (to or "") and not (to or "").endswith(f"@{domain()}"):
+        fail(f"Mail an {to}, erwartet eine Adresse @{domain()}")
     s.api("PUT", "/api/user/session/elevation", {"otc": code})
     key = s.api("PUT", "/api/secondfactor/totp/register", {"algorithm": "SHA1", "length": 6, "period": 30})
     secret = key["base32_secret"]
@@ -448,6 +449,182 @@ def step_ldap_disabled(name="e2e"):
     print(f"OK {user}: deaktiviert, Bind abgewiesen ({found.stderr.strip().splitlines()[0][:80]})")
 
 
+def mail_after(after, pattern, to=None, timeout=60):
+    """Erste Mail im Test-SMTP nach <after>, deren Text <pattern> enthält: (Treffer, Empfänger, Datei) oder None."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        for path in sorted(SINK.glob("*.eml")):
+            if path.name <= after:
+                continue
+            message = email.message_from_bytes(path.read_bytes())
+            if to and to not in (message["To"] or ""):
+                continue
+            for part in message.walk():
+                if part.get_content_type() == "text/plain":
+                    match = re.search(pattern, part.get_payload(decode=True).decode(errors="replace"))
+                    if match:
+                        return match.group(1), message["To"], path.name
+        time.sleep(1)
+    return None
+
+
+def last_mail():
+    return max((p.name for p in SINK.glob("*.eml")), default="")
+
+
+def new_password():
+    return "Hv-" + secrets.token_urlsafe(12) + "7b"
+
+
+def reset_link(user, timeout=60):
+    """"Passwort vergessen?": Link per Mail anfordern, Token aus der Mail (oder None ohne Mail)."""
+    last = last_mail()
+    s = Session(f"sso.{domain()}")
+    # Antwortet immer mit OK (keine Aufzählung der Nutzer)
+    s.api("POST", "/api/reset-password/identity/start", {"username": user})
+    found = mail_after(last, r"/reset-password/step2\?token=([A-Za-z0-9._~%-]+)", timeout=timeout)
+    if not found:
+        return None, None, s
+    return urllib.parse.unquote(found[0]), found[1], s
+
+
+def try_reset(s, token, password):
+    """Link öffnen (finish) und neues Passwort setzen: (HTTP-Status, Antwort) des ersten gescheiterten Schritts."""
+    for path, body in (("/api/reset-password/identity/finish", {"token": token}),
+                       ("/api/reset-password", {"password": password})):
+        status, _, data = s.request("POST", path, body)
+        answer = json.loads(data or b"{}")
+        if not succeeded(status, answer):
+            return status, dict(answer, step=path)
+    return status, answer
+
+
+def succeeded(status, answer):
+    """Erfolg: HTTP 200 ohne KO (Authelia antwortet auf /api/reset-password bei Erfolg mit leerem Körper)."""
+    return status == 200 and answer.get("status") != "KO"
+
+
+def firstfactor_ok(user, password):
+    s = Session(f"sso.{domain()}")
+    status, _, data = s.request("POST", "/api/firstfactor", {"username": user, "password": password,
+                                                             "keepMeLoggedIn": False})
+    return status == 200 and json.loads(data or b"{}").get("status") == "OK"
+
+
+def step_reset(user="e2e-bert"):
+    """Normaler Nutzer: Link per Mail, neues Passwort, Anmeldung damit nur mit TOTP, altes Passwort ungültig."""
+    old = state()["users"][user]
+    token, to, s = reset_link(user)
+    if not token:
+        fail(f"{user}: keine Mail mit Link zum Zurücksetzen")
+    if f"@{domain()}" not in (to or ""):
+        fail(f"{user}: Link an {to}")
+    print(f"OK {user}: Link zum Zurücksetzen per Mail an {to}")
+    password = new_password()
+    status, answer = try_reset(s, token, password)
+    if not succeeded(status, answer):
+        fail(f"{user}: neues Passwort abgewiesen: HTTP {status} {answer}")
+    users = state()["users"]
+    users[user] = password
+    save(users=users)
+    print(f"OK {user}: neues Passwort gesetzt")
+    # Samba nimmt das vorige Passwort noch "old password allowed period"
+    # (Vorgabe 60 min) an, auch beim LDAP-Bind von Authelia: nur berichten
+    if firstfactor_ok(user, old):
+        print(f"OK {user}: HINWEIS altes Passwort gilt noch (Samba: old password allowed period, Vorgabe 60 min)")
+    else:
+        print(f"OK {user}: altes Passwort abgewiesen")
+    # Link nur einmal gültig
+    status, answer = try_reset(Session(f"sso.{domain()}"), token, new_password())
+    if succeeded(status, answer):
+        fail(f"{user}: Link ein zweites Mal nutzbar")
+    print(f"OK {user}: Link nur einmal nutzbar")
+    one = login(user)
+    if one.api("GET", "/api/state").get("authentication_level") != 1:
+        fail(f"{user}: nach dem neuen Passwort nicht Stufe 1")
+    status, _ = forward_auth(one, f"wiki.{domain()}")
+    if status == 404:
+        # Über havora-proxy ist /api/authz nicht veröffentlicht: Stufe 1 genügt
+        print(f"OK {user}: mit neuem Passwort nur Stufe 1 (2FA fehlt)")
+    elif status not in (302, 401):
+        fail(f"{user}: nur mit neuem Passwort HTTP {status} an wiki.{domain()}, erwartet 302/401 (2FA)")
+    else:
+        print(f"OK {user}: mit neuem Passwort Stufe 1, ohne TOTP kein Zugang (HTTP {status})")
+    s2 = second_factor(user)
+    print(f"OK {user}: Anmeldung mit neuem Passwort und TOTP (Stufe {s2.api('GET', '/api/state')['authentication_level']})")
+
+
+def step_reset_denied(user, mail="yes"):
+    """Admin bzw. Dienstkonto: Zurücksetzen über Authelia scheitert, altes Passwort gilt weiter.
+
+    mail=yes: Authelia findet das Konto (Admin) und schickt den Link, das AD
+    weist das Setzen ab. mail=no: Authelia findet das Konto gar nicht
+    (Dienstkonto), es kommt keine Mail.
+    """
+    token, to, s = reset_link(user, timeout=60 if mail == "yes" else 20)
+    if mail == "no":
+        if token:
+            fail(f"{user}: Link zum Zurücksetzen an {to} verschickt")
+        status, _, data = s.request("POST", "/api/reset-password", {"password": new_password()})
+        if succeeded(status, json.loads(data or b"{}")):
+            fail(f"{user}: Passwort ohne Link gesetzt")
+        print(f"OK {user}: keine Mail, kein Zurücksetzen ohne Link")
+        return
+    if not token:
+        fail(f"{user}: keine Mail mit Link (erwartet: Link kommt, Setzen scheitert)")
+    status, answer = try_reset(s, token, new_password())
+    if succeeded(status, answer):
+        fail(f"{user}: Passwort über Authelia zurückgesetzt")
+    print(f"OK {user}: Link kam an {to}, neues Passwort abgewiesen ({answer.get('message')})")
+    password = state().get("users", {}).get(user)
+    if password and not firstfactor_ok(user, password):
+        fail(f"{user}: altes Passwort gilt nicht mehr")
+    if password:
+        print(f"OK {user}: altes Passwort gilt weiter")
+
+
+def step_change(user="e2e-bert"):
+    """Angemeldet: Passwort ändern (Code per Mail, altes und neues Passwort), danach Anmeldung mit TOTP."""
+    s = second_factor(user)
+    old = state()["users"][user]
+    last = last_mail()
+    s.api("POST", "/api/user/session/elevation")
+    code, _, _ = otc_from_mail(last, user)
+    s.api("PUT", "/api/user/session/elevation", {"otc": code})
+    password = new_password()
+    status, _, data = s.request("POST", "/api/change-password", {"username": user, "old_password": "falsch-" + old,
+                                                                  "new_password": password})
+    if succeeded(status, json.loads(data or b"{}")):
+        fail(f"{user}: Passwort mit falschem altem Passwort geändert")
+    s.api("POST", "/api/change-password", {"username": user, "old_password": old, "new_password": password})
+    users = state()["users"]
+    users[user] = password
+    save(users=users)
+    if firstfactor_ok(user, old):
+        print(f"OK {user}: HINWEIS altes Passwort gilt noch (Samba: old password allowed period, Vorgabe 60 min)")
+    s2 = second_factor(user)
+    print(f"OK {user}: Passwort geändert (Code per Mail, falsches altes Passwort abgewiesen), Anmeldung mit "
+          f"neuem Passwort und TOTP (Stufe {s2.api('GET', '/api/state')['authentication_level']})")
+
+
+def step_change_denied(user):
+    """Admin: Passwort ändern über Authelia scheitert (Recht fehlt), altes Passwort gilt weiter."""
+    s = second_factor(user)
+    old = state()["users"][user]
+    last = last_mail()
+    s.api("POST", "/api/user/session/elevation")
+    code, _, _ = otc_from_mail(last, user)
+    s.api("PUT", "/api/user/session/elevation", {"otc": code})
+    status, _, data = s.request("POST", "/api/change-password", {"username": user, "old_password": old,
+                                                                  "new_password": new_password()})
+    answer = json.loads(data or b"{}")
+    if succeeded(status, answer):
+        fail(f"{user}: Passwort über Authelia geändert")
+    if not firstfactor_ok(user, old):
+        fail(f"{user}: altes Passwort gilt nicht mehr")
+    print(f"OK {user}: Passwort ändern abgewiesen ({answer.get('message')}), altes Passwort gilt weiter")
+
+
 def main():
     steps = {"users": step_users, "totp": step_totp, "forward-auth": step_forward_auth,
              "forward-auth-deny": step_forward_auth_deny, "oidc": step_oidc, "samadcon": step_samadcon,
@@ -456,7 +633,11 @@ def main():
              "ldap-disabled": lambda: step_ldap_disabled(*sys.argv[2:3]),
              "login": lambda: print("OK Anmeldung mit TOTP: Stufe "
                                     f"{second_factor('e2e-anna').api('GET', '/api/state')['authentication_level']}"),
-             "totp-bert": lambda: step_totp("e2e-bert")}
+             "totp-bert": lambda: step_totp("e2e-bert"),
+             "reset": lambda: step_reset(*sys.argv[2:3]),
+             "reset-denied": lambda: step_reset_denied(*sys.argv[2:4]),
+             "change": lambda: step_change(*sys.argv[2:3]),
+             "change-denied": lambda: step_change_denied(sys.argv[2])}
     steps[sys.argv[1]]()
 
 

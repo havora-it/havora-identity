@@ -37,20 +37,28 @@ webauthn:
   timeout: 60s
 
 identity_validation:
-  # Einrichtung von TOTP/WebAuthn: Code per Mail an die Adresse aus dem AD
+  # Einrichtung von TOTP/WebAuthn und "Passwort ändern": Code per Mail an
+  # die Adresse aus dem AD (mail, erster Wert)
   elevated_session:
     code_lifespan: 5m
     elevation_lifespan: 10m
+  # "Passwort vergessen?": Link per Mail an dieselbe Adresse, 15 Minuten gültig
   reset_password:
+    jwt_lifespan: 15m
     jwt_secret: {{ secret('authelia_jwt') | tojson }}
 
 authentication_backend:
-  # Passwörter verwaltet das AD (SAMADCON, Windows); das Dienstkonto darf
-  # nur lesen
+  # Passwort vergessen bzw. ändern (Entscheidung Thorsten 2026-11-01): nur
+  # normale Nutzer. Das Dienstkonto hat dafür nur das Recht "Kennwort
+  # zurücksetzen" an Nutzerkonten (scripts/reset-acl); Admins (geschützte
+  # Gruppen) und Dienstkonten sind per Deny-ACE ausgenommen, sie setzt der
+  # Admin über SAMADCON bzw. samba-tool zurück. Die Richtlinie (Länge,
+  # Komplexität, Historie) prüft das AD. Danach bleibt der zweite Faktor
+  # Pflicht
   password_reset:
-    disable: true
+    disable: false
   password_change:
-    disable: true
+    disable: false
   refresh_interval: 5m
   ldap:
     implementation: activedirectory
@@ -73,7 +81,8 @@ authentication_backend:
     groups_filter: '(&(|(member:1.2.840.113556.1.4.1941:={dn})(cn=Domain Users))(|(sAMAccountType=268435456)(sAMAccountType=536870912)))'
     # Vorgabe von Authelia für activedirectory, ohne Dienstkonten (Gruppe
     # havora-service-accounts: havora-authelia, havora-ldap-*). Sie melden
-    # sich nur per LDAP an, nie an Authelia
+    # sich nur per LDAP an, nie an Authelia, und finden auch "Passwort
+    # vergessen" nicht
     users_filter: '(&(|({username_attribute}={input})({mail_attribute}={input}))(sAMAccountType=805306368)(!(userAccountControl:1.2.840.113556.1.4.803:=2))(!(pwdLastSet=0))(|(!(accountExpires=*))(accountExpires=0)(accountExpires>={date-time:microsoft-nt}))(!(memberOf=CN=havora-service-accounts,CN=Users,{{ base_dn }})))'
     attributes:
       extra:

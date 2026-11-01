@@ -1,0 +1,187 @@
+#!/usr/bin/python3
+"""Recht "Kennwort zurücksetzen" für Authelia, nur an normalen Nutzerkonten.
+
+Entscheidung Thorsten 2026-11-01: Normale Nutzer setzen ihr Passwort über
+Authelia zurück ("Passwort vergessen?", Link per Mail) bzw. ändern es dort.
+Admin-Konten (geschützte Gruppen) und Dienstkonten setzt der Admin über
+SAMADCON bzw. samba-tool zurück, nie Authelia.
+
+Authelia setzt das Passwort in beiden Fällen als Dienstkonto
+havora-authelia (unicodePwd ersetzen). Dafür braucht es im AD nur das
+erweiterte Recht User-Force-Change-Password ("Kennwort zurücksetzen"):
+
+- Erlaubt: ein vererbbarer ACE an der Wurzel der Domäne, der nur an
+  Objekten der Klasse user gilt (jede OU, auch von SAMADCON angelegte).
+- Verweigert: ein ausdrücklicher Deny-ACE am Konto selbst (geht dem
+  geerbten Allow vor) für
+  - Mitglieder der geschützten Gruppen, auch verschachtelt (Administrators,
+    Domain/Enterprise/Schema Admins, Account/Server/Print/Backup Operators,
+    Replicator, Domain Controllers, Read-only Domain Controllers, Key Admins,
+    Enterprise Key Admins) sowie Administrator und krbtgt. Samba kennt kein
+    AdminSDHolder/SDProp, das diese Konten von der Vererbung trennen würde
+    (im E2E geprüft);
+  - Dienstkonten (Gruppe havora-service-accounts, Authelia findet sie
+    ohnehin nicht).
+  Fällt ein Konto aus diesen Gruppen heraus, wird sein Deny-ACE entfernt.
+
+Läuft im Container havora-identity-samba-accounts vor jedem Start von
+Authelia (nach scripts/users, direkt auf sam.ldb) und als Timer
+havora-identity-reset-acl alle 5 Minuten auf dem Host (samba-tool und
+ldbsearch sind dort die Wrapper in den Container des DC). Ein neuer Admin
+ist also spätestens nach 5 Minuten ausgenommen; bis dahin bräuchte ein
+Angreifer zusätzlich Zugriff auf dessen Postfach.
+
+Aufruf: reset-acl [--dry-run]
+"""
+import argparse
+import base64
+import subprocess
+import sys
+
+SAM = "/var/lib/samba/private/sam.ldb"
+ACCOUNT = "havora-authelia"
+SERVICE_GROUP = "havora-service-accounts"
+# Erweitertes Recht User-Force-Change-Password und Klasse user (Schema)
+RESET = "00299570-246d-11d0-a768-00aa006e0529"
+USER_CLASS = "bf967aba-0de6-11d0-a285-00aa003049e2"
+IN_CHAIN = "1.2.840.113556.1.4.1941"
+# Geschützte Gruppen (AdminSDHolder bei Windows): Builtin und RIDs der Domäne
+PROTECTED_BUILTIN = ("S-1-5-32-544", "S-1-5-32-548", "S-1-5-32-549", "S-1-5-32-550", "S-1-5-32-551",
+                     "S-1-5-32-552")
+PROTECTED_GROUP_RIDS = (512, 516, 518, 519, 521, 526, 527)
+# Administrator und krbtgt
+PROTECTED_USER_RIDS = (500, 502)
+NORMAL_USER = "(sAMAccountType=805306368)"
+
+
+def ldbsearch(expression, *attrs, base=None, scope=None, run=subprocess.run):
+    """Einträge als Liste von {attribut klein: [werte]} (Base64 dekodiert, Umbrüche zusammengefügt)."""
+    cmd = ["ldbsearch", "-H", SAM]
+    if base is not None:
+        cmd += ["-b", base]
+    if scope:
+        cmd += ["-s", scope]
+    if "ntsecuritydescriptor" in (a.lower() for a in attrs):
+        # Besitzer, Gruppe und DACL (ohne SACL: dafür bräuchte es mehr Rechte)
+        cmd += ["--controls=sd_flags:1:7"]
+    out = run(cmd + [expression, *attrs], capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+    if out.returncode != 0:
+        raise RuntimeError(f"ldbsearch {expression}: {out.stderr.strip()[:200]}")
+    return parse_ldif(out.stdout)
+
+
+def parse_ldif(text):
+    lines = []
+    for line in text.splitlines():
+        if line.startswith(" ") and lines:
+            lines[-1] += line[1:]
+        else:
+            lines.append(line)
+    entries, entry = [], None
+    for line in lines:
+        if line.startswith("#") or ":" not in line:
+            continue
+        key, _, value = line.partition(":")
+        if value.startswith(": "):
+            value = base64.b64decode(value[2:]).decode(errors="replace")
+        else:
+            value = value.strip()
+        key = key.lower()
+        if key == "dn":
+            entry = {"dn": [value]}
+            entries.append(entry)
+        elif entry is not None:
+            entry.setdefault(key, []).append(value)
+    return entries
+
+
+def one(entry, attr):
+    return (entry.get(attr) or [""])[0]
+
+
+def has_ace(sddl, ace):
+    """Steht der ACE (ohne Rücksicht auf Groß-/Kleinschreibung) in der DACL?"""
+    dacl = sddl.split("D:", 1)[-1].split("S:", 1)[0]
+    return ace.lower() in dacl.lower()
+
+
+def dsacl(action, dn, ace, run=subprocess.run, dry=False):
+    if dry:
+        return
+    out = run(["samba-tool", "dsacl", action, "-H", SAM, f"--objectdn={dn}", f"--sddl={ace}"],
+              capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+    if out.returncode != 0:
+        raise RuntimeError(f"dsacl {action} {dn}: {(out.stderr or out.stdout).strip()[:200]}")
+
+
+def plan(run=subprocess.run):
+    """(Wurzel, Allow-ACE, Allow fehlt, Deny-ACE, {dn: name} auszunehmen, {dn: name} mit Deny-ACE)."""
+    root = one(ldbsearch("(objectClass=*)", "defaultNamingContext", base="", scope="base", run=run)[0],
+               "defaultnamingcontext")
+    account = ldbsearch(f"(sAMAccountName={ACCOUNT})", "objectSid", run=run)
+    if not root or not account:
+        raise RuntimeError(f"Wurzel der Domäne bzw. Dienstkonto {ACCOUNT} nicht gefunden")
+    sid = one(account[0], "objectsid")
+    domain_sid = sid.rsplit("-", 1)[0]
+    allow = f"(OA;CIIO;CR;{RESET};{USER_CLASS};{sid})"
+    deny = f"(OD;;CR;{RESET};;{sid})"
+    root_sd = one(ldbsearch("(objectClass=*)", "nTSecurityDescriptor", base=root, scope="base", run=run)[0],
+                  "ntsecuritydescriptor")
+    sids = list(PROTECTED_BUILTIN) + [f"{domain_sid}-{rid}" for rid in PROTECTED_GROUP_RIDS]
+    groups = [one(g, "dn") for g in ldbsearch("(|" + "".join(f"(objectSid={s})" for s in sids) + ")", "cn",
+                                               run=run)]
+    service = ldbsearch(f"(&(objectClass=group)(sAMAccountName={SERVICE_GROUP}))", "cn", run=run)
+    members = [f"(memberOf:{IN_CHAIN}:={g})" for g in groups]
+    if service:
+        members.append(f"(memberOf={one(service[0], 'dn')})")
+    # Primäre Gruppe steht nicht in memberOf
+    members += [f"(primaryGroupID={rid})" for rid in PROTECTED_GROUP_RIDS]
+    members += [f"(objectSid={domain_sid}-{rid})" for rid in PROTECTED_USER_RIDS]
+    members.append(f"(sAMAccountName={ACCOUNT})")
+    protected = {one(u, "dn"): one(u, "samaccountname")
+                 for u in ldbsearch(f"(&(objectClass=user)(|{''.join(members)}))", "sAMAccountName", run=run)}
+    denied = {}
+    for u in ldbsearch("(objectClass=user)", "sAMAccountName", "nTSecurityDescriptor", run=run):
+        if has_ace(one(u, "ntsecuritydescriptor"), deny):
+            denied[one(u, "dn")] = one(u, "samaccountname")
+    return root, allow, not has_ace(root_sd, allow), deny, protected, denied
+
+
+def reconcile(run=subprocess.run, dry=False):
+    """Gibt die Liste der Änderungen zurück."""
+    root, allow, missing, deny, protected, denied = plan(run)
+    prefix = "(Probelauf) " if dry else ""
+    changes = []
+    # Erst ausnehmen, dann erlauben: Bricht der Lauf ab, hat Authelia
+    # höchstens zu wenig Rechte, nie zu viele
+    for dn, name in sorted(protected.items(), key=lambda x: x[1].lower()):
+        if dn not in denied:
+            dsacl("set", dn, deny, run, dry)
+            changes.append(f"{prefix}{name}: geschützt (Admin bzw. Dienstkonto), Zurücksetzen über Authelia verweigert")
+    for dn, name in sorted(denied.items(), key=lambda x: x[1].lower()):
+        if dn not in protected:
+            dsacl("delete", dn, deny, run, dry)
+            changes.append(f"{prefix}{name}: nicht mehr geschützt, Zurücksetzen über Authelia wieder erlaubt")
+    if missing:
+        dsacl("set", root, allow, run, dry)
+        changes.append(f"{prefix}{ACCOUNT}: Recht 'Kennwort zurücksetzen' an Nutzerkonten (vererbt ab {root})")
+    return changes
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--dry-run", action="store_true")
+    args = p.parse_args(argv)
+    try:
+        changes = reconcile(dry=args.dry_run)
+    except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+        print(f"FEHLER Passwort-Reset-Rechte: {e}", file=sys.stderr, flush=True)
+        return 1
+    for line in changes:
+        print(line, flush=True)
+    print(f"Passwort-Reset-Rechte geprüft: {len(changes)} Änderung(en)", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
