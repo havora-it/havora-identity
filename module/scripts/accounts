@@ -51,6 +51,11 @@ attribute() {
 			END { print value }'
 }
 
+# Passwortrichtlinie (scripts/password-policy) vor allen Konten und Nutzern
+if [ -x /usr/local/sbin/havora-password-policy ]; then
+	sh /usr/local/sbin/havora-password-policy
+fi
+
 if ! tool group show "$group" >/dev/null 2>&1; then
 	tool group add "$group" --description="Havora: Dienstkonten (keine Anmeldung an Diensten)" >/dev/null
 	echo "Gruppe $group angelegt"

@@ -1,9 +1,10 @@
 [Unit]
-Description=Havora Workspace: Passwort-Reset über Authelia nur für normale Nutzer (Admins und Dienstkonten ausnehmen)
+Description=Havora Workspace: Passwortrichtlinie und Passwort-Reset-Rechte im AD abgleichen
 After=havora-unlock.service
 ConditionPathIsMountPoint=/srv/hv/identity
 
 [Service]
 Type=oneshot
+ExecStart=/usr/share/havora/modules/identity/scripts/password-policy
 ExecStart=/usr/share/havora/modules/identity/scripts/reset-acl
 TimeoutStartSec=600

@@ -29,6 +29,8 @@ Volume=%h/users.json:/etc/havora/users.json:ro
 Volume=/usr/share/havora/modules/identity/scripts/users:/usr/local/sbin/havora-users:ro
 # Recht "Kennwort zurücksetzen" für Authelia, Admins und Dienstkonten ausgenommen
 Volume=/usr/share/havora/modules/identity/scripts/reset-acl:/usr/local/sbin/havora-reset-acl:ro
+# Passwortrichtlinie der Domäne (vor Konten und Nutzern)
+Volume=/usr/share/havora/modules/identity/scripts/password-policy:/usr/local/sbin/havora-password-policy:ro
 Exec=/usr/local/sbin/havora-accounts
 
 [Service]

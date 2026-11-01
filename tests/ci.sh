@@ -33,6 +33,7 @@ test -x /usr/share/havora/modules/identity/scripts/accounts
 test -x /usr/share/havora/modules/identity/scripts/mfa-guard
 test -x /usr/share/havora/modules/identity/scripts/users
 test -x /usr/share/havora/modules/identity/scripts/reset-acl
+test -x /usr/share/havora/modules/identity/scripts/password-policy
 havora-identity credentials x 2>&1 | grep -q "keine Nutzerliste"
 test -f /usr/lib/systemd/system/havora-identity-mfa-guard.timer
 test -f /usr/lib/systemd/system/havora-identity-reset-acl.timer

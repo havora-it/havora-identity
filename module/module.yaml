@@ -144,7 +144,8 @@ enable:
   # Zweiten Faktor (TOTP, WebAuthn) in Authelia zurücksetzen, wenn ein
   # AD-Konto gelöscht bzw. gleichnamig neu angelegt wurde (whenCreated)
   - havora-identity-mfa-guard.timer
-  # Recht "Kennwort zurücksetzen" für Authelia nur an normalen Nutzerkonten:
+  # Passwortrichtlinie (scripts/password-policy) und Recht "Kennwort
+  # zurücksetzen" für Authelia nur an normalen Nutzerkonten:
   # Admins (geschützte Gruppen) und Dienstkonten per Deny-ACE ausnehmen,
   # auch wenn sie in SAMADCON neu dazukommen (scripts/reset-acl)
   - havora-identity-reset-acl.timer
