@@ -353,14 +353,21 @@ def step_oidc():
 
 
 def step_samadcon():
+    """SAMADCON direkt auf 127.0.0.1:9443, so wie havora-proxy: Remote-User wie von Authelia.
+
+    Ab 0.6.26 (SAMADCON_PROXY_USER_REQUIRED=1) nimmt SAMADCON keine Anmeldung
+    ohne den Benutzer des Identitätsanbieters an.
+    """
     ctx = ssl.create_default_context()
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
     host = f"admin.{domain()}"
 
-    def request(method, path, body=None):
+    def request(method, path, body=None, idp="e2e-anna"):
         conn = http.client.HTTPSConnection(*SAMADCON, timeout=90, context=ctx)
         headers = {"Host": host, "Content-Type": "application/json", "X-Forwarded-For": "10.77.0.10"}
+        if idp:
+            headers["Remote-User"] = idp
         conn.request(method, path, body=json.dumps(body) if body is not None else None, headers=headers)
         response = conn.getresponse()
         return response.status, response.read()
@@ -369,13 +376,19 @@ def step_samadcon():
     if status != 200 or b"<html" not in data.lower():
         fail(f"SAMADCON-Seite: HTTP {status}")
     print(f"OK SAMADCON-Anmeldeseite unter https://127.0.0.1:{SAMADCON[1]}/ (für {host})")
-    status, data = request("POST", "/api/v1/auth/login", {"username": "e2e-anna",
-                                                          "password": state()["users"]["e2e-anna"]})
+    password = state()["users"]["e2e-anna"]
+    status, data = request("POST", "/api/v1/auth/login", {"username": "e2e-anna", "password": password}, idp=None)
+    if status != 403 or b"idp_user_missing" not in data:
+        fail(f"SAMADCON-Anmeldung ohne Remote-User: HTTP {status} {data[:200]!r}, erwartet 403 idp_user_missing")
+    print("OK SAMADCON weist Anmeldung ohne Benutzer von Authelia ab (403 idp_user_missing)")
+    status, data = request("POST", "/api/v1/auth/login", {"username": "e2e-anna", "password": password})
     if status != 200:
         fail(f"SAMADCON-Anmeldung e2e-anna: HTTP {status} {data[:300]!r}")
     answer = json.loads(data)
+    if answer.get("idp_user") != "e2e-anna":
+        fail(f"SAMADCON-Sitzung: idp_user {answer.get('idp_user')!r}, erwartet e2e-anna")
     print(f"OK SAMADCON-Anmeldung mit AD-Konto (Kerberos): {answer.get('principal')}, "
-          f"DC {answer.get('domain', {}).get('dc_hostname')}")
+          f"DC {answer.get('domain', {}).get('dc_hostname')}, idp_user {answer.get('idp_user')}")
     status, data = request("POST", "/api/v1/auth/login", {"username": "e2e-anna", "password": "falsch-Passwort-1"})  # gitleaks:allow (absichtlich falsch)
     if status == 200:
         fail("SAMADCON nimmt ein falsches Passwort an")

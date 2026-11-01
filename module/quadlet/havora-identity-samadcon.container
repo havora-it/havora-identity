@@ -1,5 +1,7 @@
 # SAMADCON: Verwaltung des AD (admin.<domain>, nur intern, über havora-proxy
-# mit Authelia davor). Anmeldung in SAMADCON selbst mit AD-Konto (Kerberos).
+# mit Authelia davor). Anmeldung in SAMADCON selbst mit AD-Konto (Kerberos):
+# Jede Änderung läuft mit dem Ticket des angemeldeten Admins, es gibt kein
+# Dienstkonto. Ab SAMADCON 0.6.26 nur über Authelia (Remote-User).
 # Abschaltbar: identity.samadcon.enabled
 [Unit]
 Description=Havora: Verwaltung des AD (SAMADCON)
@@ -21,6 +23,14 @@ Environment=SAMADCON_PUBLIC_HOST={{ hostname('admin') }}
 Environment=SAMADCON_PUBLIC_HTTPS_PORT=443
 # havora-proxy verbindet sich über 127.0.0.1
 Environment=SAMADCON_TRUSTED_PROXIES=127.0.0.1
+# Benutzer bei Authelia (forward_auth in havora-proxy, Remote-User): steht
+# als idp_user im Audit-Log und in der Kopfzeile. SAMADCON glaubt den
+# Header nur von 127.0.0.1; Caddy (ab 2.11.7) löscht einen vom Browser
+# mitgeschickten Remote-User, bevor er den von Authelia einsetzt
+Environment=SAMADCON_PROXY_USER_HEADER=Remote-User
+# Anmeldung ohne Authelia davor abweisen (Proxy nicht umgehbar); Notfall bei
+# ausgefallenem Authelia: identity.samadcon.require_sso: false
+Environment=SAMADCON_PROXY_USER_REQUIRED={{ '1' if config.identity.samadcon.require_sso | default(true) else '0' }}
 Environment=SAMADCON_DEFAULT_LANGUAGE={{ config.identity.samadcon.language }}
 # Fallback LDAPS: CA des DC (Standard ist LDAP mit Kerberos-Verschlüsselung)
 Environment=SAMADCON_LDAP_CA_FILE=/etc/samadcon/ca/samba-ca.pem

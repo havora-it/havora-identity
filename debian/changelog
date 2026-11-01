@@ -1,3 +1,22 @@
+havora-identity (0.17.0) unstable; urgency=medium
+
+  * SAMADCON 0.6.26 hinter Authelia: Der Benutzer aus der Anmeldung bei
+    Authelia (forward_auth in havora-proxy, Header Remote-User) steht als
+    idp_user in jedem Eintrag des Audit-Logs und in der Kopfzeile
+    (SAMADCON_PROXY_USER_HEADER, nur vom Proxy 127.0.0.1 geglaubt).
+  * SAMADCON nimmt Anmeldungen nur noch über Authelia an
+    (SAMADCON_PROXY_USER_REQUIRED=1): Ein Weg am Proxy vorbei auf
+    127.0.0.1:9443 wird abgewiesen (idp_user_missing). Notfallweg bei
+    ausgefallenem Authelia: identity.samadcon.require_sso: false, havora
+    apply, SSH-Tunnel auf 127.0.0.1:9443; danach wieder einschalten.
+  * Die Anmeldung in SAMADCON selbst bleibt die mit dem AD-Konto: Jede
+    Änderung läuft mit dem Kerberos-Ticket des angemeldeten Admins, kein
+    Dienstkonto.
+  * E2E: SAMADCON-Anmeldung direkt nur mit Remote-User (wie Caddy), ohne
+    ihn abgewiesen.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Mon, 02 Nov 2026 01:00:00 +0100
+
 havora-identity (0.16.0) unstable; urgency=medium
 
   * Checkliste der Ersteinrichtung (havora checklist, Anmeldemeldung, ab

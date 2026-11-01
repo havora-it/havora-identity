@@ -187,6 +187,22 @@ def test_samadcon_settings():
     assert "destination=/run/samadcon" in setting(content, "Mount")
     for target in ("/etc/samadcon/tls", "/var/cache/samadcon", "/var/lib/samadcon", "/var/log/samadcon"):
         assert re.search(rf"^Volume=%h/samadcon/\w+:{target}:U$", content, re.MULTILINE)
+    # Ab SAMADCON 0.6.26: Benutzer von Authelia aus Remote-User, nur vom Proxy
+    # auf 127.0.0.1, Anmeldung am Proxy vorbei abgewiesen
+    assert env_lines["SAMADCON_TRUSTED_PROXIES"] == "127.0.0.1"
+    assert env_lines["SAMADCON_PROXY_USER_HEADER"] == "Remote-User"
+    assert env_lines["SAMADCON_PROXY_USER_REQUIRED"] == "1"
+
+
+def test_samadcon_require_sso_off():
+    """Notfallweg: identity.samadcon.require_sso: false lässt die Anmeldung ohne Authelia zu."""
+    config = copy.deepcopy(CONFIG)
+    config["identity"]["samadcon"]["require_sso"] = False
+    content = render("havora-identity-samadcon.container", config, quadlet=True)
+    env_lines = dict(v.split("=", 1) for v in re.findall(r"^Environment=(.*)$", content, re.MULTILINE))
+    assert env_lines["SAMADCON_PROXY_USER_REQUIRED"] == "0"
+    assert env_lines["SAMADCON_PROXY_USER_HEADER"] == "Remote-User"
+    assert SCHEMA["properties"]["identity"]["properties"]["samadcon"]["properties"]["require_sso"]["default"] is True
 
 
 def test_authelia_config():
