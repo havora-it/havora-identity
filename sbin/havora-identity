@@ -1,15 +1,24 @@
 #!/usr/bin/python3
 """havora-identity: Werkzeuge des Verzeichnisdienstes (nur root).
 
-  havora-identity credentials NAME   Erstzugangsdaten eines Nutzers aus der
-                                     Antwortdatei (Abschnitt users) ausgeben
+  havora-identity credentials NAME          Erstzugangsdaten eines Nutzers aus
+                                            der Antwortdatei (Abschnitt users)
+  havora-identity user must-change NAME     Passwort bei der nächsten Anmeldung
+                                            ändern (pwdLastSet=0)
+  havora-identity user must-change --undo NAME
+                                            Zwang wieder aufheben
+  havora-identity user status [NAME]        Nutzerkonten: Wechsel ausstehend,
+                                            Erstpasswort gültig, deaktiviert
 
-Die Daten stammen aus /srv/hv/identity/users.json (rendert havora apply,
-Erstpasswort aus dem Secret user_<name>) und dem Stand von scripts/users.
-Hat der Nutzer sein Passwort inzwischen geändert (pwdLastSet im AD), sagt
-der Befehl das, statt ein ungültiges Passwort auszugeben.
+Die Erstzugangsdaten stammen aus /srv/hv/identity/users.json (rendert havora
+apply, Erstpasswort aus dem Secret user_<name>) und dem Stand von
+scripts/users. Ob das Erstpasswort noch gilt, zeigt pwdLastSet im AD: Der
+Stand merkt sich den Wert nach dem Anlegen, user must-change führt ihn mit.
 """
 import argparse
+import base64
+import importlib.machinery
+import importlib.util
 import json
 import os
 import subprocess
@@ -18,22 +27,100 @@ from pathlib import Path
 
 HOME = Path(os.environ.get("HAVORA_IDENTITY_HOME", "/srv/hv/identity"))
 SAMBA_EXEC = os.environ.get("HAVORA_SAMBA_EXEC", "/usr/sbin/havora-samba-exec")
+SCRIPTS = Path(os.environ.get("HAVORA_IDENTITY_SCRIPTS", "/usr/share/havora/modules/identity/scripts"))
 SAM = "/var/lib/samba/private/sam.ldb"
+SERVICE_GROUP = "havora-service-accounts"
+NORMAL_USER = "(sAMAccountType=805306368)"
+UF_ACCOUNTDISABLE = 0x2
+UF_DONT_EXPIRE_PASSWD = 0x10000
+
+
+class DCError(Exception):
+    """DC nicht erreichbar bzw. Werkzeug gescheitert."""
+
+
+def parse_ldif(text):
+    """Einträge als Liste von {attribut klein: [werte]} (Base64 dekodiert, Umbrüche zusammengefügt)."""
+    lines = []
+    for line in text.splitlines():
+        if line.startswith(" ") and lines:
+            lines[-1] += line[1:]
+        else:
+            lines.append(line)
+    entries, entry = [], None
+    for line in lines:
+        if line.startswith("#") or ":" not in line:
+            continue
+        key, _, value = line.partition(":")
+        if value.startswith(": "):
+            value = base64.b64decode(value[2:]).decode(errors="replace")
+        else:
+            value = value.strip()
+        key = key.lower()
+        if key == "dn":
+            entry = {"dn": [value]}
+            entries.append(entry)
+        elif entry is not None:
+            entry.setdefault(key, []).append(value)
+    return entries
+
+
+def one(entry, attr, default=None):
+    return (entry.get(attr) or [default])[0]
+
+
+def search(expression, *attrs, run=subprocess.run):
+    try:
+        out = run([SAMBA_EXEC, "ldbsearch", "-H", SAM, expression, *attrs], capture_output=True, text=True,
+                  timeout=60, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise DCError(str(e)) from e
+    if out.returncode != 0:
+        raise DCError((out.stderr or out.stdout).strip()[:200])
+    return parse_ldif(out.stdout)
+
+
+def account(name, run=subprocess.run):
+    """Konto im AD ({dn, pwdlastset, useraccountcontrol, memberof}) oder None."""
+    found = search(f"(&(objectClass=user)(sAMAccountName={name}))", "pwdLastSet", "userAccountControl",
+                   "memberOf", run=run)
+    return found[0] if found else None
 
 
 def pwd_last_set(name, run=subprocess.run):
     """pwdLastSet des Kontos im AD, None wenn es fehlt, False wenn der DC nicht erreichbar ist."""
     try:
-        out = run([SAMBA_EXEC, "ldbsearch", "-H", SAM, f"(&(objectClass=user)(sAMAccountName={name}))",
-                   "pwdLastSet"], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.TimeoutExpired):
+        entry = account(name, run)
+    except DCError:
         return False
-    if out.returncode != 0:
+    return None if entry is None else one(entry, "pwdlastset", "")
+
+
+def load_state(name):
+    try:
+        return json.loads((HOME / "lib/private/havora-users" / f"{name}.json").read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def save_state(name, state):
+    """Stand neben sam.ldb ersetzen; Besitzer bleibt (Dienstnutzer bzw. Container-root)."""
+    path = HOME / "lib/private/havora-users" / f"{name}.json"
+    st = path.stat()
+    tmp = path.with_name(f".{name}.json.neu")
+    tmp.write_text(json.dumps(state, indent=1, sort_keys=True) + "\n")
+    os.chmod(tmp, 0o600)
+    if os.geteuid() == 0:
+        os.chown(tmp, st.st_uid, st.st_gid)
+    os.replace(tmp, path)
+
+
+def initial_valid(state, current):
+    """Gilt das Erstpasswort noch? Nur für Konten, die havora angelegt hat."""
+    if not state or not state.get("created"):
         return False
-    for line in out.stdout.splitlines():
-        if line.startswith("pwdLastSet: "):
-            return line.split(": ", 1)[1].strip()
-    return None
+    known = state.get("pwdLastSet")
+    return known is None or current == known
 
 
 def credentials(name, run=subprocess.run, out=sys.stdout):
@@ -46,10 +133,7 @@ def credentials(name, run=subprocess.run, out=sys.stdout):
     if user is None:
         print(f"havora-identity: {name} steht nicht im Abschnitt users der Antwortdatei", file=sys.stderr)
         return 1
-    try:
-        state = json.loads((HOME / "lib/private/havora-users" / f"{name}.json").read_text())
-    except (OSError, ValueError):
-        state = None
+    state = load_state(name)
     if state is None:
         print(f"havora-identity: {name} ist noch nicht im AD angelegt (Authelia gestartet?)", file=sys.stderr)
         return 1
@@ -61,6 +145,14 @@ def credentials(name, run=subprocess.run, out=sys.stdout):
     if current is None:
         print(f"havora-identity: Das Konto {name} gibt es im AD nicht mehr", file=sys.stderr)
         return 1
+    pending = current == "0"
+    if current is not False and not initial_valid(state, current):
+        lines = [f"Das Passwort von {name} wurde nach der Einrichtung geändert; das Erstpasswort gilt nicht mehr.",
+                 "Neues Passwort im AD setzen (SAMADCON unter admin.<domain> oder samba-tool user setpassword)."]
+        if pending:
+            lines.append("Passwortwechsel bei der nächsten Anmeldung ist gesetzt.")
+        print("\n".join(lines), file=out)
+        return 1
     lines = [
         f"Erstzugang für {user['display_name']}",
         "",
@@ -68,18 +160,153 @@ def credentials(name, run=subprocess.run, out=sys.stdout):
         f"  Benutzername:   {name}  (oder {user['email']})",
         f"  Erstpasswort:   {user['password']}",
         "",
-        "  Bei der ersten Anmeldung wird ein zweiter Faktor eingerichtet",
-        "  (Authenticator-App oder Sicherheitsschlüssel); den Bestätigungscode",
-        f"  dafür schickt die Anmeldung an {user['email']}.",
     ]
+    if pending:
+        lines += [
+            "  Passwortwechsel bei der nächsten Anmeldung ist gesetzt (Wechsel ausstehend):",
+            "  - Am Windows-Domänenrechner: mit dem Erstpasswort anmelden, Windows verlangt",
+            "    sofort ein neues Passwort.",
+            "  - Ohne Domänenrechner: Die Anmeldeseite nimmt das Erstpasswort nicht mehr an;",
+            "    dort \"Passwort zurücksetzen?\" (Link per Mail), danach mit dem neuen Passwort",
+            "    und dem zweiten Faktor anmelden.",
+            f"  Aufheben: havora-identity user must-change --undo {name}",
+        ]
+    else:
+        lines += [
+            "  Bei der ersten Anmeldung wird ein zweiter Faktor eingerichtet",
+            "  (Authenticator-App oder Sicherheitsschlüssel); den Bestätigungscode",
+            f"  dafür schickt die Anmeldung an {user['email']}.",
+            "",
+            "  Nach der Einrichtung der Geräte den Passwortwechsel erzwingen:",
+            f"  havora-identity user must-change {name}",
+        ]
     if current is False:
         lines += ["", "  Hinweis: DC nicht erreichbar, ob das Erstpasswort noch gilt, ist ungeprüft."]
-    elif state.get("pwdLastSet") and current != state["pwdLastSet"]:
-        lines = [f"Das Passwort von {name} wurde nach der Einrichtung geändert; das Erstpasswort gilt nicht mehr.",
-                 "Neues Passwort im AD setzen (SAMADCON unter admin.<domain> oder samba-tool user setpassword)."]
-        print("\n".join(lines), file=out)
-        return 1
     print("\n".join(lines), file=out)
+    return 0
+
+
+def load_reset_acl():
+    loader = importlib.machinery.SourceFileLoader("havora_reset_acl", str(SCRIPTS / "reset-acl"))
+    spec = importlib.util.spec_from_loader("havora_reset_acl", loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+def protected(dn, acl_run=subprocess.run):
+    """Admin (geschützte Gruppe, auch verschachtelt) laut scripts/reset-acl; None wenn unbekannt."""
+    try:
+        return dn in load_reset_acl().plan(run=acl_run)[4]
+    except Exception:  # Prüfung ist nur ein Hinweis
+        return None
+
+
+def modify(dn, value, run=subprocess.run):
+    ldif = f"dn: {dn}\nchangetype: modify\nreplace: pwdLastSet\npwdLastSet: {value}\n"
+    try:
+        out = run([SAMBA_EXEC, "ldbmodify", "-H", SAM], input=ldif, capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise DCError(str(e)) from e
+    if out.returncode != 0:
+        raise DCError((out.stderr or out.stdout).strip()[:200])
+
+
+def must_change(name, undo=False, run=subprocess.run, acl_run=subprocess.run, out=sys.stdout):
+    """pwdLastSet=0 setzen (bzw. mit --undo -1: jetzt); Stand des Erstpassworts mitführen."""
+    try:
+        entry = account(name, run)
+    except DCError as e:
+        print(f"havora-identity: DC nicht erreichbar: {e}", file=sys.stderr)
+        return 1
+    if entry is None:
+        print(f"havora-identity: Konto {name} gibt es im AD nicht", file=sys.stderr)
+        return 1
+    dn = one(entry, "dn")
+    groups = [g.split(",", 1)[0].removeprefix("CN=").lower() for g in entry.get("memberof", [])]
+    if SERVICE_GROUP in groups or name.lower().startswith("havora-") or name.lower() in ("krbtgt", "administrator"):
+        print(f"havora-identity: {name} ist ein Dienst- bzw. Systemkonto; dessen Passwort setzt havora "
+              "bzw. Samba, nie der Nutzer", file=sys.stderr)
+        return 1
+    current = one(entry, "pwdlastset", "")
+    uac = int(one(entry, "useraccountcontrol", "0") or 0)
+    state = load_state(name)
+    valid = initial_valid(state, current)
+    if undo:
+        if current != "0":
+            print(f"{name}: kein Passwortwechsel ausstehend, nichts zu tun", file=out)
+            return 0
+        value, done = "-1", f"{name}: Passwortwechsel bei der nächsten Anmeldung aufgehoben"
+    else:
+        if uac & UF_DONT_EXPIRE_PASSWD:
+            print(f"havora-identity: Für {name} ist \"Kennwort läuft nie ab\" gesetzt; damit erzwingt das AD "
+                  "keinen Wechsel. Erst abschalten (SAMADCON), dann erneut", file=sys.stderr)
+            return 1
+        if current == "0":
+            print(f"{name}: Passwortwechsel bei der nächsten Anmeldung ist schon gesetzt", file=out)
+            return 0
+        value, done = "0", f"{name}: Passwort muss bei der nächsten Anmeldung geändert werden"
+    try:
+        modify(dn, value, run)
+        new = pwd_last_set(name, run)
+    except DCError as e:
+        print(f"havora-identity: {name}: pwdLastSet nicht gesetzt: {e}", file=sys.stderr)
+        return 1
+    if valid and new not in (None, False):
+        # Das Erstpasswort gilt weiter: neuen Wert merken
+        state["pwdLastSet"] = new
+        save_state(name, state)
+    lines = [done]
+    if uac & UF_ACCOUNTDISABLE:
+        lines.append("  Hinweis: Das Konto ist deaktiviert.")
+    if not undo:
+        lines += [
+            "  - Windows-Domänenrechner: Bei der nächsten Anmeldung verlangt Windows ein neues Passwort.",
+            "  - Ohne Domänenrechner: Die Anmeldeseite meldet \"Benutzername oder Passwort falsch\";",
+            "    der Nutzer setzt sein Passwort über \"Passwort zurücksetzen?\" (Link per Mail) neu.",
+            "  Laufende Sitzungen an der Anmeldeseite bleiben bis zu ihrem Ablauf bestehen.",
+        ]
+        if protected(dn, acl_run):
+            lines += [
+                f"  WARNUNG: {name} ist Admin. Admins können ihr Passwort nicht über die Anmeldeseite",
+                "  zurücksetzen; der Wechsel geht nur an einem Windows-Domänenrechner, sonst setzt",
+                f"  ein anderer Admin das Passwort (samba-tool user setpassword {name}).",
+            ]
+    print("\n".join(lines), file=out)
+    return 0
+
+
+def status(name=None, run=subprocess.run, out=sys.stdout):
+    """Tabelle der Nutzerkonten (ohne Dienstkonten)."""
+    expression = f"(&{NORMAL_USER}" + (f"(sAMAccountName={name})" if name else "") + ")"
+    try:
+        entries = search(expression, "sAMAccountName", "pwdLastSet", "userAccountControl", "memberOf", run=run)
+    except DCError as e:
+        print(f"havora-identity: DC nicht erreichbar: {e}", file=sys.stderr)
+        return 1
+    rows = []
+    for entry in entries:
+        user = one(entry, "samaccountname", "")
+        groups = [g.split(",", 1)[0].removeprefix("CN=").lower() for g in entry.get("memberof", [])]
+        if SERVICE_GROUP in groups or user.lower() in ("krbtgt", "havora-authelia"):
+            continue
+        current = one(entry, "pwdlastset", "")
+        uac = int(one(entry, "useraccountcontrol", "0") or 0)
+        state = load_state(user)
+        if not state or not state.get("created"):
+            initial = "-"
+        else:
+            initial = "gilt" if initial_valid(state, current) else "geändert"
+        rows.append((user, "ausstehend" if current == "0" else "-", initial,
+                     "deaktiviert" if uac & UF_ACCOUNTDISABLE else "aktiv"))
+    if name and not rows:
+        print(f"havora-identity: Nutzerkonto {name} gibt es im AD nicht", file=sys.stderr)
+        return 1
+    rows.sort(key=lambda r: r[0].lower())
+    header = ("NUTZER", "PASSWORTWECHSEL", "ERSTPASSWORT", "KONTO")
+    widths = [max(len(r[i]) for r in rows + [header]) for i in range(4)]
+    for row in [header] + rows:
+        print("  ".join(v.ljust(w) for v, w in zip(row, widths)).rstrip(), file=out)
     return 0
 
 
@@ -88,11 +315,22 @@ def main(argv=None):
     sub = p.add_subparsers(dest="command", required=True, metavar="BEFEHL")
     c = sub.add_parser("credentials", help="Erstzugangsdaten eines Nutzers aus der Antwortdatei ausgeben")
     c.add_argument("name", help="Nutzername (username in der Antwortdatei)")
+    u = sub.add_parser("user", help="Nutzerkonten im AD")
+    usub = u.add_subparsers(dest="action", required=True, metavar="AKTION")
+    m = usub.add_parser("must-change", help="Passwort bei der nächsten Anmeldung ändern (pwdLastSet=0)")
+    m.add_argument("--undo", action="store_true", help="Zwang zum Wechsel wieder aufheben")
+    m.add_argument("name", help="Nutzername (sAMAccountName)")
+    s = usub.add_parser("status", help="Nutzerkonten mit ausstehendem Wechsel und Erstpasswort anzeigen")
+    s.add_argument("name", nargs="?", help="nur dieses Konto")
     args = p.parse_args(argv)
     if os.geteuid() != 0:
         print("havora-identity: nur als root", file=sys.stderr)
         return 1
-    return credentials(args.name)
+    if args.command == "credentials":
+        return credentials(args.name)
+    if args.action == "must-change":
+        return must_change(args.name, undo=args.undo)
+    return status(args.name)
 
 
 if __name__ == "__main__":

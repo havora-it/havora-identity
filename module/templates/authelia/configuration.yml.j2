@@ -86,8 +86,12 @@ authentication_backend:
     # Vorgabe von Authelia für activedirectory, ohne Dienstkonten (Gruppe
     # havora-service-accounts: havora-authelia, havora-ldap-*). Sie melden
     # sich nur per LDAP an, nie an Authelia, und finden auch "Passwort
-    # vergessen" nicht
-    users_filter: '(&(|({username_attribute}={input})({mail_attribute}={input}))(sAMAccountType=805306368)(!(userAccountControl:1.2.840.113556.1.4.803:=2))(!(pwdLastSet=0))(|(!(accountExpires=*))(accountExpires=0)(accountExpires>={date-time:microsoft-nt}))(!(memberOf=CN=havora-service-accounts,CN=Users,{{ base_dn }})))'
+    # vergessen" nicht. Anders als die Vorgabe mit Konten, die ihr Passwort
+    # bei der nächsten Anmeldung ändern müssen (pwdLastSet=0, havora-identity
+    # user must-change): Anmelden können sie sich trotzdem nicht (das AD
+    # weist den Bind ab, Fehler 773), aber "Passwort vergessen?" findet sie,
+    # und das Zurücksetzen hebt den Zwang auf
+    users_filter: '(&(|({username_attribute}={input})({mail_attribute}={input}))(sAMAccountType=805306368)(!(userAccountControl:1.2.840.113556.1.4.803:=2))(|(!(accountExpires=*))(accountExpires=0)(accountExpires>={date-time:microsoft-nt}))(!(memberOf=CN=havora-service-accounts,CN=Users,{{ base_dn }})))'
     attributes:
       extra:
         # Erstellzeit des AD-Kontos (systemOnly, nie änderbar): mit dem
