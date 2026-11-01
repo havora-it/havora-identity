@@ -56,17 +56,17 @@ class FakeAD:
 
 def anna(**kw):
     return dict({"username": "anna", "given_name": "Anna", "surname": "Muster", "display_name": "Anna Muster",
-                 "email": "anna@muster.de", "groups": ["Domain Admins", "Buchhaltung"], "password": "Erst-1"}, **kw)
+                 "email": "anna@muster.de", "groups": ["Domain Admins", "Buchhaltung"], "password": "Erst-Passwort-1"}, **kw)
 
 
 def test_create_attributes_groups_then_idempotent(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(users, "STATE", tmp_path)
     ad = FakeAD()
     assert users.sync(ad, [anna()]) == (3, 0)   # angelegt, 2 Gruppen
-    assert ad.accounts["anna"]["password"] == "Erst-1"
+    assert ad.accounts["anna"]["password"] == "Erst-Passwort-1"
     assert ad.groups["domain admins"] == {"anna"} and ad.groups["buchhaltung"] == {"anna"}
     assert ("group", "Buchhaltung") in ad.calls
-    assert "Erst-1" not in capsys.readouterr().out
+    assert "Erst-Passwort-1" not in capsys.readouterr().out
     ad.calls.clear()
     assert users.sync(ad, [anna()]) == (0, 0) and ad.calls == []
 
@@ -141,10 +141,10 @@ def test_credentials(tmp_path, monkeypatch):
     out = io.StringIO()
     assert tool.credentials("anna", ldb("100"), out) == 0
     text = out.getvalue()
-    assert "https://sso.muster.de" in text and "Erst-1" in text and "anna@muster.de" in text
+    assert "https://sso.muster.de" in text and "Erst-Passwort-1" in text and "anna@muster.de" in text
     out = io.StringIO()
     assert tool.credentials("anna", ldb("200"), out) == 1   # inzwischen geändert
-    assert "Erst-1" not in out.getvalue() and "gilt nicht mehr" in out.getvalue()
+    assert "Erst-Passwort-1" not in out.getvalue() and "gilt nicht mehr" in out.getvalue()
     out = io.StringIO()
     assert tool.credentials("anna", ldb(None), out) == 0 and "ungeprüft" in out.getvalue()
     assert tool.credentials("anna", ldb(""), io.StringIO()) == 1   # im AD gelöscht
@@ -154,7 +154,20 @@ def test_credentials(tmp_path, monkeypatch):
 def test_credentials_without_initial_password(tmp_path, monkeypatch):
     setup_tool(tmp_path, monkeypatch, {"created": False})
     out = io.StringIO()
-    assert tool.credentials("anna", ldb("100"), out) == 1 and "Erst-1" not in out.getvalue()
+    assert tool.credentials("anna", ldb("100"), out) == 1 and "Erst-Passwort-1" not in out.getvalue()
     (tmp_path / "neu").mkdir()
     setup_tool(tmp_path / "neu", monkeypatch, None)
     assert tool.credentials("anna", ldb("100"), io.StringIO()) == 1
+
+
+def test_initial_password_policy(tmp_path, monkeypatch, capsys):
+    """Mindestlänge 12 und Komplexität (scripts/password-policy); havora erzeugt 32 Zeichen mit A-Z, a-z, 0-9."""
+    assert users.policy_problem("Abcdefghij1") == "kürzer als 12 Zeichen"
+    assert users.policy_problem("abcdefghijkl").startswith("nicht komplex")
+    assert users.policy_problem("Abcdefghijk1") is None
+    assert users.policy_problem("Kaffee-mit-3-Zucker") is None   # Passphrase
+    assert users.policy_problem("aB3" + "x" * 29) is None
+    monkeypatch.setattr(users, "STATE", tmp_path)
+    ad = FakeAD()
+    assert users.sync(ad, [anna(password="Kurz-1")]) == (0, 1) and "anna" not in ad.accounts
+    assert "kürzer als 12 Zeichen" in capsys.readouterr().out
