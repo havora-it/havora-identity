@@ -287,10 +287,9 @@ def test_status_lines(tmp_path):
 def test_status_line_format(tmp_path):
     """Zeile passt zu MODULE_LINE von havora-core (Zustand Dienst Metriken Text)."""
     import re
-    import time
     state = tmp_path / "reserved.json"
     reserved.scan(CONFIG, fake_run(), state, now=lambda: 1000)
-    assert re.match(r"^(0|1|2|3|P) (\S+) (\S+) (.*)$", reserved.status(state, now=lambda: 1000))
+    assert re.match(r'^([0-3P]) "([^"]+)" (\S+)(?: (.*))?$', reserved.status(state, now=lambda: 1000))
 
 
 def test_load_config_defaults(tmp_path):
