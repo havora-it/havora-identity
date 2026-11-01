@@ -33,6 +33,8 @@ smtp:                                  # ohne Relay: Mails in eine Datei, valida
   # senders: {identity: "Anmeldung <sso@muster.de>"}   # Absender nur für Authelia
 identity:
   # realm: ad.muster.de                # Standard ad.<domain.primary>; nach der Einrichtung fest
+  # certificates: internal-ca          # LDAPS des DC; Standard aus certificates (havora-core >= 0.22.0):
+  #                                    # pki → internal-ca (Zertifikat von havora-pki), sonst letsencrypt
   authelia:
     admin_groups: [Domain Admins]      # Zugang zu admin.<domain>
     consent: pre-configured            # OIDC-Zustimmung einmal je Anwendung (ein Jahr), explicit | implicit
@@ -154,6 +156,14 @@ smtp_password: "…"
 - **Signiertes NTP:** MS-SNTP-Anfrage im Windows-Format mit RID 1000 (`DC$`) → Antwort 68 Byte mit MAC.
 - **Neustart:** entsperrt nach 10 s, Provisionierung übersprungen, DC nach 46 s healthy, Checkmk-Status grün.
 - **Wrapper:** braucht `DBUS_SESSION_BUS_ADDRESS`, sonst scheitert `podman exec` an den cgroup-Rechten.
+
+## LDAPS-Zertifikat von der eigenen CA (ab 0.19.0)
+
+Mit `certificates: pki` (gemeinsamer Schalter von havora-core, Pflicht bei lokaler Domain, ADR 0027) bekommt der DC sein LDAPS-Zertifikat von havora-pki statt des selbst signierten von Samba:
+
+- `/etc/havora/proxy.d/identity-dc.caddy`: Site `dc.<realm>` bei havora-proxy (nur intern, leer). Caddy holt dafür per HTTP-01 ein Zertifikat von step-ca; unbound des Servers lässt `dc.<realm>` auf die interne Adresse zeigen (havora-core).
+- `havora-identity-certsync.timer` (alle 15 min, `scripts/certsync`): kopiert Zertifikat, Schlüssel und Root nach `/srv/hv/identity/lib/private/tls` (`cert.pem`, `key.pem`, `ca.pem`, an Ort und Stelle, Eigentümer bleibt), lädt Samba neu (`smbcontrol ldap_server reload-certs`, sonst Neustart) und startet Authelia und SAMADCON neu, wenn sich die CA geändert hat (sie binden `ca.pem` ein). Das selbst signierte Original bleibt in `tls/samba-selbstsigniert/`.
+- Clients im AD vertrauen dem DC mit der verteilten Root (`havora-pki export --format gpo`).
 
 ## Host-Wrapper
 
