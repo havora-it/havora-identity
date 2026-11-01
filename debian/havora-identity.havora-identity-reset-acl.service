@@ -1,0 +1,9 @@
+[Unit]
+Description=Havora Workspace: Passwort-Reset über Authelia nur für normale Nutzer (Admins und Dienstkonten ausnehmen)
+After=havora-unlock.service
+ConditionPathIsMountPoint=/srv/hv/identity
+
+[Service]
+Type=oneshot
+ExecStart=/usr/share/havora/modules/identity/scripts/reset-acl
+TimeoutStartSec=600

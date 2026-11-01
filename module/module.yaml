@@ -28,7 +28,8 @@ requires: [host]
 hostnames: [sso, admin]
 secrets:
   - {name: samba_admin, type: password}
-  # Dienstkonto havora-authelia im AD (LDAP, nur lesen)
+  # Dienstkonto havora-authelia im AD (LDAP: lesen, Kennwort normaler Nutzer
+  # zurücksetzen, scripts/reset-acl)
   - {name: authelia_ldap, type: password}
   - {name: authelia_jwt, type: token}
   - {name: authelia_session, type: token}
@@ -143,3 +144,7 @@ enable:
   # Zweiten Faktor (TOTP, WebAuthn) in Authelia zurücksetzen, wenn ein
   # AD-Konto gelöscht bzw. gleichnamig neu angelegt wurde (whenCreated)
   - havora-identity-mfa-guard.timer
+  # Recht "Kennwort zurücksetzen" für Authelia nur an normalen Nutzerkonten:
+  # Admins (geschützte Gruppen) und Dienstkonten per Deny-ACE ausnehmen,
+  # auch wenn sie in SAMADCON neu dazukommen (scripts/reset-acl)
+  - havora-identity-reset-acl.timer
