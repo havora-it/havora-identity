@@ -166,6 +166,19 @@ def test_uri_parse_and_sheet_uri():
     assert sheet.startswith("otpauth://totp/M%C3%BCller%20%26%20S%C3%B6hne%20GmbH:anna?secret=ABCDEF&issuer=")
 
 
+def test_app_issuer_survives_naive_parsers():
+    assert havora_totp.app_issuer("Müller & Söhne GmbH") == "Müller und Söhne GmbH"
+    assert havora_totp.app_issuer("A&B: 100% + mehr", "en_GB") == "A and B 100 mehr"
+    assert havora_totp.app_issuer(" & ") == "und"
+    assert havora_totp.app_issuer("::") == "Havora Workspace"
+    # Wie pyotp 2.9: ganze URI dekodieren, dann zerlegen
+    import urllib.parse
+    issuer = havora_totp.app_issuer("Müller & Söhne GmbH")
+    uri = urllib.parse.unquote(havora_totp.sheet_uri({"secret": "AB", "algorithm": "SHA1", "digits": 6, "period": 30},
+                                                     issuer, "anna"))
+    assert dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(uri).query))["issuer"] == issuer
+
+
 def test_safe_hides_secret():
     assert "ABCDEF" not in havora_totp._safe("x otpauth://totp/a:b?secret=ABCDEF y secret=ABCDEF")
 

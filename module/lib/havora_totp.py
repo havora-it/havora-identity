@@ -94,6 +94,20 @@ def parse_uri(uri):
             "digits": int(query.get("digits", 6)), "period": int(query.get("period", 30))}
 
 
+def app_issuer(name, locale=None):
+    """Aussteller für die App aus dem Kundennamen, ohne Zeichen, an denen Apps scheitern.
+
+    Manche Apps (und pyotp bis 2.9) dekodieren die ganze URI vor dem
+    Zerlegen; dann trennen "&", "+", "=", "#", "?" und "%" im Aussteller
+    die Parameter bzw. ":" das Label. "&" wird zu "und" bzw. "and", der
+    Rest zu Leerzeichen.
+    """
+    word = "und" if (locale or "de_DE")[:2] == "de" else "and"
+    name = re.sub(r"\s*&\s*", f" {word} ", name)
+    name = re.sub(r"[+=#?%:]", " ", name)
+    return re.sub(r"\s+", " ", name).strip() or "Havora Workspace"
+
+
 def sheet_uri(totp, issuer, account):
     """otpauth-URI für den QR-Code des Einrichtungsblatts: Aussteller ist der Kunde.
 

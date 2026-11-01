@@ -562,7 +562,7 @@ def sheet_data(entry, uri, data, today):
     password = None
     if user and state and state.get("created") and initial_valid(state, current):
         password = user["password"]
-    customer = data.get("customer") or "Havora Workspace"
+    customer = totp.app_issuer(data.get("customer") or "Havora Workspace", data.get("locale"))
     parsed = totp.parse_uri(uri)
     return {
         "customer": data.get("customer"),
