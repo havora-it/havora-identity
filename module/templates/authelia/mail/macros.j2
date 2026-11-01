@@ -6,7 +6,14 @@
 
     Marke (freehold-brand, design/logo-richtlinie.md): Nacht #0B1A2E (Text),
     Dämmerung #1E3A5F (Primärfarbe, Links, Knopf), Gischt #EEF2F5 (heller
-    Grund), Schiefer #4A5B70 (Zweitschrift). Bildmarke als App-Icon, das
+    Grund), Schiefer #4A5B70 (Zweitschrift).
+    Dunkelmodus der Mailprogramme: Jede Fläche hat eine ausdrückliche
+    Hintergrundfarbe und jeder Text eine ausdrückliche Schriftfarbe (nie
+    helle Schrift auf transparentem Grund), "color-scheme: light" bittet
+    Programme, die es kennen (Apple Mail, Thunderbird), nichts umzufärben;
+    Programme, die trotzdem invertieren (Outlook, Gmail-App), kehren Grund
+    und Schrift gemeinsam um. Das App-Icon bringt seine eigene dunkle
+    Kachel mit und steht auf hellem wie dunklem Grund. Bildmarke als App-Icon, das
     Authelia als Logo ausliefert (assets/logo.png unter
     https://sso.<domain>/static/media/logo.png); die Wortmarke wird nicht
     als Text nachgesetzt (Logo-Richtlinie). -#}
@@ -45,9 +52,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light">
+<meta name="supported-color-schemes" content="light">
+<style>:root { color-scheme: light; supported-color-schemes: light; }</style>
 <title>{{ go('.Title') }}</title>
 </head>
-<body style="margin:0;padding:0;background-color:#EEF2F5;">
+<body style="margin:0;padding:0;background-color:#EEF2F5;color:#0B1A2E;">
 <div style="display:none;max-height:0;overflow:hidden;opacity:0;">{{ preheader }}</div>
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:#EEF2F5;">
 <tr><td align="center" style="padding:24px 12px;">
