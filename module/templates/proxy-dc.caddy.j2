@@ -1,0 +1,9 @@
+# Von havora verwaltet (Modul identity) – nicht von Hand ändern.
+# LDAPS-Zertifikat des DC von der eigenen CA (certificates: pki, ADR 0027):
+# havora-proxy holt es für dc.{{ config.identity.realm | lower }} per HTTP-01 von step-ca,
+# havora-identity certsync kopiert es zu Samba. Die Site selbst ist nur
+# intern und leer.
+dc.{{ config.identity.realm | lower }} {
+	import havora-internal
+	error 404
+}

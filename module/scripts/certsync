@@ -1,0 +1,133 @@
+#!/usr/bin/python3
+"""havora-identity certsync: LDAPS-Zertifikat des DC von der eigenen CA (ADR 0027).
+
+Bei certificates: pki holt havora-proxy für dc.<realm> ein Zertifikat von
+step-ca (Site in proxy.d/identity-dc.caddy). Dieses Programm kopiert es mit
+der Root nach <home>/lib/private/tls (key.pem, cert.pem, ca.pem), wo Samba
+seine selbst erzeugten Dateien hat. Samba lädt neu (smbcontrol ldap_server
+reload-certs); hat sich die CA geändert, starten Authelia und SAMADCON neu
+(sie binden ca.pem ein und lesen es nur beim Start).
+
+Dateien werden an Ort und Stelle überschrieben (gleiche Inode, Eigentümer
+und Rechte bleiben): Container binden ca.pem als Datei ein. Das
+selbst signierte Original bleibt einmal in tls/samba-selbstsigniert/.
+
+Ohne /etc/havora/identity-certsync.conf (certificates nicht pki) tut es
+nichts. Läuft als root (havora-identity-certsync.service, Timer 15 min).
+"""
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+CONF = Path(os.environ.get("HAVORA_IDENTITY_CERTSYNC_CONF", "/etc/havora/identity-certsync.conf"))
+SAMBA_EXEC = os.environ.get("HAVORA_SAMBA_EXEC", "/usr/sbin/havora-samba-exec")
+RESTART_ON_CA = ("havora-identity-authelia.service", "havora-identity-samadcon.service")
+
+
+def read_conf(path=CONF):
+    values = {}
+    for line in Path(path).read_text().splitlines():
+        if line and not line.startswith("#") and "=" in line:
+            key, _, value = line.partition("=")
+            values[key.strip()] = value.strip()
+    return values
+
+
+def newest(certificates, name):
+    """(crt, key) des neuesten Zertifikats für name im Speicher von Caddy."""
+    found = []
+    for crt in Path(certificates).glob(f"*/{name}/{name}.crt"):
+        key = crt.with_suffix(".key")
+        if key.exists():
+            found.append((crt.stat().st_mtime, crt, key))
+    if not found:
+        return None
+    _, crt, key = max(found)
+    return crt, key
+
+
+def write_in_place(path, data, mode, uid, gid):
+    """Inhalt ersetzen, Inode behalten (eingebundene Dateien); neue Datei mit uid/gid und mode."""
+    path = Path(path)
+    if path.exists() and path.read_bytes() == data:
+        return False
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    try:
+        os.write(fd, data)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.chmod(path, mode)
+    os.chown(path, uid, gid)
+    return True
+
+
+def certsync(conf, run=subprocess.run):
+    """Gibt die geänderten Dateien zurück."""
+    tls = Path(conf["TLS_DIR"])
+    if not tls.is_dir():
+        print(f"havora-identity certsync: {tls} fehlt noch (Samba nicht gestartet)")
+        return []
+    found = newest(conf["CADDY_CERTIFICATES"], conf["NAME"])
+    if not found:
+        print(f"havora-identity certsync: noch kein Zertifikat für {conf['NAME']} von havora-proxy")
+        return []
+    root = Path(conf["ROOT"])
+    if not root.exists():
+        print(f"havora-identity certsync: {root} fehlt (havora-pki init)")
+        return []
+    crt, key = (p.read_bytes() for p in found)
+    # Eigentümer wie die Dateien von Samba (root im Container = Dienstnutzer)
+    ref = (tls / "key.pem") if (tls / "key.pem").exists() else tls
+    st = ref.stat()
+    uid, gid = st.st_uid, st.st_gid
+    backup = tls / "samba-selbstsigniert"
+    if not backup.exists() and (tls / "cert.pem").exists():
+        backup.mkdir(mode=0o700)
+        for name in ("key.pem", "cert.pem", "ca.pem"):
+            if (tls / name).exists():
+                shutil.copy2(tls / name, backup / name)
+        os.chown(backup, uid, gid)
+    changed = []
+    if write_in_place(tls / "key.pem", key, 0o600, uid, gid):
+        changed.append("key.pem")
+    if write_in_place(tls / "cert.pem", crt, 0o644, uid, gid):
+        changed.append("cert.pem")
+    if write_in_place(tls / "ca.pem", root.read_bytes(), 0o644, uid, gid):
+        changed.append("ca.pem")
+    if not changed:
+        return []
+    print("havora-identity certsync: aktualisiert: " + ", ".join(changed))
+    done = run([SAMBA_EXEC, "smbcontrol", "ldap_server", "reload-certs"], capture_output=True, text=True)
+    if done.returncode != 0:
+        print(f"havora-identity certsync: reload-certs scheiterte ({(done.stderr or done.stdout).strip()}), "
+              "Samba wird neu gestartet")
+        restart(conf, ["havora-identity-samba.service"], run)
+    if "ca.pem" in changed:
+        restart(conf, list(RESTART_ON_CA), run)
+    return changed
+
+
+def restart(conf, units, run=subprocess.run):
+    user = conf.get("USER", "hv-identity")
+    run(["systemctl", "--user", "-M", f"{user}@", "try-restart", *units], check=False)
+
+
+def main(argv):
+    if os.geteuid() != 0:
+        print("havora-identity certsync braucht root-Rechte", file=sys.stderr)
+        return 1
+    if not CONF.exists():
+        return 0
+    try:
+        certsync(read_conf())
+    except (OSError, KeyError) as e:
+        print(f"havora-identity certsync: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

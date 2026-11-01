@@ -1,0 +1,8 @@
+# Von havora verwaltet (Modul identity) – nicht von Hand ändern.
+# havora-identity certsync: LDAPS-Zertifikat des DC aus dem Speicher von
+# havora-proxy (eigene CA, certificates: pki) nach Samba
+NAME=dc.{{ config.identity.realm | lower }}
+CADDY_CERTIFICATES=/srv/hv/proxy/data/caddy/certificates
+TLS_DIR={{ home }}/lib/private/tls
+ROOT=/etc/havora/pki/root.pem
+USER=hv-identity

@@ -1,0 +1,10 @@
+[Unit]
+Description=Havora Workspace: LDAPS-Zertifikat des DC von der eigenen CA bereitstellen
+After=havora-unlock.service
+# Nur mit entsperrten Daten
+ConditionPathIsMountPoint=/srv/hv/identity
+ConditionPathExists=/etc/havora/identity-certsync.conf
+
+[Service]
+Type=oneshot
+ExecStart=/usr/share/havora/modules/identity/scripts/certsync

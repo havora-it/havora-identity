@@ -20,8 +20,7 @@
             "letsencrypt",
             "internal-ca"
           ],
-          "default": "letsencrypt",
-          "description": "LDAPS-Zertifikat des DC: Let's-Encrypt-Wildcard *.<realm> per DNS-01 (Standard) oder eigene CA mit Verteilung per GPO/RMM (Fallback, ADR 0018)"
+          "description": "LDAPS-Zertifikat des DC: letsencrypt (Wildcard *.<realm> per DNS-01, ADR 0018) oder internal-ca (eigene CA). Standard aus dem gemeinsamen Schalter certificates (havora-core >= 0.22.0): bei certificates pki internal-ca, das Zertifikat für dc.<realm> stellt dann havora-pki aus (über havora-proxy, havora-identity certsync), sonst letsencrypt"
         },
         "functional_level": {
           "enum": [
