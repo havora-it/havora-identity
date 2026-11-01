@@ -251,10 +251,25 @@ def test_must_change_after_password_changed(tmp_path, monkeypatch):
     setup_tool(tmp_path, monkeypatch, {"created": True, "pwdLastSet": "100"})
     dc = FakeDC(anna={"pwdLastSet": "200"})
     assert tool.must_change("anna", run=dc, acl_run=no_acl, out=io.StringIO()) == 0
-    assert json.loads((tmp_path / "lib/private/havora-users/anna.json").read_text())["pwdLastSet"] == "100"
+    assert json.loads((tmp_path / "lib/private/havora-users/anna.json").read_text())["pwdLastSet"] == "geändert"
     out = io.StringIO()
     assert tool.credentials("anna", dc, out) == 1
     assert "Erst-Passwort-1" not in out.getvalue() and "Passwortwechsel bei der nächsten Anmeldung" in out.getvalue()
+
+
+def test_must_change_again_after_own_password(tmp_path, monkeypatch):
+    """must-change, Nutzer setzt eigenes Passwort, erneut must-change: Erstpasswort bleibt ungültig."""
+    setup_tool(tmp_path, monkeypatch, {"created": True, "pwdLastSet": "100"})
+    dc = FakeDC(anna={"pwdLastSet": "100"})
+    tool.must_change("anna", run=dc, acl_run=no_acl, out=io.StringIO())
+    dc.accounts["anna"]["pwdLastSet"] = "777"   # Passwort zurückgesetzt
+    tool.must_change("anna", run=dc, acl_run=no_acl, out=io.StringIO())
+    out = io.StringIO()
+    tool.status(run=dc, out=out)
+    assert out.getvalue().splitlines()[1].split() == ["anna", "ausstehend", "geändert", "aktiv"]
+    assert tool.credentials("anna", dc, io.StringIO()) == 1
+    tool.must_change("anna", undo=True, run=dc, acl_run=no_acl, out=io.StringIO())
+    assert tool.credentials("anna", dc, io.StringIO()) == 1
 
 
 def test_must_change_refused(tmp_path, monkeypatch, capsys):
@@ -284,7 +299,7 @@ def test_must_change_admin_warning(tmp_path, monkeypatch):
 
 def test_status(tmp_path, monkeypatch):
     setup_tool(tmp_path, monkeypatch, {"created": True, "pwdLastSet": "100"})
-    dc = FakeDC(anna={"pwdLastSet": "0"}, ben={"pwdLastSet": "7", "uac": 514},
+    dc = FakeDC(anna={"pwdLastSet": "0"}, ben={"pwdLastSet": "7", "uac": 514}, Guest={"pwdLastSet": "0", "uac": 514},
                 **{"havora-authelia": {"pwdLastSet": "1", "groups": ["havora-service-accounts"]}})
     out = io.StringIO()
     assert tool.status(run=dc, out=out) == 0

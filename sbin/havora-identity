@@ -33,6 +33,10 @@ SERVICE_GROUP = "havora-service-accounts"
 NORMAL_USER = "(sAMAccountType=805306368)"
 UF_ACCOUNTDISABLE = 0x2
 UF_DONT_EXPIRE_PASSWD = 0x10000
+# Stand: Erstpasswort gilt nicht mehr (kein gültiger Wert von pwdLastSet)
+CHANGED = "geändert"
+# Eingebaute Konten, die user status nicht zeigt
+HIDDEN = ("krbtgt", "guest", "havora-authelia")
 
 
 class DCError(Exception):
@@ -252,9 +256,11 @@ def must_change(name, undo=False, run=subprocess.run, acl_run=subprocess.run, ou
     except DCError as e:
         print(f"havora-identity: {name}: pwdLastSet nicht gesetzt: {e}", file=sys.stderr)
         return 1
-    if valid and new not in (None, False):
-        # Das Erstpasswort gilt weiter: neuen Wert merken
-        state["pwdLastSet"] = new
+    if state and state.get("created") and new not in (None, False):
+        # Gilt das Erstpasswort weiter, den neuen Wert merken; sonst dauerhaft
+        # als geändert markieren (pwdLastSet=0 allein sagt nicht, ob vorher
+        # schon ein eigenes Passwort gesetzt war)
+        state["pwdLastSet"] = new if valid else CHANGED
         save_state(name, state)
     lines = [done]
     if uac & UF_ACCOUNTDISABLE:
@@ -288,7 +294,7 @@ def status(name=None, run=subprocess.run, out=sys.stdout):
     for entry in entries:
         user = one(entry, "samaccountname", "")
         groups = [g.split(",", 1)[0].removeprefix("CN=").lower() for g in entry.get("memberof", [])]
-        if SERVICE_GROUP in groups or user.lower() in ("krbtgt", "havora-authelia"):
+        if SERVICE_GROUP in groups or user.lower() in HIDDEN:
             continue
         current = one(entry, "pwdlastset", "")
         uac = int(one(entry, "useraccountcontrol", "0") or 0)
