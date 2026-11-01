@@ -1,0 +1,2 @@
+# bash-Vervollständigung für havora-identity (havora-core erzeugt sie beim ersten Tab aus den Parsern)
+eval "$(havora completion bash --script /usr/sbin/havora-identity --prog havora-identity 2>/dev/null)"

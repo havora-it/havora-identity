@@ -1,3 +1,16 @@
+havora-identity (0.16.0) unstable; urgency=medium
+
+  * Checkliste der Ersteinrichtung (havora checklist, Anmeldemeldung, ab
+    havora-core 0.18.0): Punkt „Einrichtungsblätter für Nutzer“ offen,
+    solange aktive Nutzer ihren vorab erzeugten TOTP nie genutzt haben,
+    mit dem Befehl für die Blätter (module.yaml: checklist,
+    scripts/checklist).
+  * havora-identity user status --json für Skripte.
+  * Vervollständigung für bash und zsh: Die Dateien rufen beim ersten Tab
+    havora completion --script /usr/sbin/havora-identity auf und erzeugen
+    sie aus den Parsern (havora-core 0.18.0).
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Mon, 02 Nov 2026 00:20:00 +0100
 havora-identity (0.15.1) unstable; urgency=medium
 
   * unbound des Hosts fragt für die AD-Zone (<realm>) den DC: Stub-Zone auf
