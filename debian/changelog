@@ -1,4 +1,4 @@
-havora-identity (0.19.0) unstable; urgency=medium
+havora-identity (0.20.0) unstable; urgency=medium
 
   * SAMADCON 0.6.26 hinter Authelia: Der Benutzer aus der Anmeldung bei
     Authelia (forward_auth in havora-proxy, Header Remote-User) steht als
