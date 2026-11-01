@@ -26,7 +26,8 @@ reserved = load("reserved", "module/scripts/reserved")
 CONFIG = {"prefixes": ["havora-"], "names": ["havora"], "ou": "Havora-System",
           "accounts": [{"name": "havora-admin", "module": "mail", "kind": "lokal"},
                        {"name": "havora-sso-issuer", "module": "mail", "kind": "lokal"},
-                       {"name": "havora-smtp-identity", "module": "identity", "kind": "smtp"}]}
+                       {"name": "havora-smtp-identity", "module": "identity", "kind": "smtp"},
+                       {"name": "havora-adressbuch", "module": "mail", "kind": "ad"}]}
 
 
 # --- Regeln -----------------------------------------------------------------
@@ -136,6 +137,7 @@ def test_apply_creates_ou_placeholders_and_protection():
         dn, uac = ad.accounts[name]
         assert dn == f"CN={name},{OU}" and uac & 2
         assert ("ace", dn, "(D;;WPSWCRSDDT;;;WD)") in ad.calls
+    assert "havora-adressbuch" not in ad.accounts  # ad_accounts: kein Platzhalter
     assert f"OU {OU} angelegt" in messages
     assert "Platzhalter havora-admin angelegt" in messages
 
@@ -214,6 +216,9 @@ ENTRIES = ldif(
     # Dienstkonten der Module (Gruppe havora-service-accounts): in Ordnung
     (f"CN=havora-authelia,CN=Users,{DOMAIN}", {"objectClass": ["user"], "sAMAccountName": ["havora-authelia"],
                                                "memberOf": [f"CN=havora-service-accounts,CN=Users,{DOMAIN}"]}),
+    # Dienstkonto eines Moduls (ad_accounts), nicht in havora-service-accounts
+    (f"CN=havora-adressbuch,CN=Users,{DOMAIN}", {"objectClass": ["user"], "sAMAccountName": ["havora-adressbuch"],
+                                                 "mail": ["adressbuch@muster.de"]}),
     # Gruppen der Module: Name in Ordnung
     (f"CN=havora-meet-users,CN=Users,{DOMAIN}", {"objectClass": ["top", "group"],
                                                  "sAMAccountName": ["havora-meet-users"]}),

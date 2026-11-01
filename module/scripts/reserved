@@ -25,7 +25,8 @@ scan (Ebene 3, auf dem Host als root, Timer havora-identity-reserved): sucht
 AD-Objekte mit reserviertem Namen bzw. reservierter Mailadresse außerhalb
 von Havora-System und schreibt das Ergebnis nach
 /var/lib/havora-identity/reserved.json. Ausgenommen sind Mitglieder der
-Gruppe havora-service-accounts (Dienstkonten der Module) und bei Gruppen und
+Gruppe havora-service-accounts, Dienstkonten der Module (ad_accounts, z. B.
+havora-adressbuch; dafür auch kein Platzhalter) und bei Gruppen und
 Computern der Name (Gruppen wie havora-meet-users legen Module an). Es wird
 nichts gelöscht oder gesperrt.
 
@@ -143,12 +144,16 @@ def findings(entries, config, domain_dn):
     """Objekte mit reservierten Werten außerhalb der OU: [{dn, attribute, value, rule}]."""
     ou_dn = f"OU={config['ou']},{domain_dn}"
     service = f"CN={SERVICE_GROUP},CN=Users,{domain_dn}".lower()
+    # Dienstkonten der Module im AD (module.yaml: ad_accounts)
+    own = {a["name"].lower() for a in config["accounts"] if a.get("kind") == "ad"}
     result = []
     for entry in entries:
         dn = entry["dn"][0]
         if dn_within(dn, ou_dn):
             continue
         if service in [m.lower() for m in entry.get("memberof", [])]:
+            continue
+        if own & {v.lower() for v in entry.get("samaccountname", [])}:
             continue
         classes = [c.lower() for c in entry.get("objectclass", [])]
         named = "group" not in classes and "computer" not in classes
@@ -265,6 +270,8 @@ def apply(config, ad):
         messages.append(f"{ou_dn}: Löschschutz gesetzt")
     for entry in config["accounts"]:
         name = entry["name"]
+        if entry.get("kind") == "ad":
+            continue  # Dienstkonto eines Moduls im AD, kein Platzhalter
         found = ad.account(name)
         if found is None:
             try:
