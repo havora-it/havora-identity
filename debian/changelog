@@ -1,6 +1,6 @@
-havora-identity (0.21.0) unstable; urgency=medium
+havora-identity (0.22.0) unstable; urgency=medium
 
-  * Reservierte Namen havora-* (havora-core 0.23.0, SAMADCON 0.6.27):
+  * Reservierte Namen havora-* (havora-core 0.26.0, SAMADCON 0.6.27):
     - OU Havora-System mit deaktivierten Platzhaltern für Konten, die nur
       lokal in Modulen existieren (havora-admin, havora-sso-issuer,
       havora-smtp-<modul>, havora-bot-<modul>), Lösch- und Schreibschutz per

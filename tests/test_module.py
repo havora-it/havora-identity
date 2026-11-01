@@ -81,7 +81,7 @@ def smtp_helper(config, module):
     return smtp
 
 
-# Reservierte Namen wie havora-core 0.23.0 (havora.render.ldap_user_filter,
+# Reservierte Namen wie havora-core 0.26.0 (havora.render.ldap_user_filter,
 # reserved, reserved_accounts)
 RESERVED = {"prefixes": ["havora-"], "names": ["havora"], "ou": "Havora-System"}
 RESERVED_ACCOUNTS = [{"name": "havora-admin", "module": "mail", "kind": "lokal"},
@@ -89,7 +89,7 @@ RESERVED_ACCOUNTS = [{"name": "havora-admin", "module": "mail", "kind": "lokal"}
 
 
 def ldap_user_filter(allow=(), service=True):
-    """Wie Renderer._ldap_user_filter (havora-core 0.23.0), Realm aus CONFIG."""
+    """Wie Renderer._ldap_user_filter (havora-core 0.26.0), Realm aus CONFIG."""
     parts = []
     for v in RESERVED["prefixes"]:
         parts += [f"(sAMAccountName={v}*)", f"(userPrincipalName={v}*)", f"(mail={v}*)", f"(proxyAddresses=smtp:{v}*)"]
