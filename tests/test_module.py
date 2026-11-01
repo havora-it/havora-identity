@@ -401,7 +401,8 @@ def test_accounts_env_and_no_secret_in_quadlets():
 
 def test_secret_files_private():
     private = {e["template"] for e in META["files"] if e.get("mode") == "0600"}
-    assert {"authelia/configuration.yml.j2", "accounts.env.j2", "provision.env.j2", "ldap-accounts.j2"} <= private
+    assert {"authelia/configuration.yml.j2", "accounts.env.j2", "provision.env.j2", "ldap-accounts.j2",
+            "users.json.j2"} <= private
 
 
 def test_schema():
@@ -481,3 +482,28 @@ def test_crowdsec_authelia():
     # Der Parser LePresidente/authelia-logs erwartet das Programm authelia
     assert setting(authelia_unit, "LogOpt") == "tag=authelia"
     assert authelia()["log"]["format"] == "text"
+
+
+def test_users_file():
+    """Nutzer aus der Antwortdatei mit Erstpasswort; admin: true → Domain Admins."""
+    assert META["user_passwords"] is True
+    entry = next(e for e in META["files"] if e["template"] == "users.json.j2")
+    assert entry["dest"] == "{{ home }}/users.json" and entry["owner"] == "hv-identity"
+    assert entry["reload"] == ["havora-identity-authelia.service"] and entry["restart"] is True
+    config = dict(CONFIG, users=[
+        # wirksame Konfiguration von havora-core 0.15.0: display_name und email gesetzt
+        {"username": "anna.muster", "given_name": "Anna", "surname": "Müller-Lüdenscheidt",
+         "display_name": "Dr. Anna <Müller>", "email": "anna@muster.de", "admin": True,
+         "groups": ["Buchhaltung", "Domain Admins"]},
+        {"username": "ben", "given_name": "Ben", "surname": "B", "display_name": "Ben B", "email": "ben@muster.de"},
+    ])
+    data = json.loads(render("users.json.j2", config))
+    assert data["sso_url"] == "https://sso.muster.de"
+    anna, ben = data["users"]
+    assert anna == {"username": "anna.muster", "given_name": "Anna", "surname": "Müller-Lüdenscheidt",
+                    "display_name": "Dr. Anna <Müller>", "email": "anna@muster.de",
+                    "groups": ["Buchhaltung", "Domain Admins"], "password": "geheim-user_anna.muster"}
+    assert ben["groups"] == [] and ben["password"] == "geheim-user_ben"
+    quadlet = render("havora-identity-samba-accounts.container", quadlet=True)
+    assert "Volume=%h/users.json:/etc/havora/users.json:ro" in quadlet
+    assert "Volume=/usr/share/havora/modules/identity/scripts/users:/usr/local/sbin/havora-users:ro" in quadlet

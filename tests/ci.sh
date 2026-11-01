@@ -31,6 +31,8 @@ test -f /usr/share/havora/modules/identity/quadlet/havora-identity-samba.contain
 test -f /usr/share/havora/modules/identity/quadlet/havora-identity-authelia.container
 test -x /usr/share/havora/modules/identity/scripts/accounts
 test -x /usr/share/havora/modules/identity/scripts/mfa-guard
+test -x /usr/share/havora/modules/identity/scripts/users
+havora-identity credentials x 2>&1 | grep -q "keine Nutzerliste"
 test -f /usr/lib/systemd/system/havora-identity-mfa-guard.timer
 samba-tool --version 2>&1 | grep -q "Dienstnutzer hv-identity fehlt"
 apt-get install -s samba-common-bin | grep -q "^Remv havora-identity"

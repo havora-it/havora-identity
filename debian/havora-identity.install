@@ -1,3 +1,4 @@
 sbin/havora-samba-exec usr/sbin
 etc/default/havora-identity etc/default
 module/* usr/share/havora/modules/identity
+sbin/havora-identity usr/sbin

@@ -1,0 +1,22 @@
+{#- Nutzer aus der Antwortdatei (Abschnitt users) für scripts/users im
+    Container havora-identity-samba-accounts und für
+    havora-identity credentials. Enthält die Erstpasswörter (Secrets
+    user_<name>, 0600). admin: true heißt Mitglied von Domain Admins. -#}
+{%- set ns = namespace(users=[]) -%}
+{%- for u in config.users -%}
+{%- set groups = (u.get('groups') or []) + (['Domain Admins'] if u.get('admin') else []) -%}
+{%- set ns.users = ns.users + [{
+  "username": u.username,
+  "given_name": u.given_name,
+  "surname": u.surname,
+  "display_name": u.display_name,
+  "email": u.email,
+  "groups": groups | unique | list,
+  "password": secret('user_' ~ u.username)
+}] -%}
+{%- endfor -%}
+{{ {
+  "comment": "Von havora verwaltet (havora-identity) - nicht von Hand ändern.",
+  "sso_url": "https://" ~ hostname('sso'),
+  "users": ns.users
+} | tojson(indent=2) }}

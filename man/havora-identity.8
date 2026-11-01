@@ -1,0 +1,29 @@
+.TH HAVORA-IDENTITY 8 2026-11-01 "havora-identity" "Havora Workspace"
+.SH NAME
+havora-identity \- Werkzeuge des Verzeichnisdienstes von Havora Workspace
+.SH ÜBERSICHT
+.B havora-identity credentials
+.I name
+.SH BESCHREIBUNG
+.B credentials
+gibt die Erstzugangsdaten eines Nutzers aus dem Abschnitt \fBusers\fR der
+Antwortdatei aus: Adresse der Anmeldung, Benutzername, Mailadresse und
+Erstpasswort (Secret \fBuser_\fIname\fR, erzeugt von \fBhavora apply\fR).
+Hat der Nutzer sein Passwort seit der Einrichtung geändert (pwdLastSet im
+AD), meldet der Befehl das und gibt kein Passwort aus.
+Ebenso bei Konten, die schon vor havora bestanden: Sie haben kein
+Erstpasswort.
+.PP
+Nur root. Das Passwort steht nur auf der Standardausgabe, nie im Journal.
+.SH EXIT-STATUS
+0 bei Ausgabe der Zugangsdaten, sonst 1.
+.SH DATEIEN
+.TP
+.I /srv/hv/identity/users.json
+Nutzer der Antwortdatei mit Erstpasswort (0600, von havora apply)
+.TP
+.I /srv/hv/identity/lib/private/havora-users/
+Stand des Abgleichs je Nutzer
+.SH SIEHE AUCH
+.BR havora (8),
+.BR havora-samba-exec (8)

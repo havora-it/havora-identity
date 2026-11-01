@@ -35,6 +35,9 @@ secrets:
   - {name: authelia_storage, type: token}
   - {name: authelia_oidc_hmac, type: token}
   - {name: authelia_oidc_jwk, type: rsa, bits: 2048}
+# Legt die Nutzer der Antwortdatei (users) im AD an; havora erzeugt je
+# Nutzer das Secret user_<name> mit dem Erstpasswort (havora-core >= 0.15.0)
+user_passwords: true
 healthchecks: [havora-identity-samba, havora-identity-authelia, havora-identity-samadcon]
 # Authelia verschickt Mail (Einmal-Codes, Hinweise): ohne havora-mail über
 # smtp, sonst über Stalwart (Konto havora-smtp-identity)
@@ -77,6 +80,14 @@ files:
   # deaktiviert
   - template: ldap-accounts.j2
     dest: "{{ home }}/ldap-accounts"
+    mode: "0600"
+    owner: hv-identity
+    reload: [havora-identity-authelia.service]
+    restart: true
+  # Nutzer aus der Antwortdatei mit Erstpasswort (scripts/users, ebenso im
+  # Lauf vor Authelia; havora-identity credentials liest sie)
+  - template: users.json.j2
+    dest: "{{ home }}/users.json"
     mode: "0600"
     owner: hv-identity
     reload: [havora-identity-authelia.service]
