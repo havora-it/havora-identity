@@ -18,6 +18,14 @@ havora-identity (0.15.0) unstable; urgency=medium
   * users.json mit Kundenname, Sprache und Webmail-Adresse.
 
  -- Thorsten Spille <thorsten.spille@gmail.com>  Sun, 01 Nov 2026 23:30:00 +0100
+havora-identity (0.14.1) unstable; urgency=medium
+
+  * Logo und Favicon von Authelia aus havora-branding
+    (/usr/share/havora/branding/web, ab 0.5.0) statt einer Kopie im Paket:
+    eine Quelle, und das Logo (Marke nicht eingetragen) liegt nicht mehr in
+    havora-testing. Ohne havora-branding Logo von Authelia.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Sun, 01 Nov 2026 23:45:00 +0100
 
 havora-identity (0.14.0) unstable; urgency=medium
 

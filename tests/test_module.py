@@ -446,9 +446,12 @@ def test_mail_config_and_assets():
     assert c["notifier"]["template_path"] == "/config/templates"
     assert c["server"]["asset_path"] == "/havora/assets/"
     container = render("havora-identity-authelia.container", quadlet=True)
-    assert "Volume=/usr/share/havora/modules/identity/assets:/havora/assets:ro" in container
-    assert (MODULE / "assets/logo.png").read_bytes()[:4] == b"\x89PNG"
-    assert (MODULE / "assets/favicon.ico").is_file()
+    # Logo und Favicon aus havora-branding (nicht im Paket: Marke nicht
+    # eingetragen, havora-testing ist kein Ort für das Logo)
+    assert "Volume=%h/assets:/havora/assets:ro" in container
+    assert "cp /usr/share/havora/branding/web/app-icon.png %h/assets/logo.png" in container
+    assert "cp /usr/share/havora/branding/web/favicon.ico %h/assets/favicon.ico" in container
+    assert not (MODULE / "assets").exists()
     config = copy.deepcopy(CONFIG)
     config["customer"]["locale"] = "en_US"
     assert authelia(config)["notifier"]["smtp"]["subject"] == "[Muster & Söhne] {title}"
