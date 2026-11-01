@@ -1,3 +1,17 @@
+havora-identity (0.13.0) unstable; urgency=medium
+
+  * Passwortrichtlinie (Entscheidung Thorsten 2026-11-01, scripts/password-
+    policy): Komplexität an, Mindestlänge 12, keine Historie, kein Ablauf,
+    Mindestalter 0 (Reset über Authelia am ersten Tag), Kontosperre
+    unverändert. Vor Konten und Nutzern und alle 5 Minuten mit
+    havora-identity-reset-acl, setzt nur Abweichungen.
+  * smb.conf: old password allowed period = 0, altes Passwort nach Reset
+    bzw. Änderung sofort ungültig.
+  * scripts/users: Erstpasswort, das die Richtlinie verletzt, wird mit
+    FEHLER abgewiesen statt erst beim Anlegen zu scheitern.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Sun, 01 Nov 2026 22:00:00 +0100
+
 havora-identity (0.12.0) unstable; urgency=medium
 
   * Passwort vergessen und ändern über Authelia für normale Nutzer
