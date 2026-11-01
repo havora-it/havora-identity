@@ -37,7 +37,8 @@ TEXTS = {
                         "nehmen Sie auf der Anmeldeseite „Passwort zurücksetzen?“; den Link bekommen Sie per Mail "
                         "(Mailprogramm, das Ihr Admin eingerichtet hat).",
         "step_password": "Legen Sie nach der ersten Anmeldung ein eigenes Passwort fest: auf {sso} unter "
-                         "Einstellungen → Passwort ändern. Den Bestätigungscode dafür bekommen Sie per Mail.",
+                         "Einstellungen → Sicherheit → Passwort ändern. Den Bestätigungscode dafür bekommen Sie "
+                         "per Mail.",
         "step_device": "Mailprogramme (Thunderbird, Handy) melden sich nicht mit Ihrem Passwort an, sondern mit "
                        "einem Geräte-Passwort: im Webmailer unter Einstellungen → Sicherheit → App-Passwörter "
                        "für jedes Gerät eines anlegen.",
@@ -71,8 +72,8 @@ TEXTS = {
                         "the initial password. From then on the new password applies everywhere. Without a "
                         "company PC, use \"Reset password?\" on the sign-in page; the link comes by email (mail "
                         "app set up by your admin).",
-        "step_password": "After the first sign-in, choose your own password: on {sso} under Settings → Change "
-                         "password. The confirmation code comes by email.",
+        "step_password": "After the first sign-in, choose your own password: on {sso} under Settings → Security "
+                         "→ Change password. The confirmation code comes by email.",
         "step_device": "Mail apps (Thunderbird, phone) do not use your password but a device password: in webmail "
                        "under Settings → Security → App passwords, create one for each device.",
         "warn": ("Keep confidential: this sheet contains your credentials. Do not photograph or pass it on, and "
