@@ -645,6 +645,53 @@ def step_change_denied(user):
     print(f"OK {user}: Passwort ändern abgewiesen ({answer.get('message')}), altes Passwort gilt weiter")
 
 
+def step_login_denied(user):
+    """Passwortwechsel ausstehend (pwdLastSet=0): Anmeldung an Authelia mit dem bisherigen Passwort scheitert."""
+    password = state()["users"][user]
+    if firstfactor_ok(user, password):
+        fail(f"{user}: Anmeldung trotz ausstehendem Passwortwechsel")
+    print(f"OK {user}: Anmeldung mit dem bisherigen Passwort abgewiesen (Wechsel ausstehend)")
+
+
+def mail_parts(path):
+    message = email.message_from_bytes(path.read_bytes())
+    parts = {}
+    for part in message.walk():
+        if part.get_content_type() in ("text/plain", "text/html"):
+            parts[part.get_content_type()] = part.get_payload(decode=True).decode(errors="replace")
+    return message, parts
+
+
+def step_mails_de():
+    """Alle Mails im Test-SMTP deutsch, ohne Authelia-Branding; je Art mindestens eine (Code, Link, Hinweis)."""
+    kinds = {"Bestätigungscode": "Einmal-Code", "Passwort zurücksetzen": "Link (Passwort vergessen)",
+             "Ihr Passwort wurde zurückgesetzt": "Hinweis Passwort zurückgesetzt",
+             "zweiter Faktor hinzugefügt": "Hinweis zweiter Faktor"}
+    seen, count = set(), 0
+    name = config()["customer"]["name"]
+    for path in sorted(SINK.glob("*.eml")):
+        message, parts = mail_parts(path)
+        text, html = parts.get("text/plain", ""), parts.get("text/html", "")
+        count += 1
+        for bad in ("Powered by", "Authelia", "Hi ", "This notification"):
+            if bad in text or bad in html:
+                fail(f"{path.name}: enthält {bad!r} (Betreff {message['Subject']})")
+        if not text.startswith(name) or "Hallo " not in text:
+            fail(f"{path.name}: Text nicht deutsch bzw. ohne Kundennamen: {text[:80]!r}")
+        if html and ("static/media/logo.png" not in html or "#1E3A5F" not in html or name not in html):
+            fail(f"{path.name}: HTML ohne Logo, Markenfarbe oder Kundennamen")
+        if message["Subject"] != f"[{name}] Ihr Benutzerkonto":
+            fail(f"{path.name}: Betreff {message['Subject']!r}")
+        for key in kinds:
+            if key in text:
+                seen.add(key)
+    missing = [kinds[k] for k in kinds if k not in seen]
+    if missing:
+        fail(f"keine deutsche Mail für: {', '.join(missing)}")
+    print(f"OK {count} Mails deutsch, Betreff [{name}] Ihr Benutzerkonto, kein Authelia-Branding, HTML mit Logo "
+          f"und Markenfarbe; Arten: {', '.join(kinds.values())}")
+
+
 def main():
     steps = {"users": step_users, "totp": step_totp, "forward-auth": step_forward_auth,
              "forward-auth-deny": step_forward_auth_deny, "oidc": step_oidc, "samadcon": step_samadcon,
@@ -658,7 +705,9 @@ def main():
              "reset-denied": lambda: step_reset_denied(*sys.argv[2:4]),
              "change": lambda: step_change(*sys.argv[2:3]),
              "change-denied": lambda: step_change_denied(sys.argv[2]),
-             "reset-length": lambda: step_reset_length(*sys.argv[2:3])}
+             "reset-length": lambda: step_reset_length(*sys.argv[2:3]),
+             "login-denied": lambda: step_login_denied(sys.argv[2]),
+             "mails-de": step_mails_de}
     steps[sys.argv[1]]()
 
 

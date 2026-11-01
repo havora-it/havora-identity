@@ -171,3 +171,125 @@ def test_initial_password_policy(tmp_path, monkeypatch, capsys):
     ad = FakeAD()
     assert users.sync(ad, [anna(password="Kurz-1")]) == (0, 1) and "anna" not in ad.accounts
     assert "kürzer als 12 Zeichen" in capsys.readouterr().out
+
+
+def test_must_change_password_on_create(tmp_path, monkeypatch, capsys):
+    """must_change_password: pwdLastSet=0 gleich nach dem Anlegen, der Stand merkt sich 0 (Erstpasswort gilt)."""
+    monkeypatch.setattr(users, "STATE", tmp_path)
+    ad = FakeAD()
+    users.sync(ad, [anna(must_change_password=True), anna(username="ben", groups=[])])
+    assert ad.accounts["anna"]["pwdLastSet"] == "0" and ad.accounts["ben"]["pwdLastSet"] == "100"
+    assert json.loads((tmp_path / "anna.json").read_text())["pwdLastSet"] == "0"
+    out = capsys.readouterr().out
+    assert "anna: Passwortwechsel bei der ersten Anmeldung gesetzt" in out
+    assert "anna: Hinweis: Admins" in out and "ben: Hinweis" not in out
+    # Nur beim Anlegen: ein späterer Wechsel bleibt unberührt
+    ad.accounts["anna"]["pwdLastSet"] = "300"
+    ad.calls.clear()
+    users.sync(ad, [anna(must_change_password=True)])
+    assert ad.accounts["anna"]["pwdLastSet"] == "300" and ad.calls == []
+
+
+class FakeDC:
+    """ldbsearch/ldbmodify über havora-samba-exec für havora-identity user."""
+
+    def __init__(self, **accounts):
+        self.accounts = accounts   # name -> {"pwdLastSet", "uac", "groups"}
+        self.modified = []
+
+    def entry(self, name):
+        a = self.accounts[name]
+        text = f"dn: CN={name},CN=Users,DC=ad,DC=muster,DC=de\nsAMAccountName: {name}\n"
+        text += f"pwdLastSet: {a['pwdLastSet']}\nuserAccountControl: {a.get('uac', 512)}\n"
+        for g in a.get("groups", []):
+            text += f"memberOf: CN={g},CN=Users,DC=ad,DC=muster,DC=de\n"
+        return text + "\n"
+
+    def __call__(self, cmd, **kw):
+        if cmd[1] == "ldbmodify":
+            dn = kw["input"].split("\n")[0][4:]
+            value = kw["input"].strip().split("pwdLastSet: ")[-1]
+            name = dn[3:].split(",")[0]
+            self.modified.append((name, value))
+            self.accounts[name]["pwdLastSet"] = "0" if value == "0" else "500"
+            return subprocess.CompletedProcess(cmd, 0, "Modified 1 records successfully\n", "")
+        expression = cmd[4]
+        names = [n for n in self.accounts if f"sAMAccountName={n})" in expression] \
+            if "sAMAccountName=" in expression else list(self.accounts)
+        return subprocess.CompletedProcess(cmd, 0, "".join(self.entry(n) for n in names), "")
+
+
+def no_acl(cmd, **kw):
+    raise OSError("kein DC")
+
+
+def test_must_change_and_undo(tmp_path, monkeypatch):
+    setup_tool(tmp_path, monkeypatch, {"created": True, "pwdLastSet": "100"})
+    dc = FakeDC(anna={"pwdLastSet": "100"})
+    out = io.StringIO()
+    assert tool.must_change("anna", run=dc, acl_run=no_acl, out=out) == 0
+    assert dc.modified == [("anna", "0")] and "Windows" in out.getvalue()
+    # Erstpasswort gilt weiter: Stand führt pwdLastSet mit
+    assert json.loads((tmp_path / "lib/private/havora-users/anna.json").read_text())["pwdLastSet"] == "0"
+    out = io.StringIO()
+    assert tool.credentials("anna", dc, out) == 0
+    assert "Erst-Passwort-1" in out.getvalue() and "Wechsel ausstehend" in out.getvalue()
+    # Zweimal: nichts zu tun
+    assert tool.must_change("anna", run=dc, acl_run=no_acl, out=io.StringIO()) == 0 and len(dc.modified) == 1
+    out = io.StringIO()
+    assert tool.must_change("anna", undo=True, run=dc, acl_run=no_acl, out=out) == 0
+    assert dc.modified[-1] == ("anna", "-1") and "aufgehoben" in out.getvalue()
+    out = io.StringIO()
+    assert tool.credentials("anna", dc, out) == 0
+    assert "Erst-Passwort-1" in out.getvalue() and "user must-change anna" in out.getvalue()
+    assert tool.must_change("anna", undo=True, run=dc, acl_run=no_acl, out=io.StringIO()) == 0
+    assert len(dc.modified) == 2
+
+
+def test_must_change_after_password_changed(tmp_path, monkeypatch):
+    """Hat der Nutzer sein Passwort schon geändert, bleibt das Erstpasswort ungültig."""
+    setup_tool(tmp_path, monkeypatch, {"created": True, "pwdLastSet": "100"})
+    dc = FakeDC(anna={"pwdLastSet": "200"})
+    assert tool.must_change("anna", run=dc, acl_run=no_acl, out=io.StringIO()) == 0
+    assert json.loads((tmp_path / "lib/private/havora-users/anna.json").read_text())["pwdLastSet"] == "100"
+    out = io.StringIO()
+    assert tool.credentials("anna", dc, out) == 1
+    assert "Erst-Passwort-1" not in out.getvalue() and "Passwortwechsel bei der nächsten Anmeldung" in out.getvalue()
+
+
+def test_must_change_refused(tmp_path, monkeypatch, capsys):
+    setup_tool(tmp_path, monkeypatch, None)
+    dc = FakeDC(**{"havora-ldap-mail": {"pwdLastSet": "1", "groups": ["havora-service-accounts"]},
+                   "dauer": {"pwdLastSet": "1", "uac": 512 | 0x10000}})
+    assert tool.must_change("havora-ldap-mail", run=dc, acl_run=no_acl, out=io.StringIO()) == 1
+    assert tool.must_change("dauer", run=dc, acl_run=no_acl, out=io.StringIO()) == 1
+    assert tool.must_change("fehlt", run=dc, acl_run=no_acl, out=io.StringIO()) == 1
+    assert dc.modified == []
+    assert "läuft nie ab" in capsys.readouterr().err
+
+
+def test_must_change_admin_warning(tmp_path, monkeypatch):
+    setup_tool(tmp_path, monkeypatch, None)
+    dc = FakeDC(chef={"pwdLastSet": "1", "groups": ["Domain Admins"]})
+
+    class FakeAcl:
+        @staticmethod
+        def plan(run):
+            return None, None, False, None, {"CN=chef,CN=Users,DC=ad,DC=muster,DC=de": "chef"}, {}
+    monkeypatch.setattr(tool, "load_reset_acl", lambda: FakeAcl)
+    out = io.StringIO()
+    assert tool.must_change("chef", run=dc, out=out) == 0
+    assert "WARNUNG: chef ist Admin" in out.getvalue() and dc.modified == [("chef", "0")]
+
+
+def test_status(tmp_path, monkeypatch):
+    setup_tool(tmp_path, monkeypatch, {"created": True, "pwdLastSet": "100"})
+    dc = FakeDC(anna={"pwdLastSet": "0"}, ben={"pwdLastSet": "7", "uac": 514},
+                **{"havora-authelia": {"pwdLastSet": "1", "groups": ["havora-service-accounts"]}})
+    out = io.StringIO()
+    assert tool.status(run=dc, out=out) == 0
+    lines = out.getvalue().splitlines()
+    assert lines[0].split() == ["NUTZER", "PASSWORTWECHSEL", "ERSTPASSWORT", "KONTO"]
+    assert lines[1].split() == ["anna", "ausstehend", "geändert", "aktiv"]
+    assert lines[2].split() == ["ben", "-", "-", "deaktiviert"] and len(lines) == 3
+    assert tool.status("fehlt", run=FakeDC(), out=io.StringIO()) == 1
