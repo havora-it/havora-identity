@@ -27,4 +27,4 @@ if waiting:
     print(f'1 "{TITLE}" {len(waiting)} Nutzer noch ohne erste Anmeldung ({names}): '
           "sudo havora-identity user sheet --all -o /dev/shm/einrichtung.pdf, drucken, Datei löschen")
 else:
-    print(f'0 "{TITLE}" alle Nutzer haben sich mit ihrem zweiten Faktor angemeldet')
+    print(f'0 "{TITLE}" kein Nutzer mit vorab erzeugtem, noch ungenutztem TOTP')
