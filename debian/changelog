@@ -17,7 +17,7 @@ havora-identity (0.15.0) unstable; urgency=medium
   * credentials verweist für den zweiten Faktor auf das Einrichtungsblatt.
   * users.json mit Kundenname, Sprache und Webmail-Adresse.
 
- -- Thorsten Spille <thorsten.spille@gmail.com>  Sun, 01 Nov 2026 23:30:00 +0100
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Sun, 01 Nov 2026 23:55:00 +0100
 havora-identity (0.14.1) unstable; urgency=medium
 
   * Logo und Favicon von Authelia aus havora-branding
