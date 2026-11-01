@@ -624,6 +624,10 @@ def test_users_file():
     ])
     data = json.loads(render("users.json.j2", config))
     assert data["sso_url"] == "https://sso.muster.de"
+    # Für das Einrichtungsblatt (ab 0.15.0): Kunde, Sprache, Webmail nur mit havora-mail
+    assert data["customer"] == CONFIG["customer"]["name"] and data["locale"] == "de_DE"
+    assert data["webmail_url"] is None
+    assert json.loads(render("users.json.j2", dict(config, mail={})))["webmail_url"] == "https://webmail.muster.de"
     anna, ben = data["users"]
     assert anna == {"username": "anna.muster", "given_name": "Anna", "surname": "Müller-Lüdenscheidt",
                     "display_name": "Dr. Anna <Müller>", "email": "anna@muster.de",

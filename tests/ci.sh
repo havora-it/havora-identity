@@ -7,7 +7,7 @@ set -eu
 src=$(cd "${1:-$(dirname "$0")/..}" && pwd)
 apt-get update -qq
 DEBIAN_FRONTEND=noninteractive apt-get install -qq -y --no-install-recommends \
-	build-essential shellcheck pyflakes3 gitleaks python3-pytest python3-jinja2 python3-jsonschema python3-yaml debhelper devscripts lintian fakeroot >/dev/null
+	build-essential shellcheck pyflakes3 gitleaks python3-pytest python3-jinja2 python3-jsonschema python3-yaml python3-qrcode python3-pyotp poppler-utils zbar-tools debhelper devscripts lintian fakeroot >/dev/null
 cp -a "$src" /build && cd /build
 sh tests/lint.sh
 dpkg-buildpackage -us -uc -b >/dev/null
@@ -34,11 +34,16 @@ test -x /usr/share/havora/modules/identity/scripts/mfa-guard
 test -x /usr/share/havora/modules/identity/scripts/users
 test -x /usr/share/havora/modules/identity/scripts/reset-acl
 test -x /usr/share/havora/modules/identity/scripts/password-policy
+test -f /usr/share/havora/modules/identity/lib/havora_totp.py
+test -f /usr/share/havora/modules/identity/lib/havora_sheet.py
+havora-identity user sheet --help | grep -q -- --regenerate
 havora-identity credentials x 2>&1 | grep -q "keine Nutzerliste"
 test -f /usr/lib/systemd/system/havora-identity-mfa-guard.timer
 test -f /usr/lib/systemd/system/havora-identity-reset-acl.timer
 samba-tool --version 2>&1 | grep -q "Dienstnutzer hv-identity fehlt"
 apt-get install -s samba-common-bin | grep -q "^Remv havora-identity"
 echo "Installationstest OK"
-# legt Dienstnutzer und /run/user an, deshalb nach dem Installationstest
-HAVORA_TEST_CONTAINER=1 python3 -m pytest -q tests
+# legt Dienstnutzer und /run/user an, deshalb nach dem Installationstest.
+# Einrichtungsblatt (havora.pdf aus havora-core): Quellbaum von
+# freehold-core in HAVORA_CORE_SRC (Workflow), sonst übersprungen
+HAVORA_TEST_CONTAINER=1 python3 -m pytest -q -rs tests

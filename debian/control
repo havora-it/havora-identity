@@ -11,7 +11,7 @@ Rules-Requires-Root: no
 
 Package: havora-identity
 Architecture: all
-Depends: acl, apparmor, havora-core (>= 0.15.0), havora-host (>= 0.5.0), podman, python3, ${misc:Depends}
+Depends: acl, apparmor, havora-core (>= 0.17.0), havora-host (>= 0.5.0), podman, python3, python3-qrcode, ${misc:Depends}
 Conflicts: ldb-tools, python3-samba, samba, samba-ad-dc, samba-common-bin, winbind
 Description: Havora Workspace – Verzeichnisdienst (Samba AD DC, Authelia, SAMADCON)
  Samba AD DC, Authelia (Anmeldung, 2FA, OIDC, Forward-Auth) und SAMADCON
@@ -20,8 +20,9 @@ Description: Havora Workspace – Verzeichnisdienst (Samba AD DC, Authelia, SAMA
  Modul identity für havora: Provisionierung und DC als Quadlets,
  smb.conf mit Härtung, Firewall nur intern, signiertes NTP über chrony,
  Dienstkonto für Authelia im AD, Nutzer aus der Antwortdatei (mit
- havora-identity credentials für die Erstzugangsdaten), OIDC-Clients der
- übrigen Module.
+ havora-identity credentials für die Erstzugangsdaten), TOTP-Erstausstattung
+ mit Einrichtungsblatt als PDF (havora-identity user sheet), OIDC-Clients
+ der übrigen Module.
  .
  Dazu die Host-Wrapper für die Samba-Werkzeuge
  (samba-tool, smbstatus, smbcontrol, testparm, ldb*, wbinfo, net, pdbedit,

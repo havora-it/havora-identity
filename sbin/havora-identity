@@ -8,15 +8,28 @@
   havora-identity user must-change --undo NAME
                                             Zwang wieder aufheben
   havora-identity user status [NAME]        Nutzerkonten: Wechsel ausstehend,
-                                            Erstpasswort gültig, deaktiviert
+                                            Erstpasswort gültig, TOTP, deaktiviert
+  havora-identity user totp NAME…|--all     TOTP-Schlüssel vorab in Authelia
+                                            erzeugen (nur ohne zweiten Faktor)
+  havora-identity user sheet NAME…|--all [-o DATEI]
+                                            Einrichtungsblatt (PDF): Zugang,
+                                            Erstpasswort, TOTP als QR-Code
 
 Die Erstzugangsdaten stammen aus /srv/hv/identity/users.json (rendert havora
 apply, Erstpasswort aus dem Secret user_<name>) und dem Stand von
 scripts/users. Ob das Erstpasswort noch gilt, zeigt pwdLastSet im AD: Der
 Stand merkt sich den Wert nach dem Anlegen, user must-change führt ihn mit.
+
+TOTP-Erstausstattung (lib/havora_totp.py): havora erzeugt den TOTP-Schlüssel
+neuer Nutzer selbst in Authelia (Nutzer der Antwortdatei automatisch über
+user totp --provision im Timer havora-identity-mfa-guard, alle anderen per
+user totp bzw. user sheet). Das Einrichtungsblatt (lib/havora_sheet.py, PDF
+mit havora.pdf aus havora-core) ist der einzige Ort, an dem der Schlüssel
+erscheint.
 """
 import argparse
 import base64
+import datetime
 import importlib.machinery
 import importlib.util
 import json
@@ -28,6 +41,8 @@ from pathlib import Path
 HOME = Path(os.environ.get("HAVORA_IDENTITY_HOME", "/srv/hv/identity"))
 SAMBA_EXEC = os.environ.get("HAVORA_SAMBA_EXEC", "/usr/sbin/havora-samba-exec")
 SCRIPTS = Path(os.environ.get("HAVORA_IDENTITY_SCRIPTS", "/usr/share/havora/modules/identity/scripts"))
+LIB = os.environ.get("HAVORA_IDENTITY_LIB", "/usr/share/havora/modules/identity/lib")
+CORE = os.environ.get("HAVORA_CORE_LIB", "/usr/share/havora-core")
 SAM = "/var/lib/samba/private/sam.ldb"
 SERVICE_GROUP = "havora-service-accounts"
 NORMAL_USER = "(sAMAccountType=805306368)"
@@ -37,6 +52,8 @@ UF_DONT_EXPIRE_PASSWD = 0x10000
 CHANGED = "geändert"
 # Eingebaute Konten, die user status nicht zeigt
 HIDDEN = ("krbtgt", "guest", "havora-authelia")
+# Konten, für die havora nie einen TOTP erzeugt (neben Dienstkonten)
+SYSTEM = ("krbtgt", "guest", "administrator")
 
 
 class DCError(Exception):
@@ -177,9 +194,9 @@ def credentials(name, run=subprocess.run, out=sys.stdout):
         ]
     else:
         lines += [
-            "  Bei der ersten Anmeldung wird ein zweiter Faktor eingerichtet",
-            "  (Authenticator-App oder Sicherheitsschlüssel); den Bestätigungscode",
-            f"  dafür schickt die Anmeldung an {user['email']}.",
+            "  Zweiter Faktor: Einrichtungsblatt mit TOTP als QR-Code (PDF, ausdrucken",
+            "  und persönlich übergeben):",
+            f"  havora-identity user sheet {name} -o /dev/shm/{name}.pdf",
             "",
             "  Nach der Einrichtung der Geräte den Passwortwechsel erzwingen:",
             f"  havora-identity user must-change {name}",
@@ -282,18 +299,44 @@ def must_change(name, undo=False, run=subprocess.run, acl_run=subprocess.run, ou
     return 0
 
 
+def totp_lib():
+    """lib/havora_totp.py des Moduls."""
+    if LIB not in sys.path:
+        sys.path.insert(0, LIB)
+    import havora_totp
+    return havora_totp
+
+
+def groups_of(entry):
+    return [g.split(",", 1)[0].removeprefix("CN=").lower() for g in entry.get("memberof", [])]
+
+
+def is_system(entry):
+    """Dienst- bzw. Systemkonto: Anmeldung nie über Authelia, kein TOTP."""
+    user = one(entry, "samaccountname", "").lower()
+    return SERVICE_GROUP in groups_of(entry) or user.startswith("havora-") or user in SYSTEM
+
+
+USER_ATTRS = ("sAMAccountName", "pwdLastSet", "userAccountControl", "memberOf", "whenCreated", "displayName", "mail")
+
+
 def status(name=None, run=subprocess.run, out=sys.stdout):
     """Tabelle der Nutzerkonten (ohne Dienstkonten)."""
     expression = f"(&{NORMAL_USER}" + (f"(sAMAccountName={name})" if name else "") + ")"
     try:
-        entries = search(expression, "sAMAccountName", "pwdLastSet", "userAccountControl", "memberOf", run=run)
+        entries = search(expression, *USER_ATTRS, run=run)
     except DCError as e:
         print(f"havora-identity: DC nicht erreichbar: {e}", file=sys.stderr)
         return 1
+    totp = totp_lib()
+    try:
+        factors, totp_state = totp.factors(), totp.load_state()
+    except totp.TotpError:
+        factors, totp_state = None, {}
     rows = []
     for entry in entries:
         user = one(entry, "samaccountname", "")
-        groups = [g.split(",", 1)[0].removeprefix("CN=").lower() for g in entry.get("memberof", [])]
+        groups = groups_of(entry)
         if SERVICE_GROUP in groups or user.lower() in HIDDEN:
             continue
         current = one(entry, "pwdlastset", "")
@@ -303,17 +346,325 @@ def status(name=None, run=subprocess.run, out=sys.stdout):
             initial = "-"
         else:
             initial = "gilt" if initial_valid(state, current) else "geändert"
-        rows.append((user, "ausstehend" if current == "0" else "-", initial,
+        if factors is None:
+            second = totp.UNKNOWN
+        else:
+            second = totp.label(user, factors.get(user.lower()), one(entry, "whencreated"), totp_state)
+        rows.append((user, "ausstehend" if current == "0" else "-", initial, second,
                      "deaktiviert" if uac & UF_ACCOUNTDISABLE else "aktiv"))
     if name and not rows:
         print(f"havora-identity: Nutzerkonto {name} gibt es im AD nicht", file=sys.stderr)
         return 1
     rows.sort(key=lambda r: r[0].lower())
-    header = ("NUTZER", "PASSWORTWECHSEL", "ERSTPASSWORT", "KONTO")
-    widths = [max(len(r[i]) for r in rows + [header]) for i in range(4)]
+    header = ("NUTZER", "PASSWORTWECHSEL", "ERSTPASSWORT", "TOTP", "KONTO")
+    widths = [max(len(r[i]) for r in rows + [header]) for i in range(len(header))]
     for row in [header] + rows:
         print("  ".join(v.ljust(w) for v, w in zip(row, widths)).rstrip(), file=out)
+    if factors is None:
+        print("TOTP ?: Datenbank von Authelia nicht lesbar (Authelia gestartet?)", file=sys.stderr)
     return 0
+
+
+def load_users():
+    """users.json (rendert havora apply) oder None."""
+    try:
+        return json.loads((HOME / "users.json").read_text())
+    except FileNotFoundError:
+        return None
+
+
+def confirm(question, yes=False, stdin=None):
+    """Rückfrage auf stderr; ohne Terminal nur mit --yes."""
+    stdin = stdin or sys.stdin
+    if yes:
+        return True
+    if not stdin.isatty():
+        print(f"havora-identity: {question} Ohne Terminal nur mit --yes.", file=sys.stderr)
+        return False
+    print(f"{question} [ja/N] ", end="", file=sys.stderr, flush=True)
+    return stdin.readline().strip().lower() in ("j", "ja", "y", "yes")
+
+
+def user_entry(name, run=subprocess.run):
+    """Normales Nutzerkonto im AD (für TOTP) oder (None, Fehlertext)."""
+    found = search(f"(&{NORMAL_USER}(sAMAccountName={name}))", *USER_ATTRS, run=run)
+    if not found:
+        return None, f"Nutzerkonto {name} gibt es im AD nicht"
+    entry = found[0]
+    if is_system(entry):
+        return None, f"{name} ist ein Dienst- bzw. Systemkonto; es meldet sich nie an der Anmeldeseite an"
+    if int(one(entry, "useraccountcontrol", "0") or 0) & UF_ACCOUNTDISABLE:
+        return None, f"Das Konto {name} ist deaktiviert"
+    return entry, None
+
+
+def replace_warning(name, info):
+    have = []
+    if info and info.get("totp"):
+        have.append("TOTP" + (" (schon genutzt)" if info["totp"]["last_used_at"] else ""))
+    if info and info.get("webauthn"):
+        have.append(f"{info['webauthn']} Sicherheitsschlüssel (WebAuthn)")
+    return f"{name} hat schon einen zweiten Faktor: {', '.join(have)}"
+
+
+def provide(entry, factors, mode, run=subprocess.run):
+    """TOTP für das Konto bereitstellen; gibt (URI oder None, Fehlertext oder None) zurück.
+
+    mode "totp": nur erzeugen, wenn kein zweiter Faktor da ist (force: ersetzen).
+    mode "sheet": außerdem den vorab erzeugten, noch nie genutzten TOTP lesen.
+    mode "replace": immer neu erzeugen (--force bzw. --regenerate, bestätigt).
+    """
+    totp = totp_lib()
+    name = one(entry, "samaccountname")
+    when = one(entry, "whencreated")
+    info = factors.get(name.lower())
+    existing = bool(info and info.get("totp"))
+    if mode == "sheet" and existing and totp.preprovisioned(name, info, when):
+        if info["totp"]["last_used_at"]:
+            return None, (f"{name} hat sich schon mit dem vorab erzeugten TOTP angemeldet; havora gibt den "
+                          "Schlüssel nicht mehr aus. Neuer Schlüssel (die bisherige App geht dann nicht mehr): "
+                          f"havora-identity user sheet --regenerate {name}")
+        uri = totp.export_uri(name, run=run)
+        if uri:
+            return uri, None
+        return None, f"TOTP von {name} in Authelia nicht gefunden"
+    if mode != "replace" and (existing or (info and info.get("webauthn"))):
+        flag = "--regenerate" if mode == "sheet" else "--force"
+        return None, (f"{replace_warning(name, info)}. havora ersetzt ihn nur mit {flag} "
+                      "(die bisherige App geht dann nicht mehr)")
+    uri = totp.generate(name, force=existing, run=run)
+    created = (totp.factors().get(name.lower()) or {}).get("totp")
+    if not created:
+        raise totp.TotpError(f"TOTP von {name} nach dem Erzeugen nicht in der Datenbank")
+    totp.remember(name, created["created_at"], when)
+    return uri, None
+
+
+def totp_command(names, all_users=False, force=False, provision=False, yes=False, run=subprocess.run, out=None):
+    """user totp: TOTP vorab erzeugen; das Secret erscheint nie in der Ausgabe."""
+    out = out or sys.stdout
+    totp = totp_lib()
+    if provision:
+        return provision_answer_users(run=run, out=out)
+    try:
+        factors = totp.factors()
+        if all_users:
+            entries = [e for e in search(NORMAL_USER, *USER_ATTRS, run=run)
+                       if not is_system(e) and not int(one(e, "useraccountcontrol", "0") or 0) & UF_ACCOUNTDISABLE]
+            names = [one(e, "samaccountname") for e in entries]
+    except (DCError, totp.TotpError) as e:
+        print(f"havora-identity: {e}", file=sys.stderr)
+        return 1
+    failed = 0
+    targets = []
+    for name in names:
+        try:
+            entry, problem = user_entry(name, run)
+        except DCError as e:
+            print(f"havora-identity: DC nicht erreichbar: {e}", file=sys.stderr)
+            return 1
+        if problem:
+            print(f"havora-identity: {problem}", file=sys.stderr)
+            failed += 1
+            continue
+        info = factors.get(one(entry, "samaccountname").lower())
+        if info and (info.get("totp") or info.get("webauthn")):
+            if not force:
+                print(f"{one(entry, 'samaccountname')}: {replace_warning(one(entry, 'samaccountname'), info)}; "
+                      "unverändert (ersetzen mit --force)", file=out)
+                failed += 0 if all_users else 1
+                continue
+            targets.append((entry, "replace", info))
+        else:
+            targets.append((entry, "totp", info))
+    replacing = [one(e, "samaccountname") for e, mode, _ in targets if mode == "replace"]
+    if replacing and not confirm(f"Zweiten Faktor ersetzen für {', '.join(replacing)}? Die bisherige "
+                                 "Authenticator-App bzw. der Sicherheitsschlüssel gilt danach nicht mehr "
+                                 "für die Anmeldung mit TOTP.", yes):
+        print("Abgebrochen, nichts geändert.", file=sys.stderr)
+        return 1
+    for entry, mode, _ in targets:
+        name = one(entry, "samaccountname")
+        try:
+            provide(entry, factors, mode, run)
+        except totp.TotpError as e:
+            print(f"havora-identity: {e}", file=sys.stderr)
+            failed += 1
+            continue
+        print(f"{name}: TOTP {'ersetzt' if mode == 'replace' else 'vorab erzeugt'}. Einrichtungsblatt: "
+              f"havora-identity user sheet {name} -o /dev/shm/{name}.pdf", file=out)
+    return 1 if failed else 0
+
+
+def provision_answer_users(run=subprocess.run, out=None):
+    """Timer: TOTP für neue Nutzer der Antwortdatei (von havora angelegt, Erstpasswort gilt, ohne 2. Faktor).
+
+    Jedes Konto wird nur einmal betrachtet (Stand totp.json je Name und
+    whenCreated); was der Nutzer danach mit seinem zweiten Faktor macht,
+    bleibt unberührt.
+    """
+    out = out or sys.stdout
+    totp = totp_lib()
+    data = load_users()
+    if data is None:
+        print("TOTP-Erstausstattung: keine Nutzerliste, nichts zu tun", file=out)
+        return 0
+    seen = totp.load_state()
+    candidates = []
+    for user in data.get("users", []):
+        state = load_state(user["username"])
+        if state and state.get("created") and user["username"].lower() not in seen:
+            candidates.append((user["username"], state))
+    if not candidates:
+        return 0
+    try:
+        factors = totp.factors()
+        expression = "(&" + NORMAL_USER + "(|" + "".join(f"(sAMAccountName={n})" for n, _ in candidates) + "))"
+        entries = {one(e, "samaccountname", "").lower(): e for e in search(expression, *USER_ATTRS, run=run)}
+    except (DCError, totp.TotpError) as e:
+        print(f"TOTP-Erstausstattung später: {e}", file=out)
+        return 0
+    errors = 0
+    for name, state in candidates:
+        entry = entries.get(name.lower())
+        if entry is None or is_system(entry):
+            continue
+        name = one(entry, "samaccountname")
+        when = one(entry, "whencreated")
+        if int(one(entry, "useraccountcontrol", "0") or 0) & UF_ACCOUNTDISABLE:
+            continue
+        if not initial_valid(state, one(entry, "pwdlastset", "")):
+            totp.skip(name, when, "Erstpasswort schon geändert")
+            print(f"{name}: kein TOTP vorab (Erstpasswort schon geändert, Nutzer richtet ihn selbst ein)", file=out)
+            continue
+        info = factors.get(name.lower())
+        if info and (info.get("totp") or info.get("webauthn")):
+            totp.skip(name, when, "eigener zweiter Faktor")
+            print(f"{name}: kein TOTP vorab (hat schon einen zweiten Faktor)", file=out)
+            continue
+        try:
+            provide(entry, factors, "totp", run)
+        except totp.TotpError as e:
+            print(f"FEHLER {name}: {e}", file=out)
+            errors += 1
+            continue
+        print(f"{name}: TOTP vorab erzeugt (Einrichtungsblatt: havora-identity user sheet {name})", file=out)
+    return 1 if errors else 0
+
+
+def sheet_data(entry, uri, data, today):
+    """Angaben für eine Seite des Einrichtungsblatts."""
+    totp = totp_lib()
+    name = one(entry, "samaccountname")
+    user = next((u for u in data.get("users", []) if u["username"].lower() == name.lower()), None)
+    state = load_state(name)
+    current = one(entry, "pwdlastset", "")
+    password = None
+    if user and state and state.get("created") and initial_valid(state, current):
+        password = user["password"]
+    customer = data.get("customer") or "Havora Workspace"
+    parsed = totp.parse_uri(uri)
+    return {
+        "customer": data.get("customer"),
+        "display_name": (user or {}).get("display_name") or one(entry, "displayname") or name,
+        "account": name,
+        "email": (user or {}).get("email") or one(entry, "mail"),
+        "password": password,
+        "must_change": current == "0",
+        "sso_url": data["sso_url"],
+        "webmail_url": data.get("webmail_url"),
+        "locale": data.get("locale"),
+        "issuer": customer,
+        "totp": parsed,
+        "uri": totp.sheet_uri(parsed, customer, name),
+        "date": today.strftime("%d.%m.%Y" if (data.get("locale") or "de")[:2] == "de" else "%Y-%m-%d"),
+    }
+
+
+SHEET_WARNING = ("WARNUNG: Das PDF enthält Erstpasswort und TOTP-Schlüssel im Klartext. Drucken, dann die Datei "
+                 "löschen; nicht mailen, nicht in die Cloud legen. Das Blatt dem Nutzer persönlich übergeben.")
+
+
+def sheet(names, all_users=False, output=None, regenerate=False, yes=False, allow_zfs=False, logo=None,
+          run=subprocess.run, today=None):
+    """user sheet: Einrichtungsblatt als PDF nach stdout bzw. in eine neue Datei (0600)."""
+    if CORE not in sys.path:
+        sys.path.insert(1, CORE)
+    from havora import pdf
+    from havora.errors import HavoraError
+    import havora_sheet
+    totp = totp_lib()
+    try:
+        pdf.check_output(output, allow_zfs, "Das Einrichtungsblatt",
+                         f"havora-identity user sheet {' '.join(names) or '--all'}")
+    except HavoraError as e:
+        print(f"havora-identity: {e}", file=sys.stderr)
+        return 1
+    data = load_users()
+    if data is None:
+        print("havora-identity: keine Nutzerliste (havora apply ausgeführt?)", file=sys.stderr)
+        return 1
+    if all_users:
+        names = [u["username"] for u in data.get("users", [])]
+    try:
+        factors = totp.factors()
+    except totp.TotpError as e:
+        print(f"havora-identity: {e}", file=sys.stderr)
+        return 1
+    entries, failed = [], []
+    for name in dict.fromkeys(names):
+        try:
+            entry, problem = user_entry(name, run)
+        except DCError as e:
+            print(f"havora-identity: DC nicht erreichbar: {e}", file=sys.stderr)
+            return 1
+        if problem:
+            print(f"havora-identity: {problem}", file=sys.stderr)
+            failed.append(name)
+            continue
+        entries.append(entry)
+    if regenerate:
+        replacing = [one(e, "samaccountname") for e in entries
+                     if (factors.get(one(e, "samaccountname").lower()) or {}).get("totp")
+                     or (factors.get(one(e, "samaccountname").lower()) or {}).get("webauthn")]
+        if replacing and not confirm(f"Neuen TOTP-Schlüssel erzeugen für {', '.join(replacing)}? Die bisherige "
+                                     "Authenticator-App gilt danach nicht mehr.", yes):
+            print("Abgebrochen, nichts geändert.", file=sys.stderr)
+            return 1
+    today = today or datetime.date.today()
+    sheets = []
+    for entry in entries:
+        name = one(entry, "samaccountname")
+        try:
+            uri, problem = provide(entry, factors, "replace" if regenerate else "sheet", run)
+        except totp.TotpError as e:
+            uri, problem = None, str(e)
+        if problem:
+            print(f"havora-identity: {problem}", file=sys.stderr)
+            failed.append(name)
+            continue
+        sheets.append(sheet_data(entry, uri, data, today))
+    if not sheets:
+        return 1
+    logo_png = pdf.load_logo(logo, pdf.LOGO)
+    try:
+        pdf.write_output(output, havora_sheet.render(sheets, logo_png))
+    except OSError as e:
+        print(f"havora-identity: {output}: {e}", file=sys.stderr)
+        return 1
+    done = [s["account"] for s in sheets]
+    lines = [f"Einrichtungsblatt für {', '.join(done)}: {output or 'stdout'}.", SHEET_WARNING]
+    pending = [s["account"] for s in sheets if s["must_change"]]
+    if pending:
+        lines.append(f"Passwortwechsel ausstehend ({', '.join(pending)}): Das Erstpasswort gilt nur noch am "
+                     "Windows-Domänenrechner, die Anmeldeseite weist es ab. Ohne Domänenrechner braucht der "
+                     "Nutzer ein Mailprogramm mit Geräte-Passwort (havora-mail device-password) für den Link "
+                     "„Passwort zurücksetzen“, sonst vorher: havora-identity user must-change --undo NAME.")
+    without = [s["account"] for s in sheets if not s["password"]]
+    if without:
+        lines.append(f"Ohne Erstpasswort (schon geändert bzw. Konto nicht von havora): {', '.join(without)}.")
+    print("\n".join(lines), file=sys.stderr)
+    return 1 if failed else 0
 
 
 def main(argv=None):
@@ -326,8 +677,33 @@ def main(argv=None):
     m = usub.add_parser("must-change", help="Passwort bei der nächsten Anmeldung ändern (pwdLastSet=0)")
     m.add_argument("--undo", action="store_true", help="Zwang zum Wechsel wieder aufheben")
     m.add_argument("name", help="Nutzername (sAMAccountName)")
-    s = usub.add_parser("status", help="Nutzerkonten mit ausstehendem Wechsel und Erstpasswort anzeigen")
+    s = usub.add_parser("status", help="Nutzerkonten: Passwortwechsel, Erstpasswort, TOTP, Konto")
     s.add_argument("name", nargs="?", help="nur dieses Konto")
+    t = usub.add_parser("totp", help="TOTP-Schlüssel vorab in Authelia erzeugen (für das Einrichtungsblatt)",
+                        description="Erzeugt für Konten ohne zweiten Faktor einen TOTP-Schlüssel in Authelia. "
+                                    "Der Schlüssel erscheint nur auf dem Einrichtungsblatt (user sheet).")
+    tg = t.add_mutually_exclusive_group(required=True)
+    tg.add_argument("names", nargs="*", default=[], metavar="NAME", help="Nutzername(n) (sAMAccountName)")
+    tg.add_argument("--all", action="store_true", help="alle aktiven Nutzerkonten ohne zweiten Faktor")
+    tg.add_argument("--provision", action="store_true",
+                    help="nur neue Nutzer der Antwortdatei (Timer havora-identity-mfa-guard)")
+    t.add_argument("--force", action="store_true",
+                   help="vorhandenen zweiten Faktor ersetzen (mit Rückfrage; nicht mit --all)")
+    t.add_argument("--yes", action="store_true", help="Rückfrage bei --force mit ja beantworten")
+    sh = usub.add_parser("sheet", help="Einrichtungsblatt (PDF): Zugang, Erstpasswort, TOTP als QR-Code",
+                         description="Erzeugt den TOTP-Schlüssel, falls das Konto noch keinen zweiten Faktor hat, "
+                                     "bzw. liest den vorab erzeugten, solange er nie genutzt wurde. Das PDF geht "
+                                     "nach stdout (nicht ins Terminal) oder mit -o in eine neue Datei (0600), "
+                                     "nicht auf ZFS.")
+    shg = sh.add_mutually_exclusive_group(required=True)
+    shg.add_argument("names", nargs="*", default=[], metavar="NAME", help="Nutzername(n), je Nutzer eine Seite")
+    shg.add_argument("--all", action="store_true", help="alle Nutzer der Antwortdatei")
+    sh.add_argument("-o", "--output", metavar="DATEI", help="neue Datei (0600) statt stdout, z. B. /dev/shm/x.pdf")
+    sh.add_argument("--regenerate", action="store_true",
+                    help="neuen TOTP-Schlüssel erzeugen, auch wenn einer da ist (mit Rückfrage)")
+    sh.add_argument("--yes", action="store_true", help="Rückfrage bei --regenerate mit ja beantworten")
+    sh.add_argument("--allow-zfs", action="store_true", help="-o auf ZFS trotzdem erlauben")
+    sh.add_argument("--logo", help="PNG statt /usr/share/havora/branding/logo-druck.png")
     args = p.parse_args(argv)
     if os.geteuid() != 0:
         print("havora-identity: nur als root", file=sys.stderr)
@@ -336,6 +712,15 @@ def main(argv=None):
         return credentials(args.name)
     if args.action == "must-change":
         return must_change(args.name, undo=args.undo)
+    if args.action == "totp":
+        if args.force and args.all:
+            print("havora-identity: --force nur mit einzelnen Namen, nicht mit --all", file=sys.stderr)
+            return 2
+        return totp_command(args.names, all_users=args.all, force=args.force, provision=args.provision,
+                            yes=args.yes)
+    if args.action == "sheet":
+        return sheet(args.names, all_users=args.all, output=args.output, regenerate=args.regenerate, yes=args.yes,
+                     allow_zfs=args.allow_zfs, logo=args.logo)
     return status(args.name)
 
 
