@@ -139,7 +139,7 @@ import sys; sys.path.insert(0, \"/root\")
 import importlib.util as u
 s = u.spec_from_file_location(\"e\", \"/root/identity-e2e.py\"); e = u.module_from_spec(s); s.loader.exec_module(e)
 x = e.login(\"e2e-bert\"); x.api(\"POST\", \"/api/user/session/elevation\")
-' && sleep 2 && grep -q 'ONE-TIME CODE' /srv/hv/identity/authelia/notification.txt"
+' && sleep 2 && grep -q 'Bestätigungscode' /srv/hv/identity/authelia/notification.txt"
 sut "install -m 0600 /root/havora.yaml.mit-relay /var/lib/havora/havora.yaml"
 check "Relay wieder eingetragen, apply, Status ohne WARN" sut "havora apply && ! /usr/lib/check_mk_agent/local/havora | grep -E '^[123] '"
 

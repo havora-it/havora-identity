@@ -1,0 +1,40 @@
+{#- Link per Mail; in Authelia 4.39 nur für "Passwort vergessen?" -#}
+{%- from 'authelia/mail/macros.j2' import go, customer with context -%}
+{{ go('if eq .Title "Reset your password"') -}}
+{{ customer() }}: Passwort zurücksetzen
+
+Hallo {{ go('.DisplayName') }},
+
+für Ihr Benutzerkonto wurde angefordert, das Passwort zurückzusetzen.
+Über diesen Link legen Sie ein neues Passwort fest:
+
+{{ go('.LinkURL') }}
+
+Der Link ist 15 Minuten gültig und nur einmal nutzbar. Ihr zweiter
+Faktor (Authenticator-App oder Sicherheitsschlüssel) bleibt unverändert;
+nach dem Zurücksetzen melden Sie sich mit dem neuen Passwort und dem
+zweiten Faktor an.
+
+Sie haben das nicht angefordert? Dann ignorieren Sie diese Mail, Ihr
+Passwort bleibt unverändert. Mit diesem Link machen Sie den Link sofort
+ungültig:
+{{ go('else') }}
+{{ customer() }}: Bestätigung
+
+Hallo {{ go('.DisplayName') }},
+
+für Ihr Benutzerkonto wurde eine Aktion angefordert ({{ go('.Title') }}).
+Zum Bestätigen öffnen Sie diesen Link:
+
+{{ go('.LinkURL') }}
+
+Sie haben das nicht angefordert? Dann machen Sie den Link über diesen
+Link ungültig und informieren Sie Ihren Administrator:
+{{ go('end') }}
+{{ go('.RevocationLinkURL') }}
+
+Angefordert von der IP-Adresse {{ go('.RemoteIP') }}.
+
+-- 
+Diese Nachricht hat die Anmeldung von {{ customer() }} ({{ hostname('sso') }})
+automatisch verschickt. Bitte antworten Sie nicht darauf.

@@ -7,9 +7,10 @@ Die Liste rendert havora apply nach /srv/hv/identity/users.json (0600, mit
 den Erstpasswörtern aus den Secrets user_<name>).
 
 Die Antwortdatei ist nur der Startbestand, das AD ist führend:
-- Fehlt ein Konto, wird es angelegt (CN = Nutzername, Erstpasswort, kein
-  Zwang zum Wechsel: Authelia meldet Konten mit pwdLastSet=0 nicht an; der
-  Nutzer ändert sein Passwort selbst in Authelia).
+- Fehlt ein Konto, wird es angelegt (CN = Nutzername, Erstpasswort). Den
+  Zwang zum Wechsel bei der ersten Anmeldung (pwdLastSet=0) setzt es nur
+  mit must_change_password; sonst setzt ihn der Admin nach der Einrichtung
+  der Geräte mit havora-identity user must-change.
 - Vor-, Nachname, Anzeigename und Mail werden gesetzt, wenn sich der Wert in
   der Antwortdatei geändert hat (oder beim ersten Abgleich abweicht). Was im
   AD geändert wurde, bleibt, solange die Antwortdatei gleich bleibt.
@@ -94,6 +95,10 @@ class SamAD:
 
 
 MIN_LENGTH = 12
+# Admin-Gruppen, die man in der Antwortdatei nennen kann (Hinweis bei
+# must_change_password; vollständig prüft scripts/reset-acl)
+PROTECTED_GROUPS = {"domain admins", "enterprise admins", "schema admins", "administrators", "account operators",
+                    "server operators", "backup operators", "print operators"}
 
 
 def policy_problem(password):
@@ -141,8 +146,17 @@ def sync_user(ad, user):
             raise ValueError(f"Erstpasswort (Secret user_{name}) {problem}, Konto nicht angelegt")
         ad.create(user, user["password"])
         current = ad.user(name)
-        state = {"created": True, "applied": {}, "groups": [], "pwdLastSet": current.get("pwdLastSet")}
         log(f"{name}: angelegt (Erstpasswort aus dem Secret user_{name})")
+        if user.get("must_change_password"):
+            ad.set(current["dn"], "pwdLastSet", "0")
+            current = ad.user(name)
+            log(f"{name}: Passwortwechsel bei der ersten Anmeldung gesetzt (must_change_password)")
+            if PROTECTED_GROUPS & {g.lower() for g in user["groups"]}:
+                log(f"{name}: Hinweis: Admins ändern ein abgelaufenes Passwort nicht über die Anmeldeseite, "
+                    "nur an einem Windows-Domänenrechner oder per samba-tool user setpassword")
+        # Gilt das Erstpasswort noch? Solange pwdLastSet diesen Wert hat
+        # (havora-identity credentials, user must-change führt ihn mit)
+        state = {"created": True, "applied": {}, "groups": [], "pwdLastSet": current.get("pwdLastSet")}
         changes += 1
     elif state is None:
         # Konto bestand schon (von Hand angelegt): kein Erstpasswort

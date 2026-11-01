@@ -288,7 +288,8 @@ def test_smtp(encryption, address):
     assert smtp["address"] == address
     assert smtp["password"] == "geheim-smtp_password"
     assert smtp["sender"] == "Anmeldung <sso@muster.de>"
-    assert smtp["subject"] == "[Muster & Söhne] {title}"
+    # Deutsch (Standard customer.locale de_DE): fester Betreff, Authelia setzt {title} englisch ein
+    assert smtp["subject"] == "[Muster & Söhne] Ihr Benutzerkonto"
     assert ("tls" in smtp) == (encryption != "none")
     assert smtp.get("disable_require_tls", False) == (encryption == "none")
 
@@ -392,6 +393,65 @@ def test_users_filter_without_service_accounts():
     assert f.startswith("(&(|({username_attribute}={input})({mail_attribute}={input}))(sAMAccountType=805306368)")
     assert f.endswith("(!(memberOf=CN=havora-service-accounts,CN=Users,DC=ad,DC=muster,DC=de)))")
     assert f.count("(") == f.count(")")
+    # Konten mit Passwortwechsel (pwdLastSet=0) findet "Passwort vergessen?"
+    # (Anmelden scheitert am Bind, Fehler 773)
+    assert "pwdLastSet" not in f
+
+
+MAILS = [(t, e) for t in ("Event", "IdentityVerificationJWT", "IdentityVerificationOTC") for e in ("html", "txt")]
+GO_FIELDS = {"Event": [".DisplayName", ".Title", ".RemoteIP", '.Details "Action"'],
+             "IdentityVerificationJWT": [".DisplayName", ".LinkURL", ".RevocationLinkURL", ".RemoteIP"],
+             "IdentityVerificationOTC": [".DisplayName", ".OneTimeCode", ".RevocationLinkURL", ".RemoteIP"]}
+
+
+def go_balanced(text):
+    """Go-Template grob prüfen: jedes if/with/range hat sein end, keine Jinja-Reste."""
+    actions = re.findall(r"\{\{-?\s*(.*?)\s*-?\}\}", text)
+    opened = sum(1 for a in actions if re.match(r"(if|with|range)\b", a))
+    closed = sum(1 for a in actions if a == "end")
+    return opened == closed and "{%" not in text and "{#" not in text
+
+
+@pytest.mark.parametrize("template, ext", MAILS)
+@pytest.mark.parametrize("locale, words", [("de_DE", ("Hallo", "Diese Nachricht hat die Anmeldung von")),
+                                           ("de_AT", ("Hallo", "Diese Nachricht")),
+                                           ("en_GB", ("Hello", "This message was sent automatically")),
+                                           ("fr_FR", ("Hello", "This message"))])
+def test_mail_templates(template, ext, locale, words):
+    """Mail-Vorlagen: Sprache aus customer.locale (de, sonst en), Kundenname statt Authelia-Branding."""
+    entry = next(e for e in META["files"] if e["template"] == f"authelia/mail/{template}.{ext}.j2")
+    assert entry["dest"] == f"{{{{ home }}}}/authelia/templates/{template}.{ext}"
+    assert entry["reload"] == ["havora-identity-authelia.service"] and entry["restart"] is True
+    config = copy.deepcopy(CONFIG)
+    config["customer"]["locale"] = locale
+    text = render(f"authelia/mail/{template}.{ext}.j2", config)
+    for word in words:
+        assert word in text
+    assert "Authelia" not in text and "authelia.com" not in text
+    # Kundenname als Go-Zeichenkette (Authelia maskiert ihn im HTML)
+    assert '{{ "Muster \\u0026 S\\u00f6hne" }}' in text and "sso.muster.de" in text
+    for field in GO_FIELDS[template]:
+        assert field in text
+    assert go_balanced(text)
+    if ext == "html":
+        assert text.startswith("<!DOCTYPE html>") and text.rstrip().endswith("</html>")
+        assert 'src="https://sso.muster.de/static/media/logo.png"' in text and "#1E3A5F" in text
+    if template == "IdentityVerificationOTC" and ext == "txt":
+        # Code zwischen Strichlinien (so liest ihn auch der E2E-Test)
+        assert re.search(r"-{20,}\s+\{\{ \.OneTimeCode \}\}\s+-{20,}", text)
+
+
+def test_mail_config_and_assets():
+    c = authelia()
+    assert c["notifier"]["template_path"] == "/config/templates"
+    assert c["server"]["asset_path"] == "/havora/assets/"
+    container = render("havora-identity-authelia.container", quadlet=True)
+    assert "Volume=/usr/share/havora/modules/identity/assets:/havora/assets:ro" in container
+    assert (MODULE / "assets/logo.png").read_bytes()[:4] == b"\x89PNG"
+    assert (MODULE / "assets/favicon.ico").is_file()
+    config = copy.deepcopy(CONFIG)
+    config["customer"]["locale"] = "en_US"
+    assert authelia(config)["notifier"]["smtp"]["subject"] == "[Muster & Söhne] {title}"
 
 
 def test_ldap_accounts_file():
@@ -559,15 +619,17 @@ def test_users_file():
         {"username": "anna.muster", "given_name": "Anna", "surname": "Müller-Lüdenscheidt",
          "display_name": "Dr. Anna <Müller>", "email": "anna@muster.de", "admin": True,
          "groups": ["Buchhaltung", "Domain Admins"]},
-        {"username": "ben", "given_name": "Ben", "surname": "B", "display_name": "Ben B", "email": "ben@muster.de"},
+        {"username": "ben", "given_name": "Ben", "surname": "B", "display_name": "Ben B", "email": "ben@muster.de",
+         "must_change_password": True},
     ])
     data = json.loads(render("users.json.j2", config))
     assert data["sso_url"] == "https://sso.muster.de"
     anna, ben = data["users"]
     assert anna == {"username": "anna.muster", "given_name": "Anna", "surname": "Müller-Lüdenscheidt",
                     "display_name": "Dr. Anna <Müller>", "email": "anna@muster.de",
-                    "groups": ["Buchhaltung", "Domain Admins"], "password": "geheim-user_anna.muster"}
-    assert ben["groups"] == [] and ben["password"] == "geheim-user_ben"
+                    "groups": ["Buchhaltung", "Domain Admins"], "must_change_password": False,
+                    "password": "geheim-user_anna.muster"}
+    assert ben["groups"] == [] and ben["password"] == "geheim-user_ben" and ben["must_change_password"] is True
     quadlet = render("havora-identity-samba-accounts.container", quadlet=True)
     assert "Volume=%h/users.json:/etc/havora/users.json:ro" in quadlet
     assert "Volume=/usr/share/havora/modules/identity/scripts/users:/usr/local/sbin/havora-users:ro" in quadlet

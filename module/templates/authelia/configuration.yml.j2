@@ -13,6 +13,10 @@ default_2fa_method: totp
 
 server:
   address: tcp://:9091/
+  # Logo (Bildmarke von Havora als App-Icon) und Favicon für die
+  # Anmeldeseite, auch als Logo in den Mails (/static/media/logo.png);
+  # aus dem Paket (module/assets), schreibgeschützt eingehängt
+  asset_path: /havora/assets/
   endpoints:
     authz:
       forward-auth:
@@ -82,8 +86,12 @@ authentication_backend:
     # Vorgabe von Authelia für activedirectory, ohne Dienstkonten (Gruppe
     # havora-service-accounts: havora-authelia, havora-ldap-*). Sie melden
     # sich nur per LDAP an, nie an Authelia, und finden auch "Passwort
-    # vergessen" nicht
-    users_filter: '(&(|({username_attribute}={input})({mail_attribute}={input}))(sAMAccountType=805306368)(!(userAccountControl:1.2.840.113556.1.4.803:=2))(!(pwdLastSet=0))(|(!(accountExpires=*))(accountExpires=0)(accountExpires>={date-time:microsoft-nt}))(!(memberOf=CN=havora-service-accounts,CN=Users,{{ base_dn }})))'
+    # vergessen" nicht. Anders als die Vorgabe mit Konten, die ihr Passwort
+    # bei der nächsten Anmeldung ändern müssen (pwdLastSet=0, havora-identity
+    # user must-change): Anmelden können sie sich trotzdem nicht (das AD
+    # weist den Bind ab, Fehler 773), aber "Passwort vergessen?" findet sie,
+    # und das Zurücksetzen hebt den Zwang auf
+    users_filter: '(&(|({username_attribute}={input})({mail_attribute}={input}))(sAMAccountType=805306368)(!(userAccountControl:1.2.840.113556.1.4.803:=2))(|(!(accountExpires=*))(accountExpires=0)(accountExpires>={date-time:microsoft-nt}))(!(memberOf=CN=havora-service-accounts,CN=Users,{{ base_dn }})))'
     attributes:
       extra:
         # Erstellzeit des AD-Kontos (systemOnly, nie änderbar): mit dem
@@ -128,6 +136,9 @@ storage:
 notifier:
   # Ein nicht erreichbares Relay soll die Anmeldung nicht verhindern
   disable_startup_check: true
+  # Eigene Mail-Vorlagen in der Sprache aus customer.locale
+  # (templates/authelia/mail)
+  template_path: /config/templates
 {#- smtp() (havora-core >= 0.13.2): mit havora-mail über Stalwart (Konto
     havora-smtp-identity, 127.0.0.1), sonst direkt über den Abschnitt smtp -#}
 {%- set relay = smtp() %}
@@ -143,7 +154,13 @@ notifier:
 {%- endif %}
     sender: {{ relay.sender | tojson }}
     identifier: {{ sso }}
+{%- if (config.customer.locale | default('de_DE'))[:2] == 'de' %}
+    # Den Titel ({title}) setzt Authelia englisch ein, deshalb ein fester
+    # Betreff; worum es geht, steht in der Mail
+    subject: {{ ('[' ~ config.customer.name ~ '] Ihr Benutzerkonto') | tojson }}
+{%- else %}
     subject: {{ ('[' ~ config.customer.name ~ '] {title}') | tojson }}
+{%- endif %}
 {%- if relay.encryption == 'none' %}
     # Ohne Pflicht zu TLS; bietet das Relay STARTTLS an, wird es genutzt
     disable_require_tls: true

@@ -4,6 +4,13 @@ havora-identity \- Werkzeuge des Verzeichnisdienstes von Havora Workspace
 .SH ÜBERSICHT
 .B havora-identity credentials
 .I name
+.br
+.B havora-identity user must-change
+.RB [ \-\-undo ]
+.I name
+.br
+.B havora-identity user status
+.RI [ name ]
 .SH BESCHREIBUNG
 .B credentials
 gibt die Erstzugangsdaten eines Nutzers aus dem Abschnitt \fBusers\fR der
@@ -13,17 +20,40 @@ Hat der Nutzer sein Passwort seit der Einrichtung geändert (pwdLastSet im
 AD), meldet der Befehl das und gibt kein Passwort aus.
 Ebenso bei Konten, die schon vor havora bestanden: Sie haben kein
 Erstpasswort.
+Ist der Passwortwechsel bei der nächsten Anmeldung gesetzt, sagt die Ausgabe
+das (Wechsel ausstehend).
 .PP
-Nur root. Das Passwort steht nur auf der Standardausgabe, nie im Journal.
+.B user must-change
+setzt für ein Konto im AD „Benutzer muss Kennwort bei der nächsten Anmeldung
+ändern“ (pwdLastSet=0), wie im AD-Betrieb üblich: Der Admin richtet mit dem
+Erstpasswort die Geräte des Nutzers ein und erzwingt danach den Wechsel.
+Am Windows-Domänenrechner verlangt Windows bei der nächsten Anmeldung ein
+neues Passwort. Ohne Domänenrechner nimmt die Anmeldeseite (Authelia) das
+alte Passwort nicht mehr an; der Nutzer setzt es über „Passwort zurücksetzen?“
+neu (Link per Mail), das hebt den Zwang auf. Admins sind davon ausgenommen
+(Warnung); Dienstkonten und Konten mit „Kennwort läuft nie ab“ weist der
+Befehl ab.
+.B \-\-undo
+hebt den Zwang wieder auf (pwdLastSet=\-1, also jetzt). Beide führen den Stand
+des Erstpassworts mit, damit
+.B credentials
+es weiter ausgibt.
+.PP
+.B user status
+zeigt alle Nutzerkonten im AD (ohne Dienstkonten) mit ausstehendem
+Passwortwechsel, ob das Erstpasswort aus der Antwortdatei noch gilt, und ob
+das Konto deaktiviert ist.
+.PP
+Nur root. Passwörter stehen nur auf der Standardausgabe, nie im Journal.
 .SH EXIT-STATUS
-0 bei Ausgabe der Zugangsdaten, sonst 1.
+0 bei Erfolg, sonst 1.
 .SH DATEIEN
 .TP
 .I /srv/hv/identity/users.json
 Nutzer der Antwortdatei mit Erstpasswort (0600, von havora apply)
 .TP
 .I /srv/hv/identity/lib/private/havora-users/
-Stand des Abgleichs je Nutzer
+Stand des Abgleichs je Nutzer (pwdLastSet, solange das Erstpasswort gilt)
 .SH SIEHE AUCH
 .BR havora (8),
 .BR havora-samba-exec (8)

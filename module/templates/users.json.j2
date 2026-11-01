@@ -1,7 +1,8 @@
 {#- Nutzer aus der Antwortdatei (Abschnitt users) für scripts/users im
     Container havora-identity-samba-accounts und für
     havora-identity credentials. Enthält die Erstpasswörter (Secrets
-    user_<name>, 0600). admin: true heißt Mitglied von Domain Admins. -#}
+    user_<name>, 0600). admin: true heißt Mitglied von Domain Admins;
+    must_change_password: Wechsel bei der ersten Anmeldung (nur beim Anlegen). -#}
 {%- set ns = namespace(users=[]) -%}
 {%- for u in config.users -%}
 {%- set groups = (u.get('groups') or []) + (['Domain Admins'] if u.get('admin') else []) -%}
@@ -12,6 +13,7 @@
   "display_name": u.display_name,
   "email": u.email,
   "groups": groups | unique | list,
+  "must_change_password": u.get('must_change_password', false),
   "password": secret('user_' ~ u.username)
 }] -%}
 {%- endfor -%}

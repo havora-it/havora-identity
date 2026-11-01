@@ -1,0 +1,21 @@
+{#- Hinweis auf ein Ereignis: Passwort geändert bzw. zurückgesetzt, zweiter
+    Faktor hinzugefügt bzw. entfernt (Titel und Details von Authelia 4.39) -#}
+{%- from 'authelia/mail/macros.j2' import customer with context -%}
+{{ customer() }}: Änderung an Ihrem Benutzerkonto
+{% raw %}
+Hallo {{ .DisplayName }},
+
+{{ if eq .Title "Password changed successfully" }}{{ if eq (index .Details "Action") "Password Reset" }}Ihr Passwort wurde zurückgesetzt.{{ else }}Ihr Passwort wurde geändert.{{ end }}{{ else if eq .Title "Second Factor Method Added" }}Ihrem Konto wurde ein zweiter Faktor hinzugefügt.{{ else if eq .Title "Second Factor Method Removed" }}Von Ihrem Konto wurde ein zweiter Faktor entfernt.{{ else }}An Ihrem Konto wurde etwas geändert: {{ .Title }}{{ end }}
+{{ if or (eq .Title "Second Factor Method Added") (eq .Title "Second Factor Method Removed") }}
+Art: {{ if eq (index .Details "Category") "One-Time Password" }}Authenticator-App (Einmalcode){{ else if eq (index .Details "Category") "WebAuthn Credential" }}Sicherheitsschlüssel bzw. Passkey{{ else }}{{ index .Details "Category" }}{{ end }}{{ with index .Details "Description" }} „{{ . }}“{{ end }}
+{{ end }}
+Wenn Sie das selbst waren, ist nichts weiter zu tun.
+
+Sie waren das nicht? Dann wenden Sie sich bitte sofort an Ihren
+Administrator.
+
+Ausgelöst von der IP-Adresse {{ .RemoteIP }}.
+{% endraw %}
+-- 
+Diese Nachricht hat die Anmeldung von {{ customer() }} ({{ hostname('sso') }})
+automatisch verschickt. Bitte antworten Sie nicht darauf.
