@@ -1,3 +1,12 @@
+havora-identity (0.18.0) unstable; urgency=medium
+
+  * Samba nur über die internen Netzwerkkarten: Mit access.internal_interfaces
+    (havora-core >= 0.21.0) leitet nftables Samba nur von diesen Karten und
+    wg0 auf die Dienst-Adresse (die liegt dann auf der ersten dieser Karten),
+    nicht mehr anhand privater Absenderadressen; ohne die Angabe wie bisher.
+
+ -- Spille IT Solutions <noreply@havora-it.de>  Mon, 02 Nov 2026 09:00:00 +0100
+
 havora-identity (0.16.0) unstable; urgency=medium
 
   * Checkliste der Ersteinrichtung (havora checklist, Anmeldemeldung, ab
