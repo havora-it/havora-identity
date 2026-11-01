@@ -1,3 +1,23 @@
+havora-identity (0.15.0) unstable; urgency=medium
+
+  * TOTP-Erstausstattung (Entscheidung Thorsten 2026-11-01): havora erzeugt
+    den TOTP-Schlüssel neuer Nutzer selbst in Authelia (authelia storage
+    user totp generate). Automatisch für neue Nutzer der Antwortdatei
+    (user totp --provision im Timer havora-identity-mfa-guard), auf Befehl
+    mit havora-identity user totp NAME|--all. Ein vorhandener zweiter
+    Faktor wird nie überschrieben, außer mit --force und Rückfrage.
+  * havora-identity user sheet: Einrichtungsblatt als PDF (je Nutzer eine
+    Seite) mit Kundenname, Anmeldung bzw. Webmail, Benutzername,
+    Erstpasswort, TOTP als QR-Code und Text, Kurzanleitung und Hinweis zur
+    Vertraulichkeit; Sprache aus customer.locale, Drucklogo aus
+    havora-branding. PDF mit havora.pdf aus havora-core 0.17.0, nach stdout
+    bzw. in eine neue Datei mit 0600. Erneut druckbar, solange der TOTP
+    nie genutzt wurde, sonst --regenerate.
+  * user status: Spalte TOTP (vorab-ungenutzt, vorab-genutzt, eigenes).
+  * credentials verweist für den zweiten Faktor auf das Einrichtungsblatt.
+  * users.json mit Kundenname, Sprache und Webmail-Adresse.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Sun, 01 Nov 2026 23:55:00 +0100
 havora-identity (0.14.1) unstable; urgency=medium
 
   * Logo und Favicon von Authelia aus havora-branding

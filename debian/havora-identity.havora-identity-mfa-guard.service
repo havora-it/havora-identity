@@ -1,11 +1,14 @@
 [Unit]
-Description=Havora Workspace: zweiten Faktor nie an ein neues AD-Konto mit altem Namen vererben
+Description=Havora Workspace: zweiter Faktor (nie an ein neues AD-Konto vererben, TOTP-Erstausstattung)
 After=havora-unlock.service
 ConditionPathIsMountPoint=/srv/hv/identity
 
 [Service]
 Type=oneshot
 ExecStart=/usr/share/havora/modules/identity/scripts/mfa-guard
+# TOTP für neue Nutzer der Antwortdatei vorab erzeugen (Einrichtungsblatt);
+# der Schlüssel erscheint dabei nie im Journal
+ExecStart=/usr/sbin/havora-identity user totp --provision
 StateDirectory=havora-identity
 StateDirectoryMode=0700
 TimeoutStartSec=600

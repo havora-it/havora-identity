@@ -1,8 +1,10 @@
 {#- Nutzer aus der Antwortdatei (Abschnitt users) für scripts/users im
     Container havora-identity-samba-accounts und für
-    havora-identity credentials. Enthält die Erstpasswörter (Secrets
-    user_<name>, 0600). admin: true heißt Mitglied von Domain Admins;
-    must_change_password: Wechsel bei der ersten Anmeldung (nur beim Anlegen). -#}
+    havora-identity credentials bzw. user sheet. Enthält die Erstpasswörter
+    (Secrets user_<name>, 0600). admin: true heißt Mitglied von Domain
+    Admins; must_change_password: Wechsel bei der ersten Anmeldung (nur beim
+    Anlegen). customer, locale und webmail_url (nur mit havora-mail) für
+    das Einrichtungsblatt. -#}
 {%- set ns = namespace(users=[]) -%}
 {%- for u in config.users -%}
 {%- set groups = (u.get('groups') or []) + (['Domain Admins'] if u.get('admin') else []) -%}
@@ -20,5 +22,8 @@
 {{ {
   "comment": "Von havora verwaltet (havora-identity) - nicht von Hand ändern.",
   "sso_url": "https://" ~ hostname('sso'),
+  "webmail_url": ("https://" ~ hostname('webmail')) if config.mail is defined else none,
+  "customer": config.customer.name,
+  "locale": config.customer.locale | default('de_DE'),
   "users": ns.users
 } | tojson(indent=2) }}

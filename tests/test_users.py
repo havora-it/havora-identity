@@ -266,7 +266,7 @@ def test_must_change_again_after_own_password(tmp_path, monkeypatch):
     tool.must_change("anna", run=dc, acl_run=no_acl, out=io.StringIO())
     out = io.StringIO()
     tool.status(run=dc, out=out)
-    assert out.getvalue().splitlines()[1].split() == ["anna", "ausstehend", "geändert", "aktiv"]
+    assert out.getvalue().splitlines()[1].split() == ["anna", "ausstehend", "geändert", "?", "aktiv"]
     assert tool.credentials("anna", dc, io.StringIO()) == 1
     tool.must_change("anna", undo=True, run=dc, acl_run=no_acl, out=io.StringIO())
     assert tool.credentials("anna", dc, io.StringIO()) == 1
@@ -304,7 +304,8 @@ def test_status(tmp_path, monkeypatch):
     out = io.StringIO()
     assert tool.status(run=dc, out=out) == 0
     lines = out.getvalue().splitlines()
-    assert lines[0].split() == ["NUTZER", "PASSWORTWECHSEL", "ERSTPASSWORT", "KONTO"]
-    assert lines[1].split() == ["anna", "ausstehend", "geändert", "aktiv"]
-    assert lines[2].split() == ["ben", "-", "-", "deaktiviert"] and len(lines) == 3
+    # TOTP ?: ohne Datenbank von Authelia (Spalte im Einzelnen: test_totp_sheet.py)
+    assert lines[0].split() == ["NUTZER", "PASSWORTWECHSEL", "ERSTPASSWORT", "TOTP", "KONTO"]
+    assert lines[1].split() == ["anna", "ausstehend", "geändert", "?", "aktiv"]
+    assert lines[2].split() == ["ben", "-", "-", "?", "deaktiviert"] and len(lines) == 3
     assert tool.status("fehlt", run=FakeDC(), out=io.StringIO()) == 1
