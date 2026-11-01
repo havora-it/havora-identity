@@ -93,6 +93,20 @@ class SamAD:
         self.db.add_remove_group_members(group, [name], add_members_operation=True)
 
 
+MIN_LENGTH = 12
+
+
+def policy_problem(password):
+    """Verstoß gegen die Passwortrichtlinie (scripts/password-policy) als Text, sonst None."""
+    if len(password) < MIN_LENGTH:
+        return f"kürzer als {MIN_LENGTH} Zeichen"
+    classes = sum((any(c.islower() for c in password), any(c.isupper() for c in password),
+                   any(c.isdigit() for c in password), any(not c.isalnum() for c in password)))
+    if classes < 3:
+        return "nicht komplex genug (drei von: Klein-, Großbuchstaben, Ziffern, Sonderzeichen)"
+    return None
+
+
 def load_state(name):
     try:
         return json.loads((STATE / f"{name}.json").read_text())
@@ -122,6 +136,9 @@ def sync_user(ad, user):
         if state is not None and state.get("created"):
             log(f"{name}: im AD gelöscht, wird nicht neu angelegt (das AD ist führend)")
             return 0
+        problem = policy_problem(user["password"])
+        if problem:
+            raise ValueError(f"Erstpasswort (Secret user_{name}) {problem}, Konto nicht angelegt")
         ad.create(user, user["password"])
         current = ad.user(name)
         state = {"created": True, "applied": {}, "groups": [], "pwdLastSet": current.get("pwdLastSet")}

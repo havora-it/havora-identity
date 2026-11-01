@@ -235,6 +235,43 @@ def test_reset_acl_runs_before_authelia():
     assert "--name=havora-identity-reset-acl --no-enable" in (debian / "rules").read_text()
 
 
+def test_password_policy_and_old_password():
+    """Richtlinie vor Konten und Nutzern und alle 5 min; altes Passwort sofort ungültig (Thorsten 2026-11-01)."""
+    accounts = (MODULE / "scripts" / "accounts").read_text()
+    assert accounts.index("havora-password-policy") < accounts.index("account havora-authelia")
+    quadlet = render("havora-identity-samba-accounts.container", quadlet=True)
+    assert ("Volume=/usr/share/havora/modules/identity/scripts/password-policy:/usr/local/sbin/havora-password-policy:ro"
+            in quadlet.splitlines())
+    service = (MODULE.parent / "debian" / "havora-identity.havora-identity-reset-acl.service").read_text()
+    assert "ExecStart=/usr/share/havora/modules/identity/scripts/password-policy" in service
+    assert re.search(r"^\s*old password allowed period = 0$", render("smb.conf.j2"), re.MULTILINE)
+
+
+def test_password_policy_script(tmp_path):
+    """Setzt nur Abweichungen; zweiter Lauf ändert nichts."""
+    import os
+    import subprocess
+    show = tmp_path / "show"
+    show.write_text("Password complexity: on\nPassword history length: 24\nMinimum password length: 7\n"
+                    "Minimum password age (days): 1\nMaximum password age (days): 42\n"
+                    "Account lockout threshold (attempts): 0\n")
+    log = tmp_path / "log"
+    tool = tmp_path / "samba-tool"
+    tool.write_text(f"#!/bin/sh\nif [ \"$3\" = show ]; then cat {show}; else echo \"$@\" >>{log}; fi\n")
+    tool.chmod(0o755)
+    env = dict(os.environ, PATH=f"{tmp_path}:{os.environ['PATH']}")
+    script = str(MODULE / "scripts" / "password-policy")
+    out = subprocess.run(["sh", script], env=env, capture_output=True, text=True, check=True).stdout
+    assert out.strip() == ("Passwortrichtlinie gesetzt: --history-length=0 --max-pwd-age=0 --min-pwd-age=0 "
+                           "--min-pwd-length=12")
+    assert "lockout" not in log.read_text()
+    show.write_text("Password complexity: on\nPassword history length: 0\nMinimum password length: 12\n"
+                    "Minimum password age (days): 0\nMaximum password age (days): 0\n")
+    log.unlink()
+    out = subprocess.run(["sh", script], env=env, capture_output=True, text=True, check=True).stdout
+    assert out.strip() == "Passwortrichtlinie aktuell" and not log.exists()
+
+
 def test_authelia_hostnames_override():
     config = copy.deepcopy(CONFIG)
     config["domain"]["hostnames"] = {"sso": "login", "admin": "verwaltung"}

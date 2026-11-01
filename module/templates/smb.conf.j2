@@ -32,6 +32,11 @@
 	# LDAP (Abschnitt 5): Simple Bind nur über TLS
 	ldap server require strong auth = yes
 
+	# Altes Passwort nach Änderung bzw. Reset sofort ungültig (Vorgabe: noch
+	# 60 min für NTLM und LDAP-Simple-Bind; Kerberos betrifft das nicht).
+	# Entscheidung Thorsten 2026-11-01
+	old password allowed period = 0
+
 	# Kein Druckdienst auf dem DC
 	load printers = no
 	printing = bsd
