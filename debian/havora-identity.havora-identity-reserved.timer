@@ -1,0 +1,11 @@
+[Unit]
+Description=Havora Workspace: reservierte Namen im AD prüfen (alle 15 min)
+
+[Timer]
+OnActiveSec=2min
+OnBootSec=4min
+OnUnitActiveSec=15min
+Unit=havora-identity-reserved.service
+
+[Install]
+WantedBy=timers.target

@@ -81,6 +81,24 @@ def smtp_helper(config, module):
     return smtp
 
 
+# Reservierte Namen wie havora-core 0.23.0 (havora.render.ldap_user_filter,
+# reserved, reserved_accounts)
+RESERVED = {"prefixes": ["havora-"], "names": ["havora"], "ou": "Havora-System"}
+RESERVED_ACCOUNTS = [{"name": "havora-admin", "module": "mail", "kind": "lokal"},
+                     {"name": "havora-smtp-identity", "module": "identity", "kind": "smtp"}]
+
+
+def ldap_user_filter(allow=()):
+    parts = []
+    for v in RESERVED["prefixes"]:
+        parts += [f"(sAMAccountName={v}*)", f"(userPrincipalName={v}*)", f"(mail={v}*)", f"(proxyAddresses=smtp:{v}*)"]
+    for v in RESERVED["names"]:
+        parts += [f"(sAMAccountName={v})", f"(userPrincipalName={v}@*)", f"(mail={v}@*)",
+                  f"(proxyAddresses=smtp:{v}@*)"]
+    clause = "(!(|" + "".join(parts) + "))"
+    return "(|" + "".join(f"(sAMAccountName={a})" for a in allow) + clause + ")" if allow else clause
+
+
 def env(directory, config, clients, accounts=ACCOUNTS):
     def hostname(name):
         return f"{config['domain']['hostnames'].get(name, name)}.{config['domain']['primary']}"
@@ -92,7 +110,8 @@ def env(directory, config, clients, accounts=ACCOUNTS):
     e.filters["pbkdf2_sha512"] = lambda v: f"$pbkdf2-sha512$310000$salz${v}"
     e.globals.update(config=config, facts=FACTS, module=META, home="/srv/hv/identity", hostname=hostname,
                      secret=lambda name: f"geheim-{name}", oidc_clients=clients, ldap_accounts=accounts,
-                     smtp=smtp_helper(config, "identity"), smtp_local=lambda: "mail" in config)
+                     smtp=smtp_helper(config, "identity"), smtp_local=lambda: "mail" in config,
+                     reserved=RESERVED, reserved_accounts=RESERVED_ACCOUNTS, ldap_user_filter=ldap_user_filter)
     return e
 
 
@@ -408,7 +427,8 @@ def test_users_filter_without_service_accounts():
     """Dienstkonten (havora-authelia, havora-ldap-*) melden sich nie an Authelia an."""
     f = authelia()["authentication_backend"]["ldap"]["users_filter"]
     assert f.startswith("(&(|({username_attribute}={input})({mail_attribute}={input}))(sAMAccountType=805306368)")
-    assert f.endswith("(!(memberOf=CN=havora-service-accounts,CN=Users,DC=ad,DC=muster,DC=de)))")
+    assert f.endswith("(!(memberOf=CN=havora-service-accounts,CN=Users,DC=ad,DC=muster,DC=de))"
+                      + ldap_user_filter() + ")")
     assert f.count("(") == f.count(")")
     # Konten mit Passwortwechsel (pwdLastSet=0) findet "Passwort vergessen?"
     # (Anmelden scheitert am Bind, Fehler 773)
@@ -680,3 +700,34 @@ def test_unbound_asks_dc_for_ad_zone():
     entry = [f for f in meta["files"] if f["template"] == "unbound.conf.j2"][0]
     assert entry["dest"] == "/etc/unbound/unbound.conf.d/havora-identity.conf"
     assert entry["reload"] == ["unbound.service"]
+
+
+# --- reservierte Namen havora-* --------------------------------------------
+
+def test_samadcon_reserved_names():
+    """SAMADCON 0.6.27: reservierte Präfixe/Namen und die OU der Platzhalter nur anzeigen."""
+    content = render("havora-identity-samadcon.container", quadlet=True)
+    assert "Environment=SAMADCON_RESERVED_PREFIXES=havora-\n" in content
+    assert "Environment=SAMADCON_RESERVED_NAMES=havora\n" in content
+    realm = CONFIG["identity"]["realm"].lower()
+    base_dn = "DC=" + ",DC=".join(realm.split("."))
+    assert f"Environment=SAMADCON_PROTECTED_OUS=OU=Havora-System,{base_dn}\n" in content
+
+
+def test_authelia_users_filter_excludes_reserved():
+    users_filter = yaml.safe_load(render("authelia/configuration.yml.j2"))[
+        "authentication_backend"]["ldap"]["users_filter"]
+    assert ldap_user_filter() in users_filter
+    assert users_filter.count("(") == users_filter.count(")")
+    assert "{username_attribute}={input}" in users_filter
+
+
+def test_reserved_json():
+    data = json.loads(render("reserved.json.j2"))
+    assert data == {**RESERVED, "accounts": RESERVED_ACCOUNTS}
+    entry = next(e for e in META["files"] if e["template"] == "reserved.json.j2")
+    assert entry["dest"] == "{{ home }}/reserved.json"
+    assert "havora-identity-reserved.timer" in META["enable"]
+    assert {"run": "scripts/reserved-status"} in META["status_checks"]
+    accounts = (MODULE / "quadlet" / "havora-identity-samba-accounts.container").read_text()
+    assert "Volume=%h/reserved.json:/etc/havora/reserved.json:ro" in accounts

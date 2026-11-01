@@ -1,0 +1,7 @@
+{#- Reservierte Namen havora-* (havora-core >= 0.23.0): Präfixe, Namen, OU
+    der Platzhalter und die Konten, die nur lokal in Modulen existieren
+    (module.yaml: reserved_accounts, havora-smtp-<modul>, havora-bot-<modul>).
+    Liest scripts/reserved: apply im Container havora-identity-samba-accounts
+    (Platzhalter), scan auf dem Host (havora status). Ohne Secrets. -#}
+{{ {"prefixes": reserved.prefixes, "names": reserved.names, "ou": reserved.ou,
+    "accounts": reserved_accounts} | tojson(indent=1) }}

@@ -1,7 +1,8 @@
 # Dienstkonten im AD (havora-authelia und die LDAP-Lesekonten havora-ldap-*
 # der Module), vor jedem Start von Authelia: anlegen bzw. Passwort aus dem
 # Secret setzen, nur wenn es sich geändert hat; Lesekonten ohne aktives
-# Modul deaktivieren. Danach die Nutzer aus der Antwortdatei (scripts/users)
+# Modul deaktivieren; Platzhalter für reservierte Namen (scripts/reserved).
+# Danach die Nutzer aus der Antwortdatei (scripts/users)
 # und die Rechte für den Passwort-Reset über Authelia (scripts/reset-acl).
 # Ohne RemainAfterExit: Authelia zieht den Lauf bei jedem Start erneut an
 # (Requires=), ein Neustart dieses Dienstes startet Authelia nicht neu.
@@ -24,6 +25,9 @@ EnvironmentFile=%h/accounts.env
 # Lesekonten der Module mit Passwort (0600, templates/ldap-accounts.j2)
 Volume=%h/ldap-accounts:/etc/havora/ldap-accounts:ro
 Volume=/usr/share/havora/modules/identity/scripts/accounts:/usr/local/sbin/havora-accounts:ro
+# Reservierte Namen: OU Havora-System und Platzhalter (templates/reserved.json.j2)
+Volume=%h/reserved.json:/etc/havora/reserved.json:ro
+Volume=/usr/share/havora/modules/identity/scripts/reserved:/usr/local/sbin/havora-reserved:ro
 # Nutzer aus der Antwortdatei mit Erstpasswort (0600, templates/users.json.j2)
 Volume=%h/users.json:/etc/havora/users.json:ro
 Volume=/usr/share/havora/modules/identity/scripts/users:/usr/local/sbin/havora-users:ro

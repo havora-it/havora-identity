@@ -92,8 +92,10 @@ authentication_backend:
     # bei der nächsten Anmeldung ändern müssen (pwdLastSet=0, havora-identity
     # user must-change): Anmelden können sie sich trotzdem nicht (das AD
     # weist den Bind ab, Fehler 773), aber "Passwort vergessen?" findet sie,
-    # und das Zurücksetzen hebt den Zwang auf
-    users_filter: '(&(|({username_attribute}={input})({mail_attribute}={input}))(sAMAccountType=805306368)(!(userAccountControl:1.2.840.113556.1.4.803:=2))(|(!(accountExpires=*))(accountExpires=0)(accountExpires>={date-time:microsoft-nt}))(!(memberOf=CN=havora-service-accounts,CN=Users,{{ base_dn }})))'
+    # und das Zurücksetzen hebt den Zwang auf. Ohne Konten mit reserviertem
+    # Namen bzw. reservierter Mailadresse (havora-*, ldap_user_filter() aus
+    # havora-core): Sie könnten mit technischen Konten kollidieren
+    users_filter: '(&(|({username_attribute}={input})({mail_attribute}={input}))(sAMAccountType=805306368)(!(userAccountControl:1.2.840.113556.1.4.803:=2))(|(!(accountExpires=*))(accountExpires=0)(accountExpires>={date-time:microsoft-nt}))(!(memberOf=CN=havora-service-accounts,CN=Users,{{ base_dn }})){{ ldap_user_filter() }})'
     attributes:
       extra:
         # Erstellzeit des AD-Kontos (systemOnly, nie änderbar): mit dem

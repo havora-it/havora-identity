@@ -18,7 +18,8 @@
 # - darf das eigene Konto nicht ändern: verweigerte Schreibrechte für SELF
 #   (Standard im AD: Telefon, Adresse u. ä. am eigenen Konto)
 #
-# Danach legt scripts/users die Nutzer aus der Antwortdatei an, und
+# Danach legt scripts/reserved die OU Havora-System mit Platzhaltern für
+# reservierte Namen an, scripts/users die Nutzer aus der Antwortdatei an, und
 # scripts/reset-acl gibt havora-authelia das Recht "Kennwort zurücksetzen" an
 # normalen Nutzerkonten (Admins und Dienstkonten ausgenommen). Erst dann
 # startet Authelia.
@@ -116,6 +117,12 @@ for user in $(ldbsearch -H "$db" '(sAMAccountName=havora-ldap-*)' sAMAccountName
 	fi
 done
 echo "Dienstkonten aktuell"
+
+# Reservierte Namen: OU Havora-System mit deaktivierten Platzhaltern für
+# Konten, die nur lokal in Modulen existieren (scripts/reserved apply)
+if [ -x /usr/local/sbin/havora-reserved ]; then
+	python3 /usr/local/sbin/havora-reserved apply /etc/havora/reserved.json
+fi
 
 # Nutzer aus der Antwortdatei (scripts/users, Liste /etc/havora/users.json)
 if [ -x /usr/local/sbin/havora-users ]; then
