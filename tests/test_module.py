@@ -197,7 +197,7 @@ def test_authelia_config():
     assert ldap["base_dn"] == "DC=ad,DC=muster,DC=de"
     assert ldap["user"] == "CN=havora-authelia,CN=Users,DC=ad,DC=muster,DC=de"
     assert ldap["password"] == "geheim-authelia_ldap"
-    assert c["authentication_backend"]["password_reset"]["disable"] is True
+    assert c["authentication_backend"]["password_reset"]["disable"] is False
     assert c["access_control"]["default_policy"] == "two_factor"
     assert c["access_control"]["rules"][0] == {"domain": "admin.muster.de", "policy": "two_factor",
                                                 "subject": ["group:Domain Admins"]}
@@ -206,6 +206,33 @@ def test_authelia_config():
     assert c["storage"]["local"]["path"] == "/config/db.sqlite3"
     assert c["webauthn"]["disable"] is False and c["webauthn"]["display_name"] == "Muster & Söhne"
     assert c["server"]["endpoints"]["authz"]["forward-auth"]["implementation"] == "ForwardAuth"
+
+
+def test_password_reset_and_change():
+    """Passwort vergessen (Link per Mail) und ändern für normale Nutzer (Entscheidung 2026-11-01)."""
+    c = authelia()
+    assert c["authentication_backend"]["password_reset"] == {"disable": False}
+    assert c["authentication_backend"]["password_change"] == {"disable": False}
+    assert "custom_url" not in c["authentication_backend"]["password_reset"]
+    assert c["identity_validation"]["reset_password"] == {"jwt_lifespan": "15m", "jwt_secret": "geheim-authelia_jwt"}
+    # Mails gehen an die Adresse aus dem AD, Pflicht zur 2FA bleibt
+    assert c["access_control"]["default_policy"] == "two_factor"
+    assert "!(memberOf=CN=havora-service-accounts" in c["authentication_backend"]["ldap"]["users_filter"]
+
+
+def test_reset_acl_runs_before_authelia():
+    """scripts/reset-acl läuft im Einmal-Container vor Authelia und als Timer auf dem Host."""
+    quadlet = render("havora-identity-samba-accounts.container", quadlet=True)
+    assert ("Volume=/usr/share/havora/modules/identity/scripts/reset-acl:/usr/local/sbin/havora-reset-acl:ro"
+            in quadlet.splitlines())
+    accounts = (MODULE / "scripts" / "accounts").read_text()
+    assert accounts.index("havora-users") < accounts.index("python3 /usr/local/sbin/havora-reset-acl")
+    assert "havora-identity-reset-acl.timer" in META["enable"]
+    debian = MODULE.parent / "debian"
+    service = (debian / "havora-identity.havora-identity-reset-acl.service").read_text()
+    assert "ExecStart=/usr/share/havora/modules/identity/scripts/reset-acl" in service
+    assert "Unit=havora-identity-reset-acl.service" in (debian / "havora-identity.havora-identity-reset-acl.timer").read_text()
+    assert "--name=havora-identity-reset-acl --no-enable" in (debian / "rules").read_text()
 
 
 def test_authelia_hostnames_override():
