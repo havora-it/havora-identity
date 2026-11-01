@@ -7,7 +7,8 @@
                                             ändern (pwdLastSet=0)
   havora-identity user must-change --undo NAME
                                             Zwang wieder aufheben
-  havora-identity user status [NAME]        Nutzerkonten: Wechsel ausstehend,
+  havora-identity user status [NAME] [--json]
+                                            Nutzerkonten: Wechsel ausstehend,
                                             Erstpasswort gültig, TOTP, deaktiviert
   havora-identity user totp NAME…|--all     TOTP-Schlüssel vorab in Authelia
                                             erzeugen (nur ohne zweiten Faktor)
@@ -320,8 +321,8 @@ def is_system(entry):
 USER_ATTRS = ("sAMAccountName", "pwdLastSet", "userAccountControl", "memberOf", "whenCreated", "displayName", "mail")
 
 
-def status(name=None, run=subprocess.run, out=sys.stdout):
-    """Tabelle der Nutzerkonten (ohne Dienstkonten)."""
+def status(name=None, run=subprocess.run, out=sys.stdout, as_json=False):
+    """Tabelle der Nutzerkonten (ohne Dienstkonten); as_json: Liste von Objekten (für Skripte)."""
     expression = f"(&{NORMAL_USER}" + (f"(sAMAccountName={name})" if name else "") + ")"
     try:
         entries = search(expression, *USER_ATTRS, run=run)
@@ -356,6 +357,10 @@ def status(name=None, run=subprocess.run, out=sys.stdout):
         print(f"havora-identity: Nutzerkonto {name} gibt es im AD nicht", file=sys.stderr)
         return 1
     rows.sort(key=lambda r: r[0].lower())
+    if as_json:
+        keys = ("user", "password_change", "initial_password", "totp", "account")
+        print(json.dumps([dict(zip(keys, r)) for r in rows], ensure_ascii=False), file=out)
+        return 0 if factors is not None else 1
     header = ("NUTZER", "PASSWORTWECHSEL", "ERSTPASSWORT", "TOTP", "KONTO")
     widths = [max(len(r[i]) for r in rows + [header]) for i in range(len(header))]
     for row in [header] + rows:
@@ -679,6 +684,7 @@ def main(argv=None):
     m.add_argument("name", help="Nutzername (sAMAccountName)")
     s = usub.add_parser("status", help="Nutzerkonten: Passwortwechsel, Erstpasswort, TOTP, Konto")
     s.add_argument("name", nargs="?", help="nur dieses Konto")
+    s.add_argument("--json", action="store_true", help="als JSON (für Skripte; Exit-Code 1, wenn TOTP unbekannt)")
     t = usub.add_parser("totp", help="TOTP-Schlüssel vorab in Authelia erzeugen (für das Einrichtungsblatt)",
                         description="Erzeugt für Konten ohne zweiten Faktor einen TOTP-Schlüssel in Authelia. "
                                     "Der Schlüssel erscheint nur auf dem Einrichtungsblatt (user sheet).")
@@ -721,7 +727,7 @@ def main(argv=None):
     if args.action == "sheet":
         return sheet(args.names, all_users=args.all, output=args.output, regenerate=args.regenerate, yes=args.yes,
                      allow_zfs=args.allow_zfs, logo=args.logo)
-    return status(args.name)
+    return status(args.name, as_json=args.json)
 
 
 if __name__ == "__main__":

@@ -1,3 +1,17 @@
+havora-identity (0.16.0) unstable; urgency=medium
+
+  * Checkliste der Ersteinrichtung (havora checklist, Anmeldemeldung, ab
+    havora-core 0.18.0): Punkt „Einrichtungsblätter für Nutzer“ offen,
+    solange aktive Nutzer ihren vorab erzeugten TOTP nie genutzt haben,
+    mit dem Befehl für die Blätter (module.yaml: checklist,
+    scripts/checklist).
+  * havora-identity user status --json für Skripte.
+  * Vervollständigung für bash und zsh: Die Dateien rufen beim ersten Tab
+    havora completion --script /usr/sbin/havora-identity auf und erzeugen
+    sie aus den Parsern (havora-core 0.18.0).
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Sun, 01 Nov 2026 23:58:00 +0100
+
 havora-identity (0.15.0) unstable; urgency=medium
 
   * TOTP-Erstausstattung (Entscheidung Thorsten 2026-11-01): havora erzeugt

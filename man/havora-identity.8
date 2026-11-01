@@ -11,6 +11,7 @@ havora-identity \- Werkzeuge des Verzeichnisdienstes von Havora Workspace
 .br
 .B havora-identity user status
 .RI [ name ]
+.RB [ \-\-json ]
 .br
 .B havora-identity user totp
 .RB [ \-\-force " [" \-\-yes ]]
@@ -65,7 +66,12 @@ TOTP in Authelia und ob das Konto deaktiviert ist. Spalte TOTP:
 \fBvorab-ungenutzt\fR (von havora erzeugt, noch nie genutzt; das
 Einrichtungsblatt lässt sich erneut drucken), \fBvorab-genutzt\fR,
 \fBeigenes\fR (vom Nutzer eingerichtet), \fB-\fR (keiner) bzw. \fB?\fR
-(Datenbank von Authelia nicht lesbar).
+(Datenbank von Authelia nicht lesbar). Mit \fB\-\-json\fR als Liste von
+Objekten (user, password_change, initial_password, totp, account) für
+Skripte; Exit-Code 1, wenn TOTP unbekannt ist. Die Checkliste der
+Ersteinrichtung (\fBhavora checklist\fR, Anmeldemeldung) zeigt den Punkt
+„Einrichtungsblätter für Nutzer“ offen, solange aktive Konten
+\fBvorab-ungenutzt\fR sind.
 .PP
 .B user totp
 erzeugt einen TOTP-Schlüssel in Authelia für Konten ohne zweiten Faktor
@@ -117,6 +123,12 @@ whenCreated, ohne Schlüssel
 .TP
 .I /srv/hv/identity/authelia/db.sqlite3
 Datenbank von Authelia (nur lesend: TOTP und Sicherheitsschlüssel je Nutzer)
+.SH VERVOLLSTÄNDIGUNG
+bash und zsh vervollständigen Befehle und Optionen; die Dateien unter
+/usr/share/bash-completion/completions bzw. /usr/share/zsh/vendor-completions
+erzeugen das Skript beim ersten Tab mit
+.B havora completion \-\-script /usr/sbin/havora-identity
+aus den Parsern.
 .SH SIEHE AUCH
 .BR havora (8),
 .BR havora-samba-exec (8)

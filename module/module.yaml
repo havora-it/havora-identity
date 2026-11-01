@@ -57,6 +57,11 @@ notices:
 checks:
   - run: scripts/check-domain
     path: identity/realm
+# Checkliste der Ersteinrichtung (havora checklist, Anmeldemeldung):
+# Einrichtungsblätter, solange Nutzer ihren vorab erzeugten TOTP nie
+# genutzt haben (havora-core >= 0.18.0)
+checklist:
+  - run: scripts/checklist
 files:
   - template: smb.conf.j2
     dest: "{{ home }}/etc/smb.conf"

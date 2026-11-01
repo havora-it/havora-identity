@@ -257,6 +257,35 @@ def test_status_column(env, capsys):
     assert out.getvalue().splitlines()[1].split()[3] == "eigenes"
 
 
+def test_status_json_and_checklist(env, tmp_path):
+    """user status --json für scripts/checklist (Punkt Einrichtungsblätter der Checkliste)."""
+    run, authelia, dc = env
+    tool.provision_answer_users(run=run)
+    authelia.use("ben")
+    out = io.StringIO()
+    assert tool.status(run=run, out=out, as_json=True) == 0
+    rows = {r["user"]: r for r in json.loads(out.getvalue())}
+    assert rows["anna"] == {"user": "anna", "password_change": "-", "initial_password": "gilt",
+                            "totp": "vorab-ungenutzt", "account": "aktiv"}
+    # scripts/checklist mit einem nachgebauten havora-identity
+    fake = tmp_path / "havora-identity"
+
+    def checklist(output, rc=0):
+        fake.write_text(f"#!/bin/sh\ncat <<'J'\n{output}\nJ\nexit {rc}\n")
+        fake.chmod(0o755)
+        script = (ROOT / "module" / "scripts" / "checklist").read_text().replace("/usr/sbin/havora-identity",
+                                                                                 str(fake))
+        return subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
+    done = checklist(out.getvalue())
+    assert done.returncode == 0
+    assert done.stdout.startswith('1 "Einrichtungsblätter für Nutzer" 1 Nutzer noch ohne erste Anmeldung (anna): ')
+    assert "user sheet --all" in done.stdout
+    done = checklist(json.dumps([dict(rows["anna"], totp="vorab-genutzt")]))
+    assert done.stdout.startswith('0 "Einrichtungsblätter für Nutzer"')
+    assert checklist("[]", rc=1).stdout.startswith('1 "Einrichtungsblätter für Nutzer" Stand von TOTP unbekannt')
+    assert checklist("kaputt", rc=1).returncode == 1
+
+
 def decode_qr(pdf_path):
     """QR-Codes der ersten Seite: pdftoppm + zbarimg (Debian) bzw. zxing-cpp (pip)."""
     if not shutil.which("pdftoppm"):

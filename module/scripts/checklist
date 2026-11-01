@@ -1,0 +1,30 @@
+#!/usr/bin/python3 -I
+"""Punkt der Checkliste der Ersteinrichtung (module.yaml: checklist, havora checklist).
+
+Einrichtungsblätter: offen, solange aktive Nutzer einen vorab erzeugten,
+noch nie genutzten TOTP-Schlüssel haben (user status: vorab-ungenutzt);
+dann fehlt ihnen noch das Blatt bzw. die erste Anmeldung. Ausgabe je Punkt
+<0|1> "<Titel>" <Text>; läuft im Timer havora-checklist, nicht beim Login.
+"""
+import json
+import subprocess
+import sys
+
+TITLE = "Einrichtungsblätter für Nutzer"
+done = subprocess.run(["/usr/sbin/havora-identity", "user", "status", "--json"], capture_output=True, text=True,
+                      timeout=60, check=False)
+try:
+    rows = json.loads(done.stdout)
+except ValueError:
+    print(f"user status: {' '.join(done.stderr.split())[:160] or 'keine Ausgabe'}", file=sys.stderr)
+    sys.exit(1)
+if done.returncode != 0:
+    print(f'1 "{TITLE}" Stand von TOTP unbekannt (Authelia gestartet?): sudo havora-identity user status')
+    sys.exit(0)
+waiting = [r["user"] for r in rows if r["totp"] == "vorab-ungenutzt" and r["account"] == "aktiv"]
+if waiting:
+    names = ", ".join(waiting[:5]) + (" …" if len(waiting) > 5 else "")
+    print(f'1 "{TITLE}" {len(waiting)} Nutzer noch ohne erste Anmeldung ({names}): '
+          "sudo havora-identity user sheet --all -o /dev/shm/einrichtung.pdf, drucken, Datei löschen")
+else:
+    print(f'0 "{TITLE}" alle Nutzer haben sich mit ihrem zweiten Faktor angemeldet')
