@@ -38,7 +38,7 @@ ReadOnly=true
 Exec=python3 /opt/havora-invite/invite_server.py
 NoNewPrivileges=true
 DropCapability=all
-HealthCmd=python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9092/health', timeout=5)"
+HealthCmd=python3 /opt/havora-invite/health.py
 HealthInterval=30s
 HealthStartPeriod=20s
 HealthRetries=3

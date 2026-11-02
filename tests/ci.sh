@@ -37,6 +37,7 @@ test -x /usr/share/havora/modules/identity/scripts/password-policy
 test -f /usr/share/havora/modules/identity/lib/havora_totp.py
 test -f /usr/share/havora/modules/identity/lib/havora_sheet.py
 test -f /usr/share/havora/modules/identity/invite/invite_server.py
+test -f /usr/share/havora/modules/identity/invite/health.py
 test -f /usr/share/havora/modules/identity/invite/static/invite.css
 test -f /usr/share/havora/modules/identity/quadlet/havora-identity-invite.container
 havora-identity user invite --help | grep -q -- --revoke
