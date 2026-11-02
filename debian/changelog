@@ -1,3 +1,21 @@
+havora-identity (0.24.0) unstable; urgency=medium
+
+  * Dienstkonten in der OU Havora-System (Entscheidung Thorsten
+    2026-11-02): scripts/reserved move legt die OU an und verschiebt vor
+    dem Anlegen der Konten havora-authelia, havora-ldap-*, übrige
+    Mitglieder von havora-service-accounts und die ad_accounts der Module
+    (z. B. havora-adressbuch) mit samba-tool user move dorthin
+    (idempotent, nur Präfix havora-). Neue Dienstkonten entstehen gleich
+    dort (--userou). Scheitert das Verschieben, startet Authelia nicht.
+    Explizite ACEs (Schreibschutz SELF, Deny Kennwort zurücksetzen) ziehen
+    mit um, das Reset-Recht von Authelia hängt per SID an der Wurzel.
+  * Authelia bindet als CN=havora-authelia,OU=Havora-System,<base_dn>.
+  * Depends: havora-core (>= 0.27.0) (ldap_account() mit DN in der OU).
+  * E2E: Schritt system-ou (Konten in der OU, ACEs mitgezogen); Lesekonto
+    und Dienstkonto prüfen den DN in der OU.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Mon, 02 Nov 2026 12:00:00 +0100
+
 havora-identity (0.22.0) unstable; urgency=medium
 
   * Reservierte Namen havora-* (havora-core 0.26.0, SAMADCON 0.6.27):

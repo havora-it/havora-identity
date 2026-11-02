@@ -18,8 +18,14 @@
 # - darf das eigene Konto nicht ändern: verweigerte Schreibrechte für SELF
 #   (Standard im AD: Telefon, Adresse u. ä. am eigenen Konto)
 #
-# Danach legt scripts/reserved die OU Havora-System mit Platzhaltern für
-# reservierte Namen an, scripts/users die Nutzer aus der Antwortdatei an, und
+# Alle Dienstkonten liegen in der OU Havora-System (ab 0.24.0, Entscheidung
+# Thorsten 2026-11-02): Vor dem Anlegen legt scripts/reserved move die OU an
+# und verschiebt bestehende Konten aus CN=Users dorthin; neue Konten entstehen
+# gleich dort (--userou). havora-core (ab 0.27.0) rendert ihre DNs in dieser
+# OU, Authelia und die Module binden erst nach diesem Lauf damit.
+#
+# Danach legt scripts/reserved apply die Platzhalter für reservierte Namen
+# an, scripts/users die Nutzer aus der Antwortdatei an, und
 # scripts/reset-acl gibt havora-authelia das Recht "Kennwort zurücksetzen" an
 # normalen Nutzerkonten (Admins und Dienstkonten ausgenommen). Erst dann
 # startet Authelia.
@@ -62,12 +68,21 @@ if ! tool group show "$group" >/dev/null 2>&1; then
 	echo "Gruppe $group angelegt"
 fi
 
+# Dienstkonten in die OU Havora-System (scripts/reserved move). Scheitert das,
+# startet Authelia nicht: Sie bände mit dem neuen DN ins Leere
+ou=
+if [ -x /usr/local/sbin/havora-reserved ]; then
+	python3 /usr/local/sbin/havora-reserved move /etc/havora/reserved.json
+	ou=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("ou", "Havora-System"))' \
+		/etc/havora/reserved.json 2>/dev/null || echo Havora-System)
+fi
+
 # account <konto> <passwort> <beschreibung>
 account() {
 	user=$1
 	password=$2
 	if ! tool user show "$user" >/dev/null 2>&1; then
-		tool user add "$user" --random-password --description="$3" >/dev/null
+		tool user add "$user" --random-password --description="$3" ${ou:+--userou="OU=$ou"} >/dev/null
 		rm -f "$mark/$user"
 		echo "Dienstkonto $user angelegt"
 	fi
@@ -118,7 +133,7 @@ for user in $(ldbsearch -H "$db" '(sAMAccountName=havora-ldap-*)' sAMAccountName
 done
 echo "Dienstkonten aktuell"
 
-# Reservierte Namen: OU Havora-System mit deaktivierten Platzhaltern für
+# Reservierte Namen: in der OU Havora-System deaktivierte Platzhalter für
 # Konten, die nur lokal in Modulen existieren (scripts/reserved apply)
 if [ -x /usr/local/sbin/havora-reserved ]; then
 	# Scheitert der Abgleich, startet Authelia trotzdem: Die Prüfung in

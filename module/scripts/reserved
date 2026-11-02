@@ -21,6 +21,19 @@ keine Rechte. Idempotent: Fehlendes wird ergänzt, nichts entfernt. Ein Name,
 der schon außerhalb der OU vergeben ist, bekommt keinen Platzhalter; das
 meldet scan.
 
+move (im Container havora-identity-samba-accounts, vor dem Anlegen der
+Dienstkonten; ab 0.24.0, Entscheidung Thorsten 2026-11-02): OU und
+Löschschutz wie bei apply, dann die Dienstkonten im AD aus CN=Users bzw.
+jeder anderen OU nach Havora-System verschieben (samba-tool user move):
+havora-authelia, havora-ldap-*, die übrigen Mitglieder von
+havora-service-accounts und die Dienstkonten der Module (ad_accounts, z. B.
+havora-adressbuch), jeweils nur mit reserviertem Präfix. havora-core (ab
+0.27.0) rendert ihre DNs dort, Authelia startet erst danach. Explizite ACEs
+am Konto (Schreibschutz für SELF, Deny für "Kennwort zurücksetzen") ziehen
+mit um; das Recht von Authelia an normalen Konten hängt per SID an der
+Wurzel der Domäne und erbt in jede OU. Scheitert move, scheitert der Start
+von Authelia (sonst bände sie mit einem DN, den es nicht gibt).
+
 scan (Ebene 3, auf dem Host als root, Timer havora-identity-reserved): sucht
 AD-Objekte mit reserviertem Namen bzw. reservierter Mailadresse außerhalb
 von Havora-System und schreibt das Ergebnis nach
@@ -34,7 +47,7 @@ status (havora status, module.yaml: status_checks über reserved-status):
 eine Zeile im Format von Checkmk aus dem Ergebnis von scan; CRIT mit den
 Objekten, WARN wenn die Prüfung älter als zwei Stunden ist.
 
-Aufruf: reserved apply [DATEI] | scan [DATEI] | status
+Aufruf: reserved apply|move [DATEI] | scan [DATEI] | status
 DATEI: gerenderte Liste (templates/reserved.json.j2), Standard
 /etc/havora/reserved.json im Container bzw. /srv/hv/identity/reserved.json
 auf dem Host.
@@ -199,11 +212,15 @@ def parse_ldif(text):
     return entries
 
 
+def ldap_escape(value):
+    return value.replace("\\", "\\5c").replace("*", "\\2a").replace("(", "\\28").replace(")", "\\29")
+
+
 def ldap_filter(config):
     """Grober Suchfilter (Präfix ohne Bindestrich-Prüfung genügt nicht: genau prüft reserved_hit)."""
     parts = []
     for value in config["prefixes"] + config["names"]:
-        value = value.replace("\\", "\\5c").replace("*", "\\2a").replace("(", "\\28").replace(")", "\\29")
+        value = ldap_escape(value)
         parts += [f"(sAMAccountName={value}*)", f"(userPrincipalName={value}*)", f"(mail={value}*)",
                   f"(proxyAddresses=smtp:{value}*)"]
     return "(|" + "".join(parts) + ")"
@@ -247,6 +264,18 @@ class SambaTool:
         self._call("samba-tool", "user", "add", name, "--random-password", f"--userou=OU={ou}",
                    f"--description={description}", "-H", SAM)
 
+    def service_accounts(self, domain_dn, names):
+        """[(dn, sAMAccountName)] der Dienstkonten: Gruppe havora-service-accounts, havora-authelia,
+        havora-ldap-* und names (ad_accounts der Module); nur Benutzer, keine Computer."""
+        terms = [f"(memberOf=CN={SERVICE_GROUP},CN=Users,{domain_dn})", "(sAMAccountName=havora-authelia)",
+                 "(sAMAccountName=havora-ldap-*)"] + [f"(sAMAccountName={ldap_escape(n)})" for n in names]
+        expr = f"(&(objectClass=user)(!(objectClass=computer))(|{''.join(terms)}))"
+        found = parse_ldif(self._call("ldbsearch", "-H", SAM, expr, "sAMAccountName").stdout)
+        return [(e["dn"][0], e["samaccountname"][0]) for e in found if e.get("samaccountname")]
+
+    def move(self, name, parent_dn):
+        self._call("samba-tool", "user", "move", name, parent_dn, "-H", SAM)
+
     def disable(self, name):
         self._call("samba-tool", "user", "disable", name, "-H", SAM)
 
@@ -257,17 +286,40 @@ class SambaTool:
         self._call("samba-tool", "dsacl", "set", f"--objectdn={dn}", f"--sddl={ace}", "-H", SAM)
 
 
-def apply(config, ad):
-    """OU, Löschschutz und Platzhalter sicherstellen; Meldungen fürs Journal."""
-    messages = []
+def ensure_ou(config, ad, messages):
+    """OU und ihren Löschschutz sicherstellen; gibt (DN der Domäne, DN der OU) zurück."""
     domain_dn = config.get("base_dn") or ad.domain_dn()
     ou_dn = f"OU={config['ou']},{domain_dn}"
     if not ad.exists(ou_dn):
-        ad.create_ou(config["ou"], "Havora: reservierte Namen und Platzhalter (nicht ändern)")
+        ad.create_ou(config["ou"], "Havora: Dienstkonten, reservierte Namen und Platzhalter (nicht ändern)")
         messages.append(f"OU {ou_dn} angelegt")
     if not denied(ad.sddl(ou_dn), ace_rights(OU_ACE)):
         ad.add_ace(ou_dn, OU_ACE)
         messages.append(f"{ou_dn}: Löschschutz gesetzt")
+    return domain_dn, ou_dn
+
+
+def move(config, ad):
+    """Dienstkonten mit reserviertem Präfix nach Havora-System verschieben (idempotent)."""
+    messages = []
+    domain_dn, ou_dn = ensure_ou(config, ad, messages)
+    module_accounts = sorted(e["name"] for e in config["accounts"] if e.get("kind") == "ad")
+    for dn, name in sorted(ad.service_accounts(domain_dn, module_accounts), key=lambda x: x[1].lower()):
+        if dn_within(dn, ou_dn):
+            continue
+        # Nur Havoras eigene Konten: Ein fremdes Konto, das ein Admin in die
+        # Gruppe aufgenommen hat, bleibt, wo es ist
+        if not any(name.lower().startswith(p) for p in config["prefixes"]):
+            continue
+        ad.move(name, ou_dn)
+        messages.append(f"Dienstkonto {name} nach {ou_dn} verschoben (vorher {dn})")
+    return messages
+
+
+def apply(config, ad):
+    """OU, Löschschutz und Platzhalter sicherstellen; Meldungen fürs Journal."""
+    messages = []
+    _, ou_dn = ensure_ou(config, ad, messages)
     for entry in config["accounts"]:
         name = entry["name"]
         if entry.get("kind") == "ad":
@@ -357,6 +409,12 @@ def main(argv):
             print(message, flush=True)
         print("reservierte Namen aktuell")
         return 0
+    if command == "move":
+        config = load_config(argv[2] if len(argv) > 2 else "/etc/havora/reserved.json")
+        for message in move(config, SambaTool()):
+            print(message, flush=True)
+        print("Dienstkonten in der OU")
+        return 0
     if command == "scan":
         config = load_config(argv[2] if len(argv) > 2 else "/srv/hv/identity/reserved.json")
         found = scan(config)
@@ -373,7 +431,7 @@ def main(argv):
                 pass
         print(status())
         return 0
-    print("Aufruf: reserved apply [DATEI] | scan [DATEI] | status", file=sys.stderr)
+    print("Aufruf: reserved apply|move [DATEI] | scan [DATEI] | status", file=sys.stderr)
     return 2
 
 
