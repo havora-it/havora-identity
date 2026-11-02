@@ -85,6 +85,11 @@
               ],
               "default": "de",
               "description": "Sprache der Oberfläche, solange niemand eine wählt"
+            },
+            "require_sso": {
+              "type": "boolean",
+              "default": true,
+              "description": "true: SAMADCON nimmt Anmeldungen nur über Authelia an (Benutzer aus Remote-User), ein Weg am Proxy vorbei wird abgewiesen. false nur als Notfallweg bei ausgefallenem Authelia (SSH-Tunnel auf 127.0.0.1:9443), danach wieder einschalten"
             }
           }
         },

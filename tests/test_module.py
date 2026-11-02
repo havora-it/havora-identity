@@ -82,6 +82,28 @@ def smtp_helper(config, module):
     return smtp
 
 
+# Reservierte Namen wie havora-core 0.26.0 (havora.render.ldap_user_filter,
+# reserved, reserved_accounts)
+RESERVED = {"prefixes": ["havora-"], "names": ["havora"], "ou": "Havora-System"}
+RESERVED_ACCOUNTS = [{"name": "havora-admin", "module": "mail", "kind": "lokal"},
+                     {"name": "havora-smtp-identity", "module": "identity", "kind": "smtp"}]
+
+
+def ldap_user_filter(allow=(), service=True):
+    """Wie Renderer._ldap_user_filter (havora-core 0.26.0), Realm aus CONFIG."""
+    parts = []
+    for v in RESERVED["prefixes"]:
+        parts += [f"(sAMAccountName={v}*)", f"(userPrincipalName={v}*)", f"(mail={v}*)", f"(proxyAddresses=smtp:{v}*)"]
+    for v in RESERVED["names"]:
+        parts += [f"(sAMAccountName={v})", f"(userPrincipalName={v}@*)", f"(mail={v}@*)",
+                  f"(proxyAddresses=smtp:{v}@*)"]
+    clause = "(!(|" + "".join(parts) + "))"
+    base_dn = "DC=" + ",DC=".join(CONFIG["identity"]["realm"].lower().split("."))
+    exempt = [f"(memberOf=CN=havora-service-accounts,CN=Users,{base_dn})"] if service else []
+    exempt += [f"(sAMAccountName={a})" for a in allow]
+    return "(|" + "".join(exempt) + clause + ")" if exempt else clause
+
+
 def env(directory, config, clients, accounts=ACCOUNTS):
     def hostname(name):
         return f"{config['domain']['hostnames'].get(name, name)}.{config['domain']['primary']}"
@@ -93,7 +115,8 @@ def env(directory, config, clients, accounts=ACCOUNTS):
     e.filters["pbkdf2_sha512"] = lambda v: f"$pbkdf2-sha512$310000$salz${v}"
     e.globals.update(config=config, facts=FACTS, module=META, home="/srv/hv/identity", hostname=hostname,
                      secret=lambda name: f"geheim-{name}", oidc_clients=clients, ldap_accounts=accounts,
-                     smtp=smtp_helper(config, "identity"), smtp_local=lambda: "mail" in config)
+                     smtp=smtp_helper(config, "identity"), smtp_local=lambda: "mail" in config,
+                     reserved=RESERVED, reserved_accounts=RESERVED_ACCOUNTS, ldap_user_filter=ldap_user_filter)
     return e
 
 
@@ -188,6 +211,23 @@ def test_samadcon_settings():
     assert "destination=/run/samadcon" in setting(content, "Mount")
     for target in ("/etc/samadcon/tls", "/var/cache/samadcon", "/var/lib/samadcon", "/var/log/samadcon"):
         assert re.search(rf"^Volume=%h/samadcon/\w+:{target}:U$", content, re.MULTILINE)
+    # Ab SAMADCON 0.6.26: Benutzer von Authelia aus Remote-User, nur vom Proxy
+    # (über pasta mit der Dienst-Adresse als Absender), Anmeldung am Proxy
+    # vorbei abgewiesen
+    assert env_lines["SAMADCON_TRUSTED_PROXIES"] == FACTS["service_ip"]
+    assert env_lines["SAMADCON_PROXY_USER_HEADER"] == "Remote-User"
+    assert env_lines["SAMADCON_PROXY_USER_REQUIRED"] == "1"
+
+
+def test_samadcon_require_sso_off():
+    """Notfallweg: identity.samadcon.require_sso: false lässt die Anmeldung ohne Authelia zu."""
+    config = copy.deepcopy(CONFIG)
+    config["identity"]["samadcon"]["require_sso"] = False
+    content = render("havora-identity-samadcon.container", config, quadlet=True)
+    env_lines = dict(v.split("=", 1) for v in re.findall(r"^Environment=(.*)$", content, re.MULTILINE))
+    assert env_lines["SAMADCON_PROXY_USER_REQUIRED"] == "0"
+    assert env_lines["SAMADCON_PROXY_USER_HEADER"] == "Remote-User"
+    assert SCHEMA["properties"]["identity"]["properties"]["samadcon"]["properties"]["require_sso"]["default"] is True
 
 
 def test_authelia_config():
@@ -392,7 +432,8 @@ def test_users_filter_without_service_accounts():
     """Dienstkonten (havora-authelia, havora-ldap-*) melden sich nie an Authelia an."""
     f = authelia()["authentication_backend"]["ldap"]["users_filter"]
     assert f.startswith("(&(|({username_attribute}={input})({mail_attribute}={input}))(sAMAccountType=805306368)")
-    assert f.endswith("(!(memberOf=CN=havora-service-accounts,CN=Users,DC=ad,DC=muster,DC=de)))")
+    assert f.endswith("(!(memberOf=CN=havora-service-accounts,CN=Users,DC=ad,DC=muster,DC=de))"
+                      + ldap_user_filter() + ")")
     assert f.count("(") == f.count(")")
     # Konten mit Passwortwechsel (pwdLastSet=0) findet "Passwort vergessen?"
     # (Anmelden scheitert am Bind, Fehler 773)
@@ -584,6 +625,17 @@ def test_firewall_dnat_to_service_ip():
     assert "public" not in nft
 
 
+def test_firewall_only_internal_interfaces():
+    """access.internal_interfaces: Samba nur über diese Karten (und wg0), nicht über interne Netze."""
+    config = copy.deepcopy(CONFIG)
+    config.setdefault("access", {})["internal_interfaces"] = ["eth1"]
+    nft = render("identity.nft.j2", config)
+    rules = [line for line in nft.splitlines() if line.startswith("add rule inet host nat_prerouting")]
+    assert len(rules) == 3
+    assert all(r.split(" nat_prerouting ")[1].startswith("iifname @internal_ifaces ") for r in rules)
+    assert "internal_v4" not in nft
+
+
 def test_check_domain_registered():
     (entry,) = META["checks"]
     assert entry == {"run": "scripts/check-domain", "path": "identity/realm"}
@@ -704,3 +756,35 @@ def test_crowdsec_invite():
     acquis = yaml.safe_load(render("acquis-invite.yaml.j2"))
     assert acquis["journalctl_filter"] == ["CONTAINER_NAME=havora-identity-invite"]
     assert acquis["labels"] == {"type": "syslog"}
+
+
+# --- reservierte Namen havora-* --------------------------------------------
+
+def test_samadcon_reserved_names():
+    """SAMADCON 0.6.27: reservierte Präfixe/Namen und die OU der Platzhalter nur anzeigen."""
+    content = render("havora-identity-samadcon.container", quadlet=True)
+    assert "Environment=SAMADCON_RESERVED_PREFIXES=havora-\n" in content
+    assert "Environment=SAMADCON_RESERVED_NAMES=havora\n" in content
+    realm = CONFIG["identity"]["realm"].lower()
+    base_dn = "DC=" + ",DC=".join(realm.split("."))
+    assert f"Environment=SAMADCON_PROTECTED_OUS=OU=Havora-System,{base_dn}\n" in content
+
+
+def test_authelia_users_filter_excludes_reserved():
+    users_filter = yaml.safe_load(render("authelia/configuration.yml.j2"))[
+        "authentication_backend"]["ldap"]["users_filter"]
+    assert ldap_user_filter() in users_filter
+    assert users_filter.count("(") == users_filter.count(")")
+    assert "{username_attribute}={input}" in users_filter
+
+
+def test_reserved_json():
+    data = json.loads(render("reserved.json.j2"))
+    base_dn = "DC=" + ",DC=".join(CONFIG["identity"]["realm"].lower().split("."))
+    assert data == {**RESERVED, "base_dn": base_dn, "accounts": RESERVED_ACCOUNTS}
+    entry = next(e for e in META["files"] if e["template"] == "reserved.json.j2")
+    assert entry["dest"] == "{{ home }}/reserved.json"
+    assert "havora-identity-reserved.timer" in META["enable"]
+    assert {"run": "scripts/reserved-status"} in META["status_checks"]
+    accounts = (MODULE / "quadlet" / "havora-identity-samba-accounts.container").read_text()
+    assert "Volume=%h/reserved.json:/etc/havora/reserved.json:ro" in accounts

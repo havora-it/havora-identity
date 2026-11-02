@@ -352,30 +352,54 @@ def step_oidc():
           f"{info['preferred_username']} {info.get('email')}, Gruppen {', '.join(info['groups'])}")
 
 
-def step_samadcon():
+def samadcon_request(method, path, body=None, idp="e2e-anna"):
+    """SAMADCON direkt auf 127.0.0.1:9443 wie havora-proxy; idp: Remote-User (None: ohne)."""
     ctx = ssl.create_default_context()
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
+    conn = http.client.HTTPSConnection(*SAMADCON, timeout=90, context=ctx)
+    headers = {"Host": f"admin.{domain()}", "Content-Type": "application/json", "X-Forwarded-For": "10.77.0.10"}
+    if idp:
+        headers["Remote-User"] = idp
+    conn.request(method, path, body=json.dumps(body) if body is not None else None, headers=headers)
+    response = conn.getresponse()
+    return response.status, response.read()
+
+
+def step_samadcon_without_sso():
+    """Notfallweg identity.samadcon.require_sso: false: Anmeldung direkt ohne Remote-User."""
+    status, data = samadcon_request("POST", "/api/v1/auth/login",
+                                    {"username": "e2e-anna", "password": state()["users"]["e2e-anna"]}, idp=None)
+    if status != 200:
+        fail(f"SAMADCON ohne Authelia (require_sso: false): HTTP {status} {data[:200]!r}")
+    print("OK require_sso: false: Anmeldung direkt auf 127.0.0.1:9443 ohne Authelia möglich (Notfallweg)")
+
+
+def step_samadcon():
+    """SAMADCON direkt auf 127.0.0.1:9443, so wie havora-proxy: Remote-User wie von Authelia.
+
+    Ab 0.6.26 (SAMADCON_PROXY_USER_REQUIRED=1) nimmt SAMADCON keine Anmeldung
+    ohne den Benutzer des Identitätsanbieters an.
+    """
     host = f"admin.{domain()}"
-
-    def request(method, path, body=None):
-        conn = http.client.HTTPSConnection(*SAMADCON, timeout=90, context=ctx)
-        headers = {"Host": host, "Content-Type": "application/json", "X-Forwarded-For": "10.77.0.10"}
-        conn.request(method, path, body=json.dumps(body) if body is not None else None, headers=headers)
-        response = conn.getresponse()
-        return response.status, response.read()
-
+    request = samadcon_request
     status, data = request("GET", "/")
     if status != 200 or b"<html" not in data.lower():
         fail(f"SAMADCON-Seite: HTTP {status}")
     print(f"OK SAMADCON-Anmeldeseite unter https://127.0.0.1:{SAMADCON[1]}/ (für {host})")
-    status, data = request("POST", "/api/v1/auth/login", {"username": "e2e-anna",
-                                                          "password": state()["users"]["e2e-anna"]})
+    password = state()["users"]["e2e-anna"]
+    status, data = request("POST", "/api/v1/auth/login", {"username": "e2e-anna", "password": password}, idp=None)
+    if status != 403 or b"idp_user_missing" not in data:
+        fail(f"SAMADCON-Anmeldung ohne Remote-User: HTTP {status} {data[:200]!r}, erwartet 403 idp_user_missing")
+    print("OK SAMADCON weist Anmeldung ohne Benutzer von Authelia ab (403 idp_user_missing)")
+    status, data = request("POST", "/api/v1/auth/login", {"username": "e2e-anna", "password": password})
     if status != 200:
         fail(f"SAMADCON-Anmeldung e2e-anna: HTTP {status} {data[:300]!r}")
     answer = json.loads(data)
+    if answer.get("idp_user") != "e2e-anna":
+        fail(f"SAMADCON-Sitzung: idp_user {answer.get('idp_user')!r}, erwartet e2e-anna")
     print(f"OK SAMADCON-Anmeldung mit AD-Konto (Kerberos): {answer.get('principal')}, "
-          f"DC {answer.get('domain', {}).get('dc_hostname')}")
+          f"DC {answer.get('domain', {}).get('dc_hostname')}, idp_user {answer.get('idp_user')}")
     status, data = request("POST", "/api/v1/auth/login", {"username": "e2e-anna", "password": "falsch-Passwort-1"})  # gitleaks:allow (absichtlich falsch)
     if status == 200:
         fail("SAMADCON nimmt ein falsches Passwort an")
@@ -701,10 +725,90 @@ def step_mails_de():
           f"und Markenfarbe; Arten: {', '.join(kinds.values())}")
 
 
+# --- Reservierte Namen havora-* (scripts/reserved) --------------------------
+
+RESERVED_SCRIPT = "/usr/share/havora/modules/identity/scripts/reserved"
+
+
+def reserved_status():
+    """Statuszeile nach einer frischen Prüfung (Timer-Dienst sofort laufen lassen)."""
+    subprocess.run(["systemctl", "start", "havora-identity-reserved.service"], check=True, capture_output=True)
+    return subprocess.run(["python3", RESERVED_SCRIPT, "status"], capture_output=True, text=True,
+                          check=True).stdout.strip()
+
+
+def step_reserved_placeholder(name="havora-admin"):
+    """Platzhalter in Havora-System: deaktiviert, samba-tool legt den Namen nicht doppelt an, Löschen über LDAP verweigert."""
+    ou = f"OU=Havora-System,{base_dn()}"
+    out = samba("user", "show", name, "--attributes=userAccountControl,description")
+    dn = re.search(r"^dn: (.*)$", out, re.MULTILINE).group(1)
+    if dn.lower() != f"CN={name},{ou}".lower():
+        fail(f"Platzhalter {name}: {dn}, erwartet in {ou}")
+    if not int(re.search(r"^userAccountControl: (\d+)", out, re.MULTILINE).group(1)) & 2:
+        fail(f"Platzhalter {name} ist nicht deaktiviert")
+    print(f"OK Platzhalter {dn} deaktiviert")
+    for variant in (name, name.upper()):
+        add = subprocess.run(["samba-tool", "user", "add", variant, "--random-password"], capture_output=True, text=True)
+        if add.returncode == 0:
+            fail(f"samba-tool user add {variant} gelang trotz Platzhalter")
+    print(f"OK samba-tool user add {name} / {name.upper()} abgewiesen (Name vergeben)")
+    # Über LDAP als Domänen-Admin (e2e-anna): Löschschutz per Deny-ACE
+    anna = state()["users"]["e2e-anna"]
+    for target in (["user", "delete", name], ["ou", "delete", "OU=Havora-System", "--force-subtree-delete"]):
+        done = subprocess.run(["samba-tool", *target, "-H", "ldap://127.0.0.1", f"-Ue2e-anna%{anna}"],
+                              capture_output=True, text=True)
+        if done.returncode == 0:
+            fail(f"samba-tool {' '.join(target)} über LDAP als e2e-anna gelang (Löschschutz fehlt)")
+        if "insufficient" not in (done.stderr + done.stdout).lower():
+            fail(f"samba-tool {' '.join(target)}: unerwarteter Fehler {(done.stderr or done.stdout)[-300:]!r}")
+    if name not in samba("user", "list"):
+        fail(f"Platzhalter {name} ist weg")
+    print("OK Löschen von Platzhalter und OU über LDAP als Domänen-Admin verweigert (Deny-ACE)")
+    line = reserved_status()
+    if not line.startswith("0 "):
+        fail(f"Status mit Platzhaltern nicht OK: {line}")
+    print(f"OK Status: {line}")
+
+
+def step_reserved_conflict():
+    """Fremde Konten mit reserviertem Namen bzw. reservierter Mail: Authelia findet sie nicht, Status CRIT; dann aufräumen."""
+    d = domain()
+    password = "Hv-" + secrets.token_urlsafe(12) + "9a"
+    accounts = {"havora-e2e": f"e2e-x@{d}", "e2e-havx": f"havora-x@{d}"}
+    for name, mail in accounts.items():
+        subprocess.run(["samba-tool", "user", "delete", name], capture_output=True)
+        samba("user", "add", name, "--random-password", f"--mail-address={mail}")
+        samba("user", "setpassword", name, stdin=f"{password}\n{password}\n")
+    for name, mail in accounts.items():
+        if firstfactor_ok(name, password) or firstfactor_ok(mail, password):
+            fail(f"{name} ({mail}) meldet sich an Authelia an (ldap_user_filter fehlt?)")
+    print("OK havora-e2e und e2e-havx (Mail havora-x@) finden an Authelia keine Anmeldung")
+    line = reserved_status()
+    if not line.startswith("2 ") or "CN=havora-e2e," not in line or "havora-x@" not in line:
+        fail(f"Status nicht CRIT mit beiden Objekten: {line}")
+    print(f"OK Status CRIT: {line[:200]}")
+    shown = subprocess.run(["havora", "status"], capture_output=True, text=True).stdout
+    if "e2e-havx" not in shown:
+        fail("havora status nennt e2e-havx nicht")
+    print("OK havora status nennt das Objekt")
+
+
+def step_reserved_cleanup():
+    """Testkonten löschen, Status wieder OK (nichts wird automatisch gelöscht)."""
+    for name in ("havora-e2e", "e2e-havx"):
+        subprocess.run(["samba-tool", "user", "delete", name], capture_output=True)
+    line = reserved_status()
+    if not line.startswith("0 "):
+        fail(f"Status nach dem Aufräumen nicht OK: {line}")
+    print(f"OK aufgeräumt, Status: {line}")
+
+
 def main():
     steps = {"users": step_users, "totp": step_totp, "forward-auth": step_forward_auth,
-             "forward-auth-deny": step_forward_auth_deny, "oidc": step_oidc, "samadcon": step_samadcon,
+             "forward-auth-deny": step_forward_auth_deny, "oidc": step_oidc, "samadcon": step_samadcon, "samadcon-without-sso": step_samadcon_without_sso,
              "service-account": step_service_account,
+             "reserved-placeholder": lambda: step_reserved_placeholder(*sys.argv[2:3]),
+             "reserved-conflict": step_reserved_conflict, "reserved-cleanup": step_reserved_cleanup,
              "ldap-account": lambda: step_ldap_account(*sys.argv[2:3]),
              "ldap-disabled": lambda: step_ldap_disabled(*sys.argv[2:3]),
              "login": lambda: print("OK Anmeldung mit TOTP: Stufe "

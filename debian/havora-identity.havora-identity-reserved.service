@@ -1,0 +1,12 @@
+[Unit]
+Description=Havora Workspace: AD-Objekte mit reservierten Namen (havora-*) finden
+After=havora-unlock.service
+ConditionPathIsMountPoint=/srv/hv/identity
+
+[Service]
+Type=oneshot
+# Nur lesen und melden (havora status), nie löschen oder sperren
+ExecStart=/usr/bin/python3 /usr/share/havora/modules/identity/scripts/reserved scan
+StateDirectory=havora-identity
+StateDirectoryMode=0700
+TimeoutStartSec=300
