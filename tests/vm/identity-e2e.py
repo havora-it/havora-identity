@@ -832,7 +832,9 @@ def step_system_ou(*extra):
         if not (name == "havora-authelia" or name.startswith("havora-ldap-")):
             continue
         sddl = samba("dsacl", "get", f"--objectdn={found[name]}").lower()
-        if "(d;;wpswcr;;;ps)" not in sddl and "(d;;0x" not in sddl:
+        # Samba gibt die Rechte in eigener Reihenfolge aus (SWWPCR statt WPSWCR)
+        self_deny = {r[i:i + 2] for r in re.findall(r"\(d;;([a-z]+);;;ps\)", sddl) for i in range(0, len(r), 2)}
+        if not {"wp", "sw", "cr"} <= self_deny and "(d;;0x" not in sddl:
             fail(f"{name}: Schreibschutz für SELF fehlt nach dem Verschieben")
         if f"(od;;cr;00299570-246d-11d0-a768-00aa006e0529;;{sid.lower()})" not in sddl:
             fail(f"{name}: Deny 'Kennwort zurücksetzen' für havora-authelia fehlt nach dem Verschieben")
