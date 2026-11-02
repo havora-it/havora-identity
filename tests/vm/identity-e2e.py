@@ -147,13 +147,42 @@ def code_in(message):
     return None
 
 
+MAIL_STATE = Path("/root/mail-e2e.json")
+
+
+def mail_login(user):
+    """IMAP-Anmeldung (Name, Passwort) für das Postfach des Nutzers."""
+    address = f"{user}@{domain()}"
+    data = json.loads(MAIL_STATE.read_text()) if MAIL_STATE.exists() else {}
+    devices = data.get("devices", {})
+    if user in devices:
+        return address, devices[user]
+    out = subprocess.run(["havora-mail", "device-password", address, "--name", f"E2E {user}"],
+                         capture_output=True, text=True)
+    secret = next((line.split(":", 1)[1].strip() for line in out.stdout.splitlines()
+                   if line.strip().startswith("Passwort:")), None)
+    if out.returncode == 0 and secret:
+        devices[user] = secret
+        data["devices"] = devices
+        MAIL_STATE.write_text(json.dumps(data))
+        return address, secret
+    admin = Path("/var/lib/havora/secrets/mail_admin")
+    if "device-password" not in subprocess.run(["havora-mail", "--help"], capture_output=True,
+                                               text=True).stdout and admin.exists():
+        return f"{address}%havora", admin.read_text().strip()
+    fail(f"havora-mail device-password {user}: {out.returncode} {out.stdout[-300:]} {out.stderr[-300:]}")
+
+
 def otc_from_imap(user):
     """Mit havora-mail sendet Authelia über Stalwart: Code aus dem Postfach (ungelesen, neueste zuerst).
 
-    Anmeldung als Master mit dem Verwaltungszugang von Stalwart (nur vom
-    Server): Das AD-Passwort gilt ab havora-mail 0.5 nicht mehr an IMAP (nur
+    Das AD-Passwort gilt ab havora-mail 0.5 nicht mehr an IMAP (nur
     Geräte-Passwörter), und für ein Geräte-Passwort aus dem Webmailer bräuchte
-    es den zweiten Faktor, der hier erst eingerichtet wird."""
+    es den zweiten Faktor, der hier erst eingerichtet wird. Darum ein
+    Geräte-Passwort per `havora-mail device-password` (geteilt mit
+    mail-e2e.py über /root/mail-e2e.json). Ab havora-mail 0.7 gibt es keine
+    Master-Anmeldung mehr; nur ältere Stände ohne den Befehl melden sich noch
+    als Master mit dem Secret mail_admin an."""
     import imaplib
     import socket
     ctx = ssl.create_default_context()
@@ -165,14 +194,11 @@ def otc_from_imap(user):
             self.sock = ctx.wrap_socket(socket.create_connection(("127.0.0.1", 4993), timeout=30), server_hostname=host)
             self.file = self.sock.makefile("rb")
 
+    login = mail_login(user)
     deadline = time.time() + 90
     while time.time() < deadline:
         m = Conn(host, 4993)
-        admin = Path("/var/lib/havora/secrets/mail_admin")
-        if admin.exists():
-            m.login(f"{user}@{domain()}%havora", admin.read_text().strip())
-        else:
-            m.login(f"{user}@{domain()}", state()["users"][user])
+        m.login(*login)
         m.select("INBOX")
         _, ids = m.search(None, "UNSEEN")
         for i in reversed(ids[0].split()):
