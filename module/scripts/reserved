@@ -28,7 +28,7 @@ jeder anderen OU nach Havora-System verschieben (samba-tool user move):
 havora-authelia, havora-ldap-*, die übrigen Mitglieder von
 havora-service-accounts und die Dienstkonten der Module (ad_accounts, z. B.
 havora-adressbuch), jeweils nur mit reserviertem Präfix. havora-core (ab
-0.27.0) rendert ihre DNs dort, Authelia startet erst danach. Explizite ACEs
+0.28.0) rendert ihre DNs dort, Authelia startet erst danach. Explizite ACEs
 am Konto (Schreibschutz für SELF, Deny für "Kennwort zurücksetzen") ziehen
 mit um; das Recht von Authelia an normalen Konten hängt per SID an der
 Wurzel der Domäne und erbt in jede OU. Scheitert move, scheitert der Start

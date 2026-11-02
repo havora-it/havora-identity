@@ -21,7 +21,7 @@
 # Alle Dienstkonten liegen in der OU Havora-System (ab 0.24.0, Entscheidung
 # Thorsten 2026-11-02): Vor dem Anlegen legt scripts/reserved move die OU an
 # und verschiebt bestehende Konten aus CN=Users dorthin; neue Konten entstehen
-# gleich dort (--userou). havora-core (ab 0.27.0) rendert ihre DNs in dieser
+# gleich dort (--userou). havora-core (ab 0.28.0) rendert ihre DNs in dieser
 # OU, Authelia und die Module binden erst nach diesem Lauf damit.
 #
 # Danach legt scripts/reserved apply die Platzhalter für reservierte Namen

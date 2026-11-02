@@ -10,7 +10,7 @@ havora-identity (0.24.0) unstable; urgency=medium
     Explizite ACEs (Schreibschutz SELF, Deny Kennwort zurücksetzen) ziehen
     mit um, das Reset-Recht von Authelia hängt per SID an der Wurzel.
   * Authelia bindet als CN=havora-authelia,OU=Havora-System,<base_dn>.
-  * Depends: havora-core (>= 0.27.0) (ldap_account() mit DN in der OU).
+  * Depends: havora-core (>= 0.28.0) (ldap_account() mit DN in der OU).
   * E2E: Schritt system-ou (Konten in der OU, ACEs mitgezogen); Lesekonto
     und Dienstkonto prüfen den DN in der OU.
 
