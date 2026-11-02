@@ -1,0 +1,381 @@
+#!/usr/bin/python3
+"""Reservierte Namen havora-* im AD (siehe freehold-docs/architektur/reservierte-namen.md).
+
+Havoras technische Konten heißen havora-…: im AD (havora-authelia,
+havora-ldap-*, havora-adressbuch …) und nur lokal in Modulen (Stalwart:
+havora-admin, havora-sso-issuer, havora-smtp-<modul>; Matrix:
+havora-bot-<modul>). Ein AD-Konto gleichen Namens bzw. mit gleicher
+Mailadresse könnte mit ihnen kollidieren. Dieses Skript hat zwei Teile:
+
+apply (Ebene 1, im Container havora-identity-samba-accounts, nach den
+Dienstkonten): OU Havora-System anlegen, falls sie fehlt, und darin je
+reservierten lokalen Namen ein deaktiviertes Platzhalter-Konto. Weil
+sAMAccountName (und userPrincipalName) im AD eindeutig sind, kann dann kein
+Werkzeug (RSAT, samba-tool, SAMADCON) ein Konto gleichen Namens anlegen.
+Löschschutz wie „Objekt vor zufälligem Löschen schützen“ in ADUC: an jedem
+Platzhalter verweigert für Jeder (WD) Löschen, Teilbaum löschen und
+Schreiben (SD, DT, WP, SW, CR), an der OU Löschen, Teilbaum löschen und
+Unterobjekte löschen (SD, DT, DC). Das gilt für alle Zugriffe über LDAP
+(auch Domänen-Admins); samba-tool direkt auf sam.ldb (Systemkontext) prüft
+keine Rechte. Idempotent: Fehlendes wird ergänzt, nichts entfernt. Ein Name,
+der schon außerhalb der OU vergeben ist, bekommt keinen Platzhalter; das
+meldet scan.
+
+scan (Ebene 3, auf dem Host als root, Timer havora-identity-reserved): sucht
+AD-Objekte mit reserviertem Namen bzw. reservierter Mailadresse außerhalb
+von Havora-System und schreibt das Ergebnis nach
+/var/lib/havora-identity/reserved.json. Ausgenommen sind Mitglieder der
+Gruppe havora-service-accounts, Dienstkonten der Module (ad_accounts, z. B.
+havora-adressbuch; dafür auch kein Platzhalter) und bei Gruppen und
+Computern der Name (Gruppen wie havora-meet-users legen Module an). Es wird
+nichts gelöscht oder gesperrt.
+
+status (havora status, module.yaml: status_checks über reserved-status):
+eine Zeile im Format von Checkmk aus dem Ergebnis von scan; CRIT mit den
+Objekten, WARN wenn die Prüfung älter als zwei Stunden ist.
+
+Aufruf: reserved apply [DATEI] | scan [DATEI] | status
+DATEI: gerenderte Liste (templates/reserved.json.j2), Standard
+/etc/havora/reserved.json im Container bzw. /srv/hv/identity/reserved.json
+auf dem Host.
+"""
+import base64
+import contextlib
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+SAM = "/var/lib/samba/private/sam.ldb"
+SAMBA_EXEC = os.environ.get("HAVORA_SAMBA_EXEC", "/usr/sbin/havora-samba-exec")
+STATE = Path(os.environ.get("HAVORA_RESERVED_STATE", "/var/lib/havora-identity/reserved.json"))
+SERVICE_GROUP = "havora-service-accounts"
+DEFAULTS = {"prefixes": ["havora-"], "names": ["havora"], "ou": "Havora-System", "accounts": []}
+# Löschschutz (SDDL): Platzhalter bzw. OU, verweigert für Jeder (WD)
+PLACEHOLDER_ACE = "(D;;WPSWCRSDDT;;;WD)"
+OU_ACE = "(D;;DCSDDT;;;WD)"
+UF_ACCOUNTDISABLE = 2
+# Rechte in SDDL (Verzeichnisdienste); Samba gibt sie in eigener
+# Reihenfolge bzw. als Hexwert aus, deshalb wird die Maske verglichen
+RIGHTS = {"CC": 0x1, "DC": 0x2, "LC": 0x4, "SW": 0x8, "RP": 0x10, "WP": 0x20, "DT": 0x40, "LO": 0x80,
+          "CR": 0x100, "SD": 0x10000, "RC": 0x20000, "WD": 0x40000, "WO": 0x80000,
+          "GA": 0x10000000, "GX": 0x20000000, "GW": 0x40000000, "GR": 0x80000000}
+ACE = re.compile(r"\(([A-Z]+);([^;()]*);([^;()]*);([^;()]*);([^;()]*);([^;()]*)\)")
+MAX_AGE = 2 * 3600
+CHECKED = ("samaccountname", "userprincipalname", "mail", "proxyaddresses")
+
+
+def load_config(path):
+    """Präfixe, Namen, OU und Konten aus der gerenderten Liste (fehlt sie: Vorgaben)."""
+    config = dict(DEFAULTS)
+    try:
+        config.update(json.loads(Path(path).read_text()))
+    except FileNotFoundError:
+        pass
+    config["prefixes"] = [p.lower() for p in config["prefixes"]]
+    config["names"] = [n.lower() for n in config["names"]]
+    return config
+
+
+def reserved_hit(attribute, value, prefixes, names):
+    """Regel (Präfix bzw. Name), wenn der Wert reserviert ist, sonst None.
+
+    Verglichen wird der lokale Teil vor @, ohne Rücksicht auf Groß- und
+    Kleinschreibung; proxyAddresses nur mit Typ SMTP (SMTP:/smtp:), wie
+    SAMADCON (ad/write_guard.py).
+    """
+    attribute = attribute.lower()
+    text = value.strip().lower()
+    if attribute == "proxyaddresses":
+        kind, colon, address = text.partition(":")
+        if not colon or kind != "smtp":
+            return None
+        text = address
+    local = text.partition("@")[0]
+    if attribute == "samaccountname":
+        local = local.removesuffix("$")
+    for prefix in prefixes:
+        if local.startswith(prefix):
+            return prefix + "*"
+    for name in names:
+        if local == name:
+            return name
+    return None
+
+
+def rights_mask(text):
+    """Maske aus SDDL-Rechten (Kürzel wie SDDT oder Hexwert 0x…)."""
+    if text.lower().startswith("0x"):
+        return int(text, 16)
+    mask = 0
+    for i in range(0, len(text), 2):
+        mask |= RIGHTS.get(text[i:i + 2], 0)
+    return mask
+
+
+def denied(sddl, rights):
+    """Verweigern Deny-ACEs für Jeder (WD) im DACL mindestens diese Rechte (auf dem Objekt selbst)?"""
+    dacl = sddl.partition("D:")[2].partition("S:")[0]
+    mask = 0
+    for kind, flags, access, guid, _, sid in ACE.findall(dacl):
+        if kind == "D" and sid in ("WD", "S-1-1-0") and not guid and "IO" not in flags:
+            mask |= rights_mask(access)
+    needed = rights_mask(rights)
+    return mask & needed == needed
+
+
+def ace_rights(ace):
+    return ace.split(";")[2]
+
+
+def dn_within(dn, ancestor):
+    """Liegt dn in ancestor (oder ist es)? Vergleich ohne Groß-/Kleinschreibung und Leerzeichen."""
+    def key(text):
+        return [part.strip().lower() for part in text.split(",")]
+    d, a = key(dn), key(ancestor)
+    return len(d) >= len(a) and d[len(d) - len(a):] == a
+
+
+def findings(entries, config, domain_dn):
+    """Objekte mit reservierten Werten außerhalb der OU: [{dn, attribute, value, rule}]."""
+    ou_dn = f"OU={config['ou']},{domain_dn}"
+    service = f"CN={SERVICE_GROUP},CN=Users,{domain_dn}".lower()
+    # Dienstkonten der Module im AD (module.yaml: ad_accounts)
+    own = {a["name"].lower() for a in config["accounts"] if a.get("kind") == "ad"}
+    result = []
+    for entry in entries:
+        dn = entry["dn"][0]
+        if dn_within(dn, ou_dn):
+            continue
+        if service in [m.lower() for m in entry.get("memberof", [])]:
+            continue
+        if own & {v.lower() for v in entry.get("samaccountname", [])}:
+            continue
+        classes = [c.lower() for c in entry.get("objectclass", [])]
+        named = "group" not in classes and "computer" not in classes
+        for attribute in CHECKED:
+            if attribute in ("samaccountname", "userprincipalname") and not named:
+                continue
+            for value in entry.get(attribute, []):
+                rule = reserved_hit(attribute, value, config["prefixes"], config["names"])
+                if rule:
+                    result.append({"dn": dn, "attribute": attribute, "value": value, "rule": rule})
+    return result
+
+
+def parse_ldif(text):
+    """Einträge aus der Ausgabe von ldbsearch: [{attribut klein: [werte]}], dn unter "dn".
+
+    Fortsetzungszeilen (Leerzeichen am Anfang) und Base64-Werte (attr::)
+    werden zusammengesetzt bzw. dekodiert.
+    """
+    lines = []
+    for line in text.splitlines():
+        if line.startswith(" ") and lines:
+            lines[-1] += line[1:]
+        else:
+            lines.append(line)
+    entries, entry = [], None
+    for line in lines:
+        if not line or line.startswith("#"):
+            continue
+        key, sep, value = line.partition(":")
+        if not sep:
+            continue
+        if value.startswith(":"):
+            value = base64.b64decode(value[1:].strip()).decode("utf-8", errors="replace")
+        else:
+            value = value.strip()
+        key = key.lower()
+        if key == "dn":
+            entry = {"dn": [value]}
+            entries.append(entry)
+        elif entry is not None:
+            entry.setdefault(key, []).append(value)
+    return entries
+
+
+def ldap_filter(config):
+    """Grober Suchfilter (Präfix ohne Bindestrich-Prüfung genügt nicht: genau prüft reserved_hit)."""
+    parts = []
+    for value in config["prefixes"] + config["names"]:
+        value = value.replace("\\", "\\5c").replace("*", "\\2a").replace("(", "\\28").replace(")", "\\29")
+        parts += [f"(sAMAccountName={value}*)", f"(userPrincipalName={value}*)", f"(mail={value}*)",
+                  f"(proxyAddresses=smtp:{value}*)"]
+    return "(|" + "".join(parts) + ")"
+
+
+# --- apply: OU und Platzhalter (im Container) ------------------------------
+
+class SambaTool:
+    """samba-tool und ldbsearch direkt auf sam.ldb (im Samba-Image)."""
+
+    def __init__(self, run=subprocess.run):
+        self.run = run
+
+    def _call(self, *args, check=True):
+        out = self.run(list(args), capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        if check and out.returncode != 0:
+            raise RuntimeError(f"{args[0]} {args[1] if len(args) > 1 else ''}: "
+                               f"{(out.stderr or out.stdout).strip()[:300]}")
+        return out
+
+    def domain_dn(self):
+        entries = parse_ldif(self._call("ldbsearch", "-H", SAM, "-s", "base", "-b", "", "defaultNamingContext").stdout)
+        return entries[0]["defaultnamingcontext"][0]
+
+    def exists(self, dn):
+        out = self._call("ldbsearch", "-H", SAM, "-s", "base", "-b", dn, "dn", check=False)
+        return out.returncode == 0 and bool(parse_ldif(out.stdout))
+
+    def account(self, name):
+        """(dn, userAccountControl) des Objekts mit diesem sAMAccountName oder None."""
+        found = parse_ldif(self._call("ldbsearch", "-H", SAM, f"(sAMAccountName={name})", "dn",
+                                      "userAccountControl").stdout)
+        if not found:
+            return None
+        return found[0]["dn"][0], int(found[0].get("useraccountcontrol", ["0"])[0])
+
+    def create_ou(self, ou, description):
+        self._call("samba-tool", "ou", "create", f"OU={ou}", f"--description={description}", "-H", SAM)
+
+    def create_placeholder(self, name, ou, description):
+        self._call("samba-tool", "user", "add", name, "--random-password", f"--userou=OU={ou}",
+                   f"--description={description}", "-H", SAM)
+
+    def disable(self, name):
+        self._call("samba-tool", "user", "disable", name, "-H", SAM)
+
+    def sddl(self, dn):
+        return self._call("samba-tool", "dsacl", "get", f"--objectdn={dn}", "-H", SAM).stdout
+
+    def add_ace(self, dn, ace):
+        self._call("samba-tool", "dsacl", "set", f"--objectdn={dn}", f"--sddl={ace}", "-H", SAM)
+
+
+def apply(config, ad):
+    """OU, Löschschutz und Platzhalter sicherstellen; Meldungen fürs Journal."""
+    messages = []
+    domain_dn = config.get("base_dn") or ad.domain_dn()
+    ou_dn = f"OU={config['ou']},{domain_dn}"
+    if not ad.exists(ou_dn):
+        ad.create_ou(config["ou"], "Havora: reservierte Namen und Platzhalter (nicht ändern)")
+        messages.append(f"OU {ou_dn} angelegt")
+    if not denied(ad.sddl(ou_dn), ace_rights(OU_ACE)):
+        ad.add_ace(ou_dn, OU_ACE)
+        messages.append(f"{ou_dn}: Löschschutz gesetzt")
+    for entry in config["accounts"]:
+        name = entry["name"]
+        if entry.get("kind") == "ad":
+            continue  # Dienstkonto eines Moduls im AD, kein Platzhalter
+        found = ad.account(name)
+        if found is None:
+            try:
+                ad.create_placeholder(name, config["ou"], f"Havora: reservierter Name ({entry.get('module', '-')}, "
+                                                          f"{entry.get('kind', 'lokal')}), Platzhalter, nicht anmeldbar")
+            except RuntimeError as e:
+                # z. B. Name zu lang: kein Platzhalter, aber apply läuft weiter
+                messages.append(f"WARNUNG Platzhalter {name} nicht angelegt: {e}")
+                continue
+            messages.append(f"Platzhalter {name} angelegt")
+            found = ad.account(name)
+        dn, uac = found
+        if not dn_within(dn, ou_dn):
+            messages.append(f"WARNUNG {name} ist schon vergeben ({dn}), kein Platzhalter; siehe havora status")
+            continue
+        if not uac & UF_ACCOUNTDISABLE:
+            ad.disable(name)
+            messages.append(f"Platzhalter {name} deaktiviert")
+        if not denied(ad.sddl(dn), ace_rights(PLACEHOLDER_ACE)):
+            ad.add_ace(dn, PLACEHOLDER_ACE)
+            messages.append(f"{name}: Lösch- und Schreibschutz gesetzt")
+    return messages
+
+
+# --- scan und status (Host) -------------------------------------------------
+
+def search(config, run=subprocess.run):
+    """Kandidaten und DN der Domäne über havora-samba-exec ldbsearch."""
+    def ldbsearch(*args):
+        out = run([SAMBA_EXEC, "ldbsearch", "-H", SAM, *args], capture_output=True, text=True, timeout=120,
+                  stdin=subprocess.DEVNULL)
+        if out.returncode != 0:
+            raise RuntimeError(f"ldbsearch: {out.stderr.strip()[:200]}")
+        return parse_ldif(out.stdout)
+    domain_dn = config.get("base_dn") or \
+        ldbsearch("-s", "base", "-b", "", "defaultNamingContext")[0]["defaultnamingcontext"][0]
+    entries = ldbsearch(ldap_filter(config), "sAMAccountName", "userPrincipalName", "mail", "proxyAddresses",
+                        "objectClass", "memberOf")
+    return entries, domain_dn
+
+
+def scan(config, run=subprocess.run, state=STATE, now=time.time):
+    entries, domain_dn = search(config, run)
+    found = findings(entries, config, domain_dn)
+    state.parent.mkdir(parents=True, exist_ok=True)
+    tmp = state.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"time": int(now()), "ou": f"OU={config['ou']},{domain_dn}", "findings": found},
+                              ensure_ascii=False, indent=1) + "\n")
+    tmp.replace(state)
+    for f in found:
+        print(f"KRITISCH {f['dn']}: {f['attribute']} {f['value']} ist reserviert ({f['rule']})", flush=True)
+    return found
+
+
+def status(state=STATE, now=time.time):
+    """Eine Zeile für havora status (Checkmk: Zustand Dienst Metriken Text)."""
+    service = '"Identity_Reservierte_Namen"'
+    try:
+        data = json.loads(state.read_text())
+    except FileNotFoundError:
+        return f"3 {service} - noch nicht geprüft (havora-identity-reserved.timer)"
+    except PermissionError:
+        return f"3 {service} - Ergebnis {state} nicht lesbar (havora status als root)"
+    except ValueError:
+        return f"3 {service} - Ergebnis {state} unlesbar"
+    found = data.get("findings", [])
+    age = int(now()) - int(data.get("time", 0))
+    metrics = f"reserved_conflicts={len(found)};;1"
+    if found:
+        objects = sorted({f"{f['dn']} ({f['attribute']}={f['value']})" for f in found})
+        return (f"2 {service} {metrics} {len(objects)} Objekt(e) mit reserviertem Namen außerhalb von "
+                f"{data.get('ou', 'Havora-System')}: " + "; ".join(objects))
+    if age > MAX_AGE:
+        return f"1 {service} {metrics} letzte Prüfung vor {age // 60} min (havora-identity-reserved.timer)"
+    return f"0 {service} {metrics} keine fremden Objekte mit reservierten Namen (havora-*)"
+
+
+def main(argv):
+    command = argv[1] if len(argv) > 1 else ""
+    if command == "apply":
+        config = load_config(argv[2] if len(argv) > 2 else "/etc/havora/reserved.json")
+        for message in apply(config, SambaTool()):
+            print(message, flush=True)
+        print("reservierte Namen aktuell")
+        return 0
+    if command == "scan":
+        config = load_config(argv[2] if len(argv) > 2 else "/srv/hv/identity/reserved.json")
+        found = scan(config)
+        print(f"{len(found)} Objekt(e) mit reserviertem Namen außerhalb der OU")
+        return 0
+    if command == "status":
+        # Noch keine Prüfung (Timer läuft erst 2 min nach apply): als root
+        # gleich jetzt prüfen statt UNKNOWN zu melden
+        if not STATE.exists() and os.geteuid() == 0:
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    scan(load_config("/srv/hv/identity/reserved.json"))
+            except (OSError, RuntimeError, IndexError, KeyError, subprocess.SubprocessError):
+                pass
+        print(status())
+        return 0
+    print("Aufruf: reserved apply [DATEI] | scan [DATEI] | status", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

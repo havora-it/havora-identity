@@ -37,6 +37,13 @@ Environment=SAMADCON_PROXY_USER_HEADER=Remote-User
 Environment=SAMADCON_PROXY_USER_REQUIRED={{ '1' if config.identity.samadcon.require_sso | default(true) else '0' }}
 Environment=SAMADCON_DEFAULT_LANGUAGE={{ config.identity.samadcon.language }}
 # Fallback LDAPS: CA des DC (Standard ist LDAP mit Kerberos-Verschlüsselung)
+# Reservierte Namen (ab SAMADCON 0.6.27): lehnt havora-* bzw. havora als
+# Konto, UPN, mail und SMTP-Adresse ab; Objekte in Havora-System (Platzhalter)
+# nur anzeigen. Eine Hilfe in der Oberfläche, Schutz geben Platzhalter und
+# Rechte im AD (scripts/reserved)
+Environment=SAMADCON_RESERVED_PREFIXES={{ reserved.prefixes | join(',') }}
+Environment=SAMADCON_RESERVED_NAMES={{ reserved.names | join(',') }}
+Environment=SAMADCON_PROTECTED_OUS=OU={{ reserved.ou }},DC={{ config.identity.realm.lower().split('.') | join(',DC=') }}
 Environment=SAMADCON_LDAP_CA_FILE=/etc/samadcon/ca/samba-ca.pem
 Environment=TZ={{ config.customer.timezone }}
 # Läuft als UID 1000 im Container: U übergibt die Verzeichnisse

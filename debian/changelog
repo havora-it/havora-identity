@@ -1,3 +1,21 @@
+havora-identity (0.22.0) unstable; urgency=medium
+
+  * Reservierte Namen havora-* (havora-core 0.26.0, SAMADCON 0.6.27):
+    - OU Havora-System mit deaktivierten Platzhaltern für Konten, die nur
+      lokal in Modulen existieren (havora-admin, havora-sso-issuer,
+      havora-smtp-<modul>, havora-bot-<modul>), Lösch- und Schreibschutz per
+      Deny-ACE für Jeder (scripts/reserved apply im Einmal-Container).
+    - Authelia findet keine Konten mit reserviertem Namen, UPN, mail oder
+      SMTP-Adresse (ldap_user_filter()).
+    - SAMADCON: SAMADCON_RESERVED_PREFIXES=havora-,
+      SAMADCON_RESERVED_NAMES=havora, SAMADCON_PROTECTED_OUS=OU=Havora-System.
+    - havora-identity-reserved.timer (alle 15 min) sucht Objekte mit
+      reservierten Namen bzw. Adressen außerhalb der OU; havora status
+      meldet sie als CRIT (Identity_Reservierte_Namen). Nichts wird gelöscht
+      oder gesperrt.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Mon, 02 Nov 2026 12:00:00 +0100
+
 havora-identity (0.20.0) unstable; urgency=medium
 
   * SAMADCON 0.6.26 hinter Authelia: Der Benutzer aus der Anmeldung bei
