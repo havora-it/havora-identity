@@ -28,6 +28,7 @@ CONFIG = {
         "functional_level": "2016",
         "authelia": {"admin_groups": ["Domain Admins"], "consent": "pre-configured", "log_level": "info"},
         "samadcon": {"enabled": True, "language": "de"},
+        "invite": {"enabled": True, "valid": "7d"},
     },
     "smtp": {"host": "smtp.example.net", "encryption": "starttls", "username": "sso@muster.de",
              "password": "secret:smtp_password", "sender": "Kanzlei <sso@muster.de>"},
@@ -562,7 +563,10 @@ def test_without_clients_no_oidc():
 
 
 def test_accounts_env_and_no_secret_in_quadlets():
-    assert render("accounts.env.j2") == "AUTHELIA_PASSWORD=geheim-authelia_ldap\n"
+    assert render("accounts.env.j2") == "AUTHELIA_PASSWORD=geheim-authelia_ldap\nINVITE_PASSWORD=geheim-invite_ldap\n"
+    off = copy.deepcopy(CONFIG)
+    off["identity"]["invite"]["enabled"] = False
+    assert render("accounts.env.j2", off) == "AUTHELIA_PASSWORD=geheim-authelia_ldap\n"
     for entry in META["quadlets"]:
         assert "geheim-" not in render(entry["file"], quadlet=True)
 
@@ -704,6 +708,69 @@ def test_unbound_asks_dc_for_ad_zone():
     entry = [f for f in meta["files"] if f["template"] == "unbound.conf.j2"][0]
     assert entry["dest"] == "/etc/unbound/unbound.conf.d/havora-identity.conf"
     assert entry["reload"] == ["unbound.service"]
+
+
+def test_invite_quadlet_and_config():
+    """Rechtetrennung: öffentlicher Teil ohne Geheimnisse, Helfer nur über den Unix-Socket."""
+    pod = render("havora-identity.pod", quadlet=True)
+    assert "127.0.0.1:9092:9092/tcp" in re.findall(r"^PublishPort=(.*)$", pod, re.MULTILINE)
+    public = render("havora-identity-invite.container", quadlet=True)
+    helper = render("havora-identity-invite-helper.container", quadlet=True)
+    for content in (public, helper):
+        assert setting(content, "Pod") == "havora-identity.pod" and setting(content, "ReadOnly") == "true"
+        assert setting(content, "Image") == "registry.havora-it.de/havora-identity/samba:4.24"
+        assert setting(content, "DropCapability") == "all"
+        assert "%h/invite-socket:/run/havora-invite-socket" in re.findall(r"^Volume=(.*)$", content, re.MULTILINE)
+    pv = re.findall(r"^Volume=(.*)$", public, re.MULTILINE)
+    assert not any("authelia" in v or v.startswith("%h/invite:") or "helper.json" in v for v in pv)
+    assert "Mount=" not in public and setting(public, "LogOpt") == "tag=havora-invite"
+    assert "Requires=havora-identity-invite-helper.service" in public
+    hv = re.findall(r"^Volume=(.*)$", helper, re.MULTILINE)
+    assert "%h/authelia:/authelia" in hv and "%h/invite:/var/lib/havora-invite" in hv
+    assert "Mount=type=image,source=registry.havora-it.de/havora-identity/authelia:4.39" in helper
+    assert "PublishPort" not in helper
+    cfg = json.loads(render("invite.json.j2"))
+    assert cfg["start_url"] == "https://start.muster.de" and "ldap" not in cfg and "geheim" not in json.dumps(cfg)
+    assert cfg["links"][-1] == {"key": "sso", "url": "https://sso.muster.de"}
+    hcfg = json.loads(render("invite-helper.json.j2"))
+    assert hcfg["ldap"]["user"] == "havora-invite" and hcfg["ldap"]["password"] == "geheim-invite_ldap"
+    assert hcfg["ldap"]["base_dn"] == "DC=ad,DC=muster,DC=de" and hcfg["authelia"]["encryption_key"]
+    entries = {e["template"]: e for e in META["files"]}
+    assert entries["invite-helper.json.j2"]["mode"] == "0600" and entries["invite.json.j2"]["mode"] == "0640"
+    off = copy.deepcopy(CONFIG)
+    off["identity"]["invite"]["enabled"] = False
+    assert "9092" not in render("havora-identity.pod", off, quadlet=True)
+    assert "start." not in render("proxy.caddy.j2", off)
+    for name in ("havora-identity-invite.container", "havora-identity-invite-helper.container"):
+        q = next(e for e in META["quadlets"] if e["file"] == name)
+        assert condition(q["when"], CONFIG) and not condition(q["when"], off)
+    assert "start" in META["hostnames"] and {"name": "invite_ldap", "type": "password"} in META["secrets"]
+
+
+def test_invite_route_without_token_in_log():
+    caddy = render("proxy.caddy.j2")
+    block = caddy.split("start.muster.de {", 1)[1]
+    assert "import havora-public" in block and "log_skip /i/*" in block
+    assert "import havora-ratelimit invite 60 1m" in block
+    # Baustein kommt aus dem Caddyfile von havora-proxy: proxy vor identity einrichten
+    assert "proxy" in META["requires"]
+    assert "reverse_proxy 127.0.0.1:9092" in block and "havora-auth" not in block
+
+
+def test_crowdsec_invite():
+    with_cs = dict(CONFIG, crowdsec={})
+    for name in ("crowdsec-invite-parser.yaml.j2", "crowdsec-invite-scenario.yaml.j2", "acquis-invite.yaml.j2"):
+        entry = next(e for e in META["files"] if e["template"] == name)
+        assert condition(entry["when"], with_cs) and not condition(entry["when"], CONFIG)
+    parser = yaml.safe_load(render("crowdsec-invite-parser.yaml.j2"))
+    assert parser["filter"] == "evt.Parsed.program == 'havora-invite'"
+    pattern = parser["nodes"][0]["grok"]["pattern"]
+    assert "%{IP:invite_ip}" in pattern
+    scenario = yaml.safe_load(render("crowdsec-invite-scenario.yaml.j2"))
+    assert scenario["type"] == "leaky" and scenario["groupby"] == "evt.Meta.source_ip"
+    acquis = yaml.safe_load(render("acquis-invite.yaml.j2"))
+    assert acquis["journalctl_filter"] == ["CONTAINER_NAME=havora-identity-invite"]
+    assert acquis["labels"] == {"type": "syslog"}
 
 
 # --- reservierte Namen havora-* --------------------------------------------

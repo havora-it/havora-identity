@@ -1,0 +1,20 @@
+{#- Konfiguration der öffentlichen Willkommensseite (havora-identity-invite):
+    keine Geheimnisse (Rechtetrennung, Entscheidung Thorsten 2026-11-02);
+    Token, AD und Authelia nur im Helfer (invite-helper.json). -#}
+{%- set ns = namespace(links=[]) -%}
+{%- if config.mail is defined %}{% set ns.links = ns.links + [{"key": "webmail", "url": "https://" ~ hostname('webmail')}] %}{% endif -%}
+{%- if config.cloud is defined %}{% set ns.links = ns.links + [{"key": "cloud", "url": "https://" ~ hostname('cloud')}] %}{% endif -%}
+{%- if config.chat is defined %}{% set ns.links = ns.links + [{"key": "chat", "url": "https://" ~ hostname('chat')}] %}{% endif -%}
+{%- if config.vault is defined %}{% set ns.links = ns.links + [{"key": "vault", "url": "https://" ~ hostname('vault')}] %}{% endif -%}
+{%- set ns.links = ns.links + [{"key": "sso", "url": "https://" ~ hostname('sso')}] -%}
+{{ {
+  "comment": "Von havora verwaltet (havora-identity) - nicht von Hand ändern.",
+  "listen": "0.0.0.0:9092",
+  "start_url": "https://" ~ hostname('start'),
+  "sso_url": "https://" ~ hostname('sso'),
+  "customer": config.customer.name,
+  "locale": config.customer.locale | default('de_DE'),
+  "valid": config.identity.invite.valid,
+  "links": ns.links,
+  "authelia": {"digits": 6, "period": 30}
+} | tojson(indent=2) }}

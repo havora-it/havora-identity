@@ -245,11 +245,11 @@ def test_status_column(env, capsys):
     out = io.StringIO()
     assert tool.status(run=run, out=out) == 0
     rows = {line.split()[0]: line.split()[1:] for line in out.getvalue().splitlines()}
-    assert rows["NUTZER"] == ["PASSWORTWECHSEL", "ERSTPASSWORT", "TOTP", "KONTO"]
-    assert rows["anna"] == ["-", "gilt", "vorab-ungenutzt", "aktiv"]
-    assert rows["ben"] == ["-", "gilt", "vorab-genutzt", "aktiv"]
-    assert rows["carla"] == ["-", "geändert", "-", "aktiv"]
-    assert rows["dora"] == ["-", "-", "eigenes", "aktiv"]
+    assert rows["NUTZER"] == ["PASSWORTWECHSEL", "ERSTPASSWORT", "TOTP", "EINLADUNG", "KONTO"]
+    assert rows["anna"] == ["-", "gilt", "vorab-ungenutzt", "-", "aktiv"]
+    assert rows["ben"] == ["-", "gilt", "vorab-genutzt", "-", "aktiv"]
+    assert rows["carla"] == ["-", "geändert", "-", "-", "aktiv"]
+    assert rows["dora"] == ["-", "-", "eigenes", "-", "aktiv"]
     # Konto neu angelegt (anderes whenCreated): der TOTP gilt nicht mehr als vorab erzeugt
     dc.accounts["anna"]["whenCreated"] = "20261102100000.0Z"
     out = io.StringIO()
@@ -266,7 +266,7 @@ def test_status_json_and_checklist(env, tmp_path):
     assert tool.status(run=run, out=out, as_json=True) == 0
     rows = {r["user"]: r for r in json.loads(out.getvalue())}
     assert rows["anna"] == {"user": "anna", "password_change": "-", "initial_password": "gilt",
-                            "totp": "vorab-ungenutzt", "account": "aktiv"}
+                            "totp": "vorab-ungenutzt", "invite": "-", "account": "aktiv"}
     # scripts/checklist mit einem nachgebauten havora-identity
     fake = tmp_path / "havora-identity"
 
@@ -279,7 +279,7 @@ def test_status_json_and_checklist(env, tmp_path):
     done = checklist(out.getvalue())
     assert done.returncode == 0
     assert done.stdout.startswith('1 "Einrichtungsblätter für Nutzer" 1 Nutzer noch ohne erste Anmeldung (anna): ')
-    assert "user sheet --all" in done.stdout
+    assert "user sheet --all" in done.stdout and "user invite" in done.stdout
     done = checklist(json.dumps([dict(rows["anna"], totp="vorab-genutzt")]))
     assert done.stdout.startswith('0 "Einrichtungsblätter für Nutzer"')
     assert checklist("[]", rc=1).stdout.startswith('1 "Einrichtungsblätter für Nutzer" Stand von TOTP unbekannt')

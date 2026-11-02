@@ -3,6 +3,8 @@
 # Authelia):
 #
 # - havora-authelia für Authelia, Passwort aus dem Secret authelia_ldap
+# - havora-invite für den Helfer der Willkommensseite (Einladungslinks),
+#   Passwort aus dem Secret invite_ldap (nur mit identity.invite.enabled)
 # - havora-ldap-<name> je Modul mit ldap_accounts in module.yaml
 #   (havora-core >= 0.10.3), Passwörter aus den Secrets ldap_<name>; die
 #   Liste rendert havora apply nach /srv/hv/identity/ldap-accounts
@@ -113,6 +115,17 @@ account() {
 }
 
 account havora-authelia "$AUTHELIA_PASSWORD" "Havora: Dienstkonto für Authelia (LDAP; Kennwort normaler Nutzer zurücksetzen)"
+
+# Einladungslinks (identity.invite.enabled): eigenes Dienstkonto für den
+# Helfer der Willkommensseite, gleiche Rechte wie havora-authelia beim
+# Zurücksetzen (scripts/reset-acl); abgeschaltet: Konto deaktiviert
+if [ -n "${INVITE_PASSWORD:-}" ]; then
+	account havora-invite "$INVITE_PASSWORD" "Havora: Dienstkonto für Einladungslinks (Kennwort normaler Nutzer zurücksetzen)"
+elif [ -n "$(attribute havora-invite userAccountControl)" ] &&
+	[ $(($(attribute havora-invite userAccountControl) & 2)) -eq 0 ]; then
+	tool user disable havora-invite >/dev/null
+	echo "Dienstkonto havora-invite deaktiviert (Einladungen abgeschaltet)"
+fi
 
 wanted=" "
 if [ -f "$list" ]; then
