@@ -40,9 +40,9 @@ RULES = ("Notify=healthy", "HealthOnFailure=kill", "Restart=on-failure", "Restar
 
 
 ACCOUNTS = [{"name": "mail", "module": "mail", "user": "havora-ldap-mail", "secret": "ldap_mail",
-             "dn": "CN=havora-ldap-mail,CN=Users,DC=ad,DC=muster,DC=de"},
+             "dn": "CN=havora-ldap-mail,OU=Havora-System,DC=ad,DC=muster,DC=de"},
             {"name": "cloud", "module": "cloud", "user": "havora-ldap-cloud", "secret": "ldap_cloud",
-             "dn": "CN=havora-ldap-cloud,CN=Users,DC=ad,DC=muster,DC=de"}]
+             "dn": "CN=havora-ldap-cloud,OU=Havora-System,DC=ad,DC=muster,DC=de"}]
 
 
 def split_sender(text):
@@ -236,7 +236,7 @@ def test_authelia_config():
     assert ldap["implementation"] == "activedirectory"
     assert ldap["address"] == "ldaps://dc.ad.muster.de:636"
     assert ldap["base_dn"] == "DC=ad,DC=muster,DC=de"
-    assert ldap["user"] == "CN=havora-authelia,CN=Users,DC=ad,DC=muster,DC=de"
+    assert ldap["user"] == "CN=havora-authelia,OU=Havora-System,DC=ad,DC=muster,DC=de"
     assert ldap["password"] == "geheim-authelia_ldap"
     assert c["authentication_backend"]["password_reset"]["disable"] is False
     assert c["access_control"]["default_policy"] == "two_factor"

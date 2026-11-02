@@ -75,7 +75,8 @@ authentication_backend:
       server_name: dc.{{ realm }}
       minimum_version: TLS1.2
     base_dn: {{ base_dn }}
-    user: CN=havora-authelia,CN=Users,{{ base_dn }}
+    # Dienstkonto in der OU Havora-System (ab 0.24.0, scripts/reserved move)
+    user: CN=havora-authelia,OU={{ reserved.ou }},{{ base_dn }}
     password: {{ secret('authelia_ldap') | tojson }}
     # Gruppen wie die Vorgabe von Authelia (Sicherheits- und
     # Verteilergruppen), aber auch verschachtelt (LDAP_MATCHING_RULE_IN_CHAIN:

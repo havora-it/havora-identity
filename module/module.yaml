@@ -46,6 +46,9 @@ secrets:
 # Legt die Nutzer der Antwortdatei (users) im AD an; havora erzeugt je
 # Nutzer das Secret user_<name> mit dem Erstpasswort (havora-core >= 0.15.0)
 user_passwords: true
+# Dienstkonto des Helfers der Willkommensseite (Einladungslinks), legt
+# scripts/accounts in der OU Havora-System an (havora-core >= 0.28.0)
+ad_accounts: [havora-invite]
 healthchecks: [havora-identity-samba, havora-identity-authelia, havora-identity-samadcon, havora-identity-invite-helper, havora-identity-invite]
 # Authelia verschickt Mail (Einmal-Codes, Hinweise): ohne havora-mail über
 # smtp, sonst über Stalwart (Konto havora-smtp-identity)

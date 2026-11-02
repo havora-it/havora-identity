@@ -275,6 +275,7 @@ class Helper:
         except Unavailable as e:
             return {"ok": False, "error": "unavailable", "reason": str(e)[:120], "user": account["sam"]}
         except Exception as e:  # ldb.LdbError, z. B. kein Recht (Deny-ACE)
+            log("password_failed", user=account["sam"], error=str(e)[:160].replace(" ", "_"))
             return {"ok": False, "error": "failed", "reason": str(e)[:120], "user": account["sam"]}
         if done is None:
             return {"ok": False, "error": "invalid", "reason": "nicht-offen", "user": account["sam"]}

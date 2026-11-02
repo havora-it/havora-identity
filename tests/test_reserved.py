@@ -93,6 +93,8 @@ class FakeAD:
         self.objects = {OU} if ou else set()
         self.accounts, self.acl, self.calls = {}, {}, []
         self.fail = set()
+        # Mitglieder von havora-service-accounts; Schreibweise je Konto
+        self.service, self.names = set(), {}
 
     def domain_dn(self):
         return DOMAIN
@@ -126,6 +128,19 @@ class FakeAD:
     def add_ace(self, dn, ace):
         self.calls.append(("ace", dn, ace))
         self.acl[dn] = ace + self.acl.get(dn, "(A;;RP;;;AU)")
+
+    def service_accounts(self, domain_dn, names):
+        assert domain_dn == DOMAIN
+        self.calls.append(("search", tuple(names)))
+        return [(dn, name) for key, (dn, _) in self.accounts.items()
+                for name in [self.names.get(key, key)]
+                if key in self.service or key == "havora-authelia" or key.startswith("havora-ldap-")
+                or key in [n.lower() for n in names]]
+
+    def move(self, name, parent_dn):
+        self.calls.append(("move", name, parent_dn))
+        entry = self.accounts[name.lower()]
+        entry[0] = f"{entry[0].split(',', 1)[0]},{parent_dn}"
 
 
 def test_apply_creates_ou_placeholders_and_protection():
@@ -184,6 +199,64 @@ def test_apply_failure_is_warning():
     assert "havora-sso-issuer" in ad.accounts
 
 
+# --- move: Dienstkonten in die OU -------------------------------------------
+
+def users(ad, *names, ou="CN=Users"):
+    for name in names:
+        ad.accounts[name.lower()] = [f"CN={name},{ou},{DOMAIN}", 512]
+        ad.names[name.lower()] = name
+
+
+def test_move_service_accounts_into_ou():
+    """Upgrade: havora-authelia, havora-ldap-*, ad_accounts und Gruppenmitglieder ziehen um."""
+    ad = FakeAD()
+    users(ad, "havora-authelia", "havora-ldap-mail", "havora-ldap-alt", "havora-adressbuch", "havora-belege",
+          "Max", "anna")
+    ad.service |= {"havora-belege", "anna"}   # anna: fremdes Konto in der Gruppe
+    messages = reserved.move(CONFIG, ad)
+    assert ("create_ou", "Havora-System") in ad.calls
+    assert ("ace", OU, "(D;;DCSDDT;;;WD)") in ad.calls
+    assert ("search", ("havora-adressbuch",)) in ad.calls
+    moved = sorted(c[1] for c in ad.calls if c[0] == "move")
+    assert moved == ["havora-adressbuch", "havora-authelia", "havora-belege", "havora-ldap-alt", "havora-ldap-mail"]
+    assert all(c[2] == OU for c in ad.calls if c[0] == "move")
+    for name in moved:
+        assert ad.accounts[name][0] == f"CN={name},{OU}"
+    assert ad.accounts["max"][0] == f"CN=Max,CN=Users,{DOMAIN}"
+    assert ad.accounts["anna"][0] == f"CN=anna,CN=Users,{DOMAIN}"
+    assert (f"Dienstkonto havora-authelia nach {OU} verschoben (vorher CN=havora-authelia,CN=Users,{DOMAIN})"
+            in messages)
+    # Nichts am Konto selbst geändert (ACEs ziehen mit um)
+    assert not [c for c in ad.calls if c[0] in ("ace", "disable") and "CN=havora-" in c[1]]
+
+
+def test_move_idempotent_and_fresh_install():
+    ad = FakeAD(ou=True)
+    users(ad, "havora-authelia", "havora-ldap-mail", ou="OU=Havora-System")
+    ad.acl[OU] = "(D;;DCSDDT;;;WD)"
+    assert reserved.move(CONFIG, ad) == []
+    assert not [c for c in ad.calls if c[0] in ("move", "create_ou", "ace")]
+
+
+def test_move_from_other_ou_and_case():
+    ad = FakeAD(ou=True)
+    users(ad, "Havora-Authelia", ou="OU=Alt,OU=Firma")
+    ad.acl[OU] = "(D;;DCSDDT;;;WD)"
+    assert reserved.move(CONFIG, ad) == [f"Dienstkonto Havora-Authelia nach {OU} verschoben "
+                                         f"(vorher CN=Havora-Authelia,OU=Alt,OU=Firma,{DOMAIN})"]
+
+
+def test_move_failure_raises():
+    ad = FakeAD(ou=True)
+    users(ad, "havora-authelia")
+
+    def broken(name, parent_dn):
+        raise RuntimeError("samba-tool user: insufficient access")
+    ad.move = broken
+    with pytest.raises(RuntimeError):
+        reserved.move(CONFIG, ad)
+
+
 def test_samba_tool_commands():
     calls = []
 
@@ -203,6 +276,14 @@ def test_samba_tool_commands():
                              "--userou=OU=Havora-System"]
     ad.add_ace(OU, "(D;;DCSDDT;;;WD)")
     assert calls[-1][:5] == ["samba-tool", "dsacl", "set", f"--objectdn={OU}", "--sddl=(D;;DCSDDT;;;WD)"]
+    ad.move("havora-authelia", OU)
+    assert calls[-1] == ["samba-tool", "user", "move", "havora-authelia", OU, "-H", reserved.SAM]
+    ad.service_accounts(DOMAIN, ["havora-adressbuch", "a*b"])
+    expr = calls[-1][3]
+    assert calls[-1][:3] == ["ldbsearch", "-H", reserved.SAM] and calls[-1][4] == "sAMAccountName"
+    assert expr == ("(&(objectClass=user)(!(objectClass=computer))(|"
+                    f"(memberOf=CN=havora-service-accounts,CN=Users,{DOMAIN})(sAMAccountName=havora-authelia)"
+                    "(sAMAccountName=havora-ldap-*)(sAMAccountName=havora-adressbuch)(sAMAccountName=a\\2ab)))")
 
 
 # --- scan und status (Ebene 3) ----------------------------------------------
