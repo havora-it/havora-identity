@@ -21,8 +21,11 @@ datasets:
     properties: {recordsize: 16K}
   # SAMADCON: Zertifikat, Cache, Audit-Log
   - name: identity/samadcon
-# host: unbound als DNS-Forwarder, Firewall, chrony
-requires: [host]
+# host: unbound als DNS-Forwarder, Firewall, chrony. proxy: Routen in
+# proxy.d nutzen Bausteine aus dem Caddyfile von havora-proxy (ab 0.23.0
+# havora-ratelimit); apply richtet proxy deshalb vorher ein, sonst scheitert
+# die Prüfung der Route bei einem gemeinsamen Update
+requires: [host, proxy]
 # sso.<domain> (Authelia, öffentlich), admin.<domain> (SAMADCON, intern),
 # start.<domain> (Willkommensseite für Einladungslinks, öffentlich);
 # übersteuerbar mit domain.hostnames

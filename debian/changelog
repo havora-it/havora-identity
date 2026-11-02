@@ -24,6 +24,8 @@ havora-identity (0.23.0) unstable; urgency=medium
     nicht (log_skip).
   * user status: Spalte EINLADUNG (offen-bis-TT.MM., genutzt, abgelaufen,
     widerrufen), --json mit invite. Checkliste nennt den Einladungslink.
+  * module.yaml: requires [host, proxy], damit apply havora-proxy (mit dem
+    Baustein havora-ratelimit) vor den Routen von identity einrichtet.
   * Antwortdatei: identity.invite.enabled (Standard true) und
     identity.invite.valid (Standard 7d); Adresse übersteuerbar mit
     domain.hostnames.start.
