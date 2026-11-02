@@ -437,8 +437,11 @@ def base_dn():
 
 
 def service_account(user, enabled=True):
-    """Dienstkonto: nur Gruppe havora-service-accounts, Passwort läuft nicht ab."""
+    """Dienstkonto: in OU Havora-System, nur Gruppe havora-service-accounts, Passwort läuft nicht ab."""
     out = samba("user", "show", user, "--attributes=memberOf,userAccountControl,userWorkstations")
+    dn = re.search(r"^dn: (.*)$", out, re.MULTILINE).group(1)
+    if dn.lower() != f"CN={user},OU=Havora-System,{base_dn()}".lower():
+        fail(f"{user}: {dn}, erwartet in OU=Havora-System")
     groups = re.findall(r"^memberOf: (.*)$", out, re.MULTILINE)
     if groups != [f"CN=havora-service-accounts,CN=Users,{base_dn()}"]:
         fail(f"{user}: Gruppen {groups}, erwartet nur havora-service-accounts")
@@ -480,7 +483,7 @@ def step_ldap_account(name="e2e"):
     if found.returncode != 0 or f"mail: e2e-anna@{domain()}" not in found.stdout:
         fail(f"{user}: ldapsearch gescheitert ({found.returncode}): {found.stderr.strip()[:200]}")
     print(f"OK {user}: Bind und Suche per LDAPS (mail von e2e-anna)")
-    for target, attribute in ((f"CN={user},CN=Users,{base_dn()}", "telephoneNumber"),
+    for target, attribute in ((f"CN={user},OU=Havora-System,{base_dn()}", "telephoneNumber"),
                               (f"CN=e2e-anna,CN=Users,{base_dn()}", "description")):
         change = f"dn: {target}\nchangetype: modify\nreplace: {attribute}\n{attribute}: e2e\n"
         result = ldap("ldapmodify", user, password, stdin=change)
@@ -829,10 +832,46 @@ def step_reserved_cleanup():
     print(f"OK aufgeräumt, Status: {line}")
 
 
+def step_system_ou(*extra):
+    """Dienstkonten in OU Havora-System (havora-identity >= 0.24.0): keines mehr außerhalb, ACEs mitgezogen.
+
+    extra: weitere Konten, die da sein müssen (z. B. havora-adressbuch).
+    """
+    ou = f"OU=Havora-System,{base_dn()}"
+    out = subprocess.run(["ldbsearch", "-H", "/var/lib/samba/private/sam.ldb",
+                          "(&(objectClass=user)(|(sAMAccountName=havora-authelia)(sAMAccountName=havora-ldap-*)"
+                          "(memberOf=CN=havora-service-accounts,CN=Users," + base_dn() + ")"
+                          + "".join(f"(sAMAccountName={n})" for n in extra) + "))", "sAMAccountName"],
+                         capture_output=True, text=True, check=True).stdout
+    found = dict(zip(re.findall(r"^sAMAccountName: (.*)$", out, re.MULTILINE),
+                     re.findall(r"^dn: (.*)$", out, re.MULTILINE)))
+    missing = [n for n in ("havora-authelia", *extra) if n not in found]
+    if missing:
+        fail(f"Dienstkonten fehlen: {missing}")
+    outside = {n: dn for n, dn in found.items() if n.startswith("havora-") and not dn.lower().endswith(ou.lower())}
+    if outside:
+        fail(f"Dienstkonten außerhalb von {ou}: {outside}")
+    sid = re.search(r"^objectSid: (.*)$", samba("user", "show", "havora-authelia", "--attributes=objectSid"),
+                    re.MULTILINE).group(1)
+    # Explizite ACEs von scripts/accounts bzw. reset-acl (nur deren Konten)
+    for name in sorted(found):
+        if not (name == "havora-authelia" or name.startswith("havora-ldap-")):
+            continue
+        sddl = samba("dsacl", "get", f"--objectdn={found[name]}").lower()
+        # Samba gibt die Rechte in eigener Reihenfolge aus (SWWPCR statt WPSWCR)
+        self_deny = {r[i:i + 2] for r in re.findall(r"\(d;;([a-z]+);;;ps\)", sddl) for i in range(0, len(r), 2)}
+        if not {"wp", "sw", "cr"} <= self_deny and "(d;;0x" not in sddl:
+            fail(f"{name}: Schreibschutz für SELF fehlt nach dem Verschieben")
+        if f"(od;;cr;00299570-246d-11d0-a768-00aa006e0529;;{sid.lower()})" not in sddl:
+            fail(f"{name}: Deny 'Kennwort zurücksetzen' für havora-authelia fehlt nach dem Verschieben")
+    print(f"OK Dienstkonten in {ou}: {', '.join(sorted(found))}; Schreibschutz und Reset-Deny vorhanden")
+
+
 def main():
     steps = {"users": step_users, "totp": step_totp, "forward-auth": step_forward_auth,
              "forward-auth-deny": step_forward_auth_deny, "oidc": step_oidc, "samadcon": step_samadcon, "samadcon-without-sso": step_samadcon_without_sso,
              "service-account": step_service_account,
+             "system-ou": lambda: step_system_ou(*sys.argv[2:]),
              "reserved-placeholder": lambda: step_reserved_placeholder(*sys.argv[2:3]),
              "reserved-conflict": step_reserved_conflict, "reserved-cleanup": step_reserved_cleanup,
              "ldap-account": lambda: step_ldap_account(*sys.argv[2:3]),
