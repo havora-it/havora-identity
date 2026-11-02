@@ -152,7 +152,8 @@ class Store:
             except (OSError, ValueError):
                 continue
             found.append((path.stem, record))
-        return sorted(found, key=lambda item: item[1].get("created_at", ""))
+        # Gleiche Sekunde (neue Einladung widerruft die alte): die widerrufene zuerst
+        return sorted(found, key=lambda item: (item[1].get("created_at", ""), item[1].get("revoked_at") is None))
 
     def latest(self):
         """{nutzer klein: neueste Einladung}."""
