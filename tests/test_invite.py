@@ -357,6 +357,7 @@ def test_http(http_app):
     assert "script-src" not in headers["content-security-policy"]
     assert "default-src 'none'" in headers["content-security-policy"]
     assert headers["referrer-policy"] == "no-referrer" and headers["cache-control"] == "no-store"
+    assert '<meta name="referrer" content="no-referrer">' in app.invalid()
     jar = cookie.split(";", 1)[0]
     status, headers, page = request(port, "GET", "/", cookie=jar)
     assert status == 200 and "Neues Passwort" in page

@@ -8,16 +8,12 @@ import havora-route {{ hostname('sso') }} public 127.0.0.1:9091
 # Baustein havora-ratelimit, havora-proxy >= 0.11.0), dahinter die
 # Begrenzung des Dienstes. Links tragen das Token im Pfad (/i/…): nicht ins
 # Zugriffsprotokoll von Caddy; Fehlversuche protokolliert der Dienst selbst
-# (ohne Token) für CrowdSec. Referrer-Policy des Dienstes (no-referrer)
-# statt der Vorgabe von havora-proxy.
+# (ohne Token) für CrowdSec. Die Referrer-Policy des Dienstes
+# (no-referrer) bleibt (havora-proxy >= 0.11.0 setzt seine nur als Vorgabe).
 {{ hostname('start') }} {
 	import havora-public
 	import havora-ratelimit invite 60 1m
 	log_skip /i/*
-	header {
-		defer
-		Referrer-Policy no-referrer
-	}
 	reverse_proxy 127.0.0.1:9092
 }
 {%- endif %}

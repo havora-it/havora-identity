@@ -751,7 +751,7 @@ def test_invite_route_without_token_in_log():
     caddy = render("proxy.caddy.j2")
     block = caddy.split("start.muster.de {", 1)[1]
     assert "import havora-public" in block and "log_skip /i/*" in block
-    assert "import havora-ratelimit invite 60 1m" in block and "Referrer-Policy no-referrer" in block
+    assert "import havora-ratelimit invite 60 1m" in block
     # Baustein kommt aus dem Caddyfile von havora-proxy: proxy vor identity einrichten
     assert "proxy" in META["requires"]
     assert "reverse_proxy 127.0.0.1:9092" in block and "havora-auth" not in block

@@ -250,6 +250,7 @@ class App:
         return (f'<!DOCTYPE html>\n<html lang="{t["lang"]}"><head><meta charset="utf-8">'
                 '<meta name="viewport" content="width=device-width, initial-scale=1">'
                 '<meta name="robots" content="noindex, nofollow">'
+                '<meta name="referrer" content="no-referrer">'
                 f'<title>{esc(title)} · {esc(self.customer)}</title>'
                 '<link rel="icon" href="/_havora/branding/favicon.svg" type="image/svg+xml">'
                 '<link rel="stylesheet" href="/static/invite.css"></head><body><main class="card">'
