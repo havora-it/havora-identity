@@ -580,3 +580,20 @@ def test_invite_pdf(cli, capsys, tmp_path):
     assert tool.invite(["anna", "ben"], output=str(out), run=dc, allow_zfs=True) == 0
     data = out.read_bytes()
     assert data.startswith(b"%PDF") and b"/Count 2" in data and oct(out.stat().st_mode & 0o777) == "0o600"
+
+
+def test_policy_error_mapping(monkeypatch):
+    """Samba meldet die Passwortrichtlinie über LDAP als 53 mit 0000052D (E2E), Windows als 19."""
+    ldb = pytest.importorskip("ldb")
+    class Db:
+        def __init__(self, err):
+            self.err = err
+        def modify(self, msg):
+            raise ldb.LdbError(*self.err)
+    d = hlp.Directory.__new__(hlp.Directory)
+    for err, expected in (((53, "<0000052D: Unwilling to perform - check_password_restrictions: complexity>"),
+                           hlp.PolicyError), ((19, "constraint"), hlp.PolicyError),
+                          ((53, "connection not encrypted"), ldb.LdbError), ((50, "insufficient"), ldb.LdbError)):
+        monkeypatch.setattr(d, "connect", lambda e=err: Db(e), raising=False)
+        with pytest.raises(expected):
+            d.set_password("CN=x,DC=y", "pw")

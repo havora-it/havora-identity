@@ -135,8 +135,13 @@ class Directory:
             db.modify(msg)
         except ldb.LdbError as e:
             num = e.args[0] if e.args else None
-            if num == ldb.ERR_CONSTRAINT_VIOLATION:
-                raise PolicyError(str(e.args[1] if len(e.args) > 1 else e)[:120]) from e
+            text = str(e.args[1] if len(e.args) > 1 else e)
+            # Richtlinie: Samba meldet über LDAP 53 (UNWILLING_TO_PERFORM) mit
+            # 0000052D/check_password_restrictions, Windows 19
+            # (CONSTRAINT_VIOLATION); im E2E auf Samba 4.24 gesehen
+            if num == ldb.ERR_CONSTRAINT_VIOLATION or (
+                    num == ldb.ERR_UNWILLING_TO_PERFORM and ("0000052D" in text or "check_password_restrictions" in text)):
+                raise PolicyError(text[:120]) from e
             raise
 
 
