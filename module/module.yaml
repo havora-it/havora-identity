@@ -32,6 +32,9 @@ secrets:
   # Dienstkonto havora-authelia im AD (LDAP: lesen, Kennwort normaler Nutzer
   # zurücksetzen, scripts/reset-acl)
   - {name: authelia_ldap, type: password}
+  # Dienstkonto havora-invite (nur Einladungen: Kennwort normaler Nutzer
+  # zurücksetzen, scripts/reset-acl), nur im Helfer der Willkommensseite
+  - {name: invite_ldap, type: password}
   - {name: authelia_jwt, type: token}
   - {name: authelia_session, type: token}
   - {name: authelia_storage, type: token}
@@ -40,7 +43,7 @@ secrets:
 # Legt die Nutzer der Antwortdatei (users) im AD an; havora erzeugt je
 # Nutzer das Secret user_<name> mit dem Erstpasswort (havora-core >= 0.15.0)
 user_passwords: true
-healthchecks: [havora-identity-samba, havora-identity-authelia, havora-identity-samadcon, havora-identity-invite]
+healthchecks: [havora-identity-samba, havora-identity-authelia, havora-identity-samadcon, havora-identity-invite-helper, havora-identity-invite]
 # Authelia verschickt Mail (Einmal-Codes, Hinweise): ohne havora-mail über
 # smtp, sonst über Stalwart (Konto havora-smtp-identity)
 smtp:
@@ -157,14 +160,21 @@ files:
     reload: [havora-identity-authelia.service]
     restart: true
   # Willkommensseite für Einladungslinks (havora-identity user invite):
-  # LDAP-Passwort von havora-authelia und Schlüssel der Datenbank von
-  # Authelia, nur für den Container havora-identity-invite
+  # öffentlicher Teil ohne Geheimnisse, Helfer mit LDAP-Passwort von
+  # havora-invite und Schlüssel der Datenbank von Authelia (nur Unix-Socket)
   - template: invite.json.j2
     dest: "{{ home }}/invite.json"
-    mode: "0600"
+    mode: "0640"
     owner: hv-identity
     when: "config.identity.invite.enabled"
     reload: [havora-identity-invite.service]
+    restart: true
+  - template: invite-helper.json.j2
+    dest: "{{ home }}/invite-helper.json"
+    mode: "0600"
+    owner: hv-identity
+    when: "config.identity.invite.enabled"
+    reload: [havora-identity-invite-helper.service]
     restart: true
   # Adressen bei havora-proxy (Schnittstelle: README von havora-proxy);
   # erst, wenn das Modul proxy installiert ist. check überspringt havora-proxy
@@ -228,6 +238,8 @@ quadlets:
   - file: havora-identity-authelia.container
   - file: havora-identity-samadcon.container
     when: "config.identity.samadcon.enabled"
+  - file: havora-identity-invite-helper.container
+    when: "config.identity.invite.enabled"
   - file: havora-identity-invite.container
     when: "config.identity.invite.enabled"
 enable:

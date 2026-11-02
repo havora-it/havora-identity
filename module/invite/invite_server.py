@@ -1,31 +1,31 @@
 #!/usr/bin/python3
-"""Willkommensseite für Einladungslinks (Dienst havora-identity-invite).
+"""Willkommensseite für Einladungslinks (öffentlicher Teil, Container havora-identity-invite).
 
-Läuft im Pod havora-identity (Netz mit dem DC geteilt) im Image von Samba
-(Python 3 mit den Samba-Bibliotheken für LDAP); das Programm kommt aus dem
-Paket. havora-proxy leitet start.<domain> hierher (127.0.0.1:9092).
+havora-proxy leitet start.<domain> hierher (127.0.0.1:9092). Dieser Teil
+hat keine Geheimnisse, keine Ablage der Einladungen und kein Verzeichnis
+von Authelia (Rechtetrennung, Entscheidung Thorsten 2026-11-02): Er zeigt
+die Seiten, prüft Formulare (CSRF, Origin, Länge, Begrenzung je Adresse)
+und fragt für alles andere den Helfer über einen Unix-Socket
+(invite_helper.py), der Token, Konto und Schritt selbst prüft.
 
-Ablauf (Entscheidung Thorsten 2026-11-01):
-  1. GET /i/<token>: Link prüfen (nur SHA-256 abgelegt, einmal nutzbar,
-     Ablauf, Konto aktiv, kein Admin- oder Dienstkonto). Gültig: Sitzung
-     (Cookie), Weiterleitung auf /, das Token verschwindet aus der Adresse.
-  2. Eigenes Passwort: im AD gesetzt als havora-authelia (Recht "Kennwort
-     zurücksetzen", Deny-ACEs für Admins, scripts/reset-acl); das AD prüft
-     die Richtlinie und setzt pwdLastSet auf jetzt (ein ausstehender
-     Wechsel entfällt). Danach ist der Link verbraucht.
-  3. TOTP: Schlüssel nur in der Sitzung, QR auf dem Bildschirm, Testcode;
-     erst dann in Authelia (authelia storage user totp import, ersetzt
-     einen vorab erzeugten).
+Ablauf:
+  1. GET /i/<token>: Helfer prüft den Link. Gültig: Sitzung (Cookie), 303
+     auf /, das Token verschwindet aus der Adresse (bleibt nur in der
+     Sitzung im Speicher).
+  2. Eigenes Passwort (Helfer setzt es im AD). Ist es schon gesetzt (Link
+     erneut geöffnet), geht es direkt zu 3.
+  3. TOTP: Schlüssel nur in der Sitzung, QR, Testcode; der Helfer prüft den
+     Code erneut und importiert ihn in Authelia. Erst dann ist der Link
+     verbraucht.
   4. Fertig: Links zu den Anwendungen.
 
 Sicherheit: CSRF-Token je Sitzung und Prüfung von Origin, strenge CSP (kein
 Skript), Fehler immer gleich und mit fester Mindestdauer, Begrenzung je
-Adresse, Protokoll ohne Token und Passwörter (CrowdSec-Parser
-havora/identity-invite).
+Adresse (zweite Ebene hinter dem Rate-Limit von havora-proxy), Protokoll
+ohne Token und Passwörter (CrowdSec-Parser havora/identity-invite-logs).
 """
 import base64
 import collections
-import datetime
 import hashlib
 import hmac
 import html
@@ -34,9 +34,7 @@ import json
 import os
 import secrets
 import socketserver
-import sqlite3
 import struct
-import subprocess
 import sys
 import threading
 import time
@@ -49,8 +47,6 @@ import invite_store  # noqa: E402
 import invite_texts  # noqa: E402
 
 CONFIG = Path(os.environ.get("HAVORA_INVITE_CONFIG", "/etc/havora-invite/config.json"))
-RUN = Path(os.environ.get("HAVORA_INVITE_RUN", "/run/havora-invite"))
-AUTHELIA = os.environ.get("HAVORA_INVITE_AUTHELIA", "/opt/authelia/app/authelia")
 COOKIE = "__Host-havora_invite"
 SESSION_IDLE = 30 * 60
 SESSION_MAX = 60 * 60
@@ -65,13 +61,6 @@ FAIL_GLOBAL = 200
 TRIES = 10
 CSP = ("default-src 'none'; style-src 'self'; img-src 'self' data:; font-src 'self'; form-action 'self'; "
        "frame-ancestors 'none'; base-uri 'none'")
-# Geschützte Gruppen und Konten (wie scripts/reset-acl)
-PROTECTED_BUILTIN = {"S-1-5-32-544", "S-1-5-32-548", "S-1-5-32-549", "S-1-5-32-550", "S-1-5-32-551",
-                     "S-1-5-32-552"}
-PROTECTED_GROUP_RIDS = {512, 516, 518, 519, 521, 526, 527}
-PROTECTED_USER_RIDS = {500, 501, 502}
-SERVICE_GROUP = "havora-service-accounts"
-UF_ACCOUNTDISABLE = 0x2
 
 
 def log(event, **fields):
@@ -145,161 +134,6 @@ def app_issuer(name, locale=None):
     name = re.sub(r"\s*&\s*", f" {word} ", name or "")
     name = re.sub(r"[+=#?%:]", " ", name)
     return re.sub(r"\s+", " ", name).strip() or "Havora Workspace"
-
-
-# --- AD und Authelia ---------------------------------------------------------
-
-class Directory:
-    """LDAP gegen den DC im selben Pod als havora-authelia (Samba-Bibliotheken, SASL mit Signatur und
-    Verschlüsselung über NTLM)."""
-
-    def __init__(self, cfg):
-        self.cfg = cfg["ldap"]
-        RUN.mkdir(parents=True, exist_ok=True)
-        conf = RUN / "smb.conf"
-        for sub in ("private", "lock", "state", "cache"):
-            (RUN / sub).mkdir(mode=0o700, exist_ok=True)
-        conf.write_text("[global]\n"
-                        f"\tworkgroup = {self.cfg['workgroup']}\n"
-                        f"\trealm = {self.cfg['realm'].upper()}\n"
-                        f"\tprivate dir = {RUN}/private\n\tlock dir = {RUN}/lock\n"
-                        f"\tstate directory = {RUN}/state\n\tcache directory = {RUN}/cache\n"
-                        "\tclient ldap sasl wrapping = seal\n")
-        self.conf = conf
-
-    def connect(self):
-        import samba
-        from samba.credentials import DONT_USE_KERBEROS, Credentials
-        from samba.param import LoadParm
-        lp = LoadParm()
-        lp.load(str(self.conf))
-        creds = Credentials()
-        creds.guess(lp)
-        creds.set_username(self.cfg["user"])
-        creds.set_password(self.cfg["password"])
-        creds.set_domain(self.cfg["workgroup"])
-        creds.set_kerberos_state(DONT_USE_KERBEROS)
-        try:
-            return samba.Ldb(url=self.cfg["url"], lp=lp, credentials=creds)
-        except Exception as e:  # ldb.LdbError: DC nicht erreichbar bzw. Anmeldung gescheitert
-            raise Unavailable(f"LDAP: {e}") from e
-
-    def account(self, user):
-        """{dn, sam, when_created, display_name, mail, uac, sids, groups} oder None."""
-        import ldb
-        from samba.dcerpc import security
-        from samba.ndr import ndr_unpack
-        db = self.connect()
-        safe = ldb.binary_encode(user)
-        try:
-            found = db.search(self.cfg["base_dn"], ldb.SCOPE_SUBTREE,
-                              f"(&(sAMAccountType=805306368)(sAMAccountName={safe}))",
-                              ["sAMAccountName", "whenCreated", "displayName", "givenName", "mail",
-                               "userAccountControl", "memberOf", "objectSid"])
-            if len(found) != 1:
-                return None
-            entry = found[0]
-            tokens = db.search(entry.dn, ldb.SCOPE_BASE, attrs=["tokenGroups"])
-        except ldb.LdbError as e:
-            raise Unavailable(f"LDAP: {e}") from e
-        sids = {str(ndr_unpack(security.dom_sid, v)) for v in tokens[0].get("tokenGroups", [])}
-        get = lambda attr: str(entry[attr][0]) if attr in entry else ""  # noqa: E731
-        return {"dn": str(entry.dn), "sam": get("sAMAccountName"), "when_created": get("whenCreated"),
-                "display_name": get("displayName") or get("givenName") or get("sAMAccountName"),
-                "mail": get("mail"), "uac": int(get("userAccountControl") or 0),
-                "sid": str(ndr_unpack(security.dom_sid, entry["objectSid"][0])),
-                "sids": sids, "groups": [str(g).split(",", 1)[0][3:].lower() for g in entry.get("memberOf", [])]}
-
-    def min_length(self):
-        import ldb
-        try:
-            found = self.connect().search(self.cfg["base_dn"], ldb.SCOPE_BASE, attrs=["minPwdLength"])
-            return int(str(found[0]["minPwdLength"][0]))
-        except Exception:
-            return 12
-
-    def set_password(self, dn, password):
-        import ldb
-        db = self.connect()
-        msg = ldb.Message()
-        msg.dn = ldb.Dn(db, dn)
-        msg["unicodePwd"] = ldb.MessageElement(f'"{password}"'.encode("utf-16-le"), ldb.FLAG_MOD_REPLACE,
-                                               "unicodePwd")
-        try:
-            db.modify(msg)
-        except ldb.LdbError as e:
-            num = e.args[0] if e.args else None
-            if num == ldb.ERR_CONSTRAINT_VIOLATION:
-                raise PolicyError(str(e.args[1] if len(e.args) > 1 else e)[:120]) from e
-            raise
-
-
-def excluded(account):
-    """Grund, warum das Konto nicht per Link eingerichtet werden darf, sonst None."""
-    if account is None:
-        return "kein-konto"
-    if account["uac"] & UF_ACCOUNTDISABLE:
-        return "deaktiviert"
-    name = account["sam"].lower()
-    if name.startswith("havora-") or name in ("administrator", "krbtgt", "guest") or SERVICE_GROUP in account[
-            "groups"]:
-        return "dienstkonto"
-    domain_sid, _, rid = account["sid"].rpartition("-")
-    if int(rid) in PROTECTED_USER_RIDS:
-        return "admin"
-    for sid in account["sids"]:
-        prefix, _, group_rid = sid.rpartition("-")
-        if sid in PROTECTED_BUILTIN or (prefix == domain_sid and int(group_rid) in PROTECTED_GROUP_RIDS):
-            return "admin"
-    return None
-
-
-class Authelia:
-    """TOTP in die Datenbank von Authelia schreiben: authelia storage user totp import (Image von Authelia,
-    eingebunden per Mount=type=image), Konfiguration nur mit dem Speicher-Abschnitt (tmpfs)."""
-
-    def __init__(self, cfg):
-        self.cfg = cfg["authelia"]
-        RUN.mkdir(parents=True, exist_ok=True)
-        self.conf = RUN / "authelia.yml"
-        fd = os.open(self.conf, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as f:
-            f.write("storage:\n"
-                    f"  encryption_key: {json.dumps(self.cfg['encryption_key'])}\n"
-                    f"  local:\n    path: {json.dumps(self.cfg['db'])}\n")
-
-    def store(self, user, secret):
-        """TOTP des Nutzers ersetzen; gibt created_at aus der Datenbank zurück."""
-        now = datetime.datetime.now(datetime.timezone.utc)
-        export = RUN / f"totp-{secrets.token_hex(8)}.yml"
-        content = ("totp_configurations:\n"
-                   f"  - created_at: {now.strftime('%Y-%m-%dT%H:%M:%S.%fZ')}\n"
-                   "    last_used_at: null\n"
-                   f"    username: {json.dumps(user)}\n"
-                   f"    issuer: {json.dumps(self.cfg['issuer'])}\n"
-                   f"    algorithm: SHA1\n    digits: {int(self.cfg['digits'])}\n    period: {int(self.cfg['period'])}\n"
-                   f"    secret: {base64.b64encode(secret.encode()).decode()}\n")
-        fd = os.open(export, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        try:
-            with os.fdopen(fd, "w") as f:
-                f.write(content)
-            out = subprocess.run([AUTHELIA, "storage", "user", "totp", "import", str(export), "--config",
-                                  str(self.conf)], capture_output=True, text=True, timeout=60,
-                                 stdin=subprocess.DEVNULL)
-        except (OSError, subprocess.TimeoutExpired) as e:
-            raise Unavailable(f"Authelia: {e}") from e
-        finally:
-            export.unlink(missing_ok=True)
-        if out.returncode != 0:
-            raise Unavailable(f"Authelia: Exit {out.returncode}: {(out.stderr or out.stdout).strip()[-200:]}")
-        con = sqlite3.connect(f"file:{self.cfg['db']}?mode=ro", uri=True, timeout=10)
-        try:
-            row = con.execute("SELECT created_at FROM totp_configurations WHERE username = ?", (user,)).fetchone()
-        finally:
-            con.close()
-        if row is None:
-            raise Unavailable("Authelia: TOTP nach dem Import nicht in der Datenbank")
-        return str(row[0])
 
 
 # --- Begrenzung und Sitzungen -----------------------------------------------
@@ -381,12 +215,14 @@ def esc(value):
 
 
 class App:
-    def __init__(self, cfg, store=None, directory=None, authelia=None):
+    def __init__(self, cfg, helper=None):
         self.cfg = cfg
         self.t = invite_texts.texts(cfg.get("locale"))
-        self.store = store or invite_store.Store(cfg.get("store", "/var/lib/havora-invite"))
-        self.directory = directory or Directory(cfg)
-        self.authelia = authelia or Authelia(cfg)
+        # Helfer über den Unix-Socket (invite_helper.call); Tests geben eine Funktion
+        if helper is None:
+            import invite_helper
+            helper = invite_helper.call
+        self.helper = helper
         self.sessions = Sessions()
         self.limiter = Limiter()
         self.origin = cfg["start_url"].rstrip("/")
@@ -395,7 +231,7 @@ class App:
         self.digits = int(cfg["authelia"].get("digits", 6))
         self.period = int(cfg["authelia"].get("period", 30))
         # Logo nur mit havora-branding (ExecStartPre legt die Markierung an)
-        self.branding = (self.store.root / "branding").exists()
+        self.branding = Path(cfg.get("branding_marker", "/run/havora-invite-socket/branding")).exists()
 
     # Rahmen
     def page(self, title, body, step=None):
@@ -462,7 +298,8 @@ class App:
         secret = session["totp_secret"]
         uri = otpauth(secret, self.issuer, session["user"], self.digits, self.period)
         grouped = " ".join(secret[i:i + 4] for i in range(0, len(secret), 4))
-        done = f'<p class="ok">{esc(t["password_done"])}</p>' if session.get("password_set") else ""
+        done = f'<p class="ok">{esc(t["password_done"])}</p>' if session.get("password_set") else \
+            f'<p class="ok">{esc(t["password_already"])}</p>' if session.get("resumed") else ""
         body = (f'{done}<h1>{esc(t["totp_head"])}</h1><p>{esc(t["totp_intro"].format(customer=self.customer))}</p>'
                 f'<h2>{esc(t["apps_head"])}</h2><p>{esc(t["apps"])}</p>'
                 f'<p class="warn">{esc(t["not_vault"])}</p>'
@@ -492,6 +329,14 @@ class App:
         return self.page(t["done_title"], body, step=4)
 
     # Abläufe
+    def ask(self, request, ip):
+        """Anfrage an den Helfer; Fehler des Helfers bzw. Socket als unavailable."""
+        try:
+            return self.helper(request)
+        except (OSError, ValueError) as e:
+            log("unavailable", ip=ip, error=type(e).__name__)
+            return {"ok": False, "error": "unavailable", "reason": type(e).__name__}
+
     def open_link(self, token, ip):
         """GET /i/<token>: (Status, Seite, Sitzungs-ID oder None)."""
         start = time.monotonic()
@@ -499,28 +344,22 @@ class App:
             if self.limiter.blocked(ip):
                 log("rate_limited", ip=ip)
                 return 429, self.message("busy_title", "busy_text"), None
-            digest, record = self.store.check(token)
-            reason = None if digest else record
-            if not digest and reason in (invite_store.USED, invite_store.EXPIRED, invite_store.REVOKED):
-                record = self.store.load(invite_store.token_hash(token))   # nur fürs Protokoll
-            account = None
-            if digest:
-                try:
-                    account = self.directory.account(record["user"])
-                except Unavailable as e:
-                    log("unavailable", ip=ip, user=record["user"], error=str(e)[:120].replace(" ", "_"))
-                    return 503, self.message("unavailable_title", "unavailable_text"), None
-                reason = excluded(account)
-                if reason is None and record.get("when_created") and account["when_created"] != record["when_created"]:
-                    reason = "anderes-konto"
-            if reason:
+            if not invite_store.valid_format(token):
+                answer = {"ok": False, "error": "invalid", "reason": "format"}
+            else:
+                answer = self.ask({"op": "open", "token": token}, ip)
+            if answer.get("error") == "unavailable":
+                return 503, self.message("unavailable_title", "unavailable_text"), None
+            if not answer.get("ok"):
                 self.limiter.fail(ip)
-                log("link_invalid", ip=ip, reason=reason, user=record.get("user") if isinstance(record, dict) else None)
+                log("link_invalid", ip=ip, reason=answer.get("reason"), user=answer.get("user"))
                 return 404, self.invalid(), None
-            sid = self.sessions.new(digest=digest, user=account["sam"], dn=account["dn"],
-                                    when_created=account["when_created"], display_name=account["display_name"],
-                                    mail=account["mail"], stage="password", min_length=self.directory.min_length())
-            log("link_opened", ip=ip, user=account["sam"])
+            stage = answer["stage"]
+            sid = self.sessions.new(token=token, user=answer["user"], display_name=answer["display_name"],
+                                    mail=answer.get("mail"), stage=stage, min_length=answer.get("min_length", 12),
+                                    totp_secret=new_secret() if stage == "totp" else None,
+                                    resumed=stage == "totp")
+            log("link_opened", ip=ip, user=answer["user"], stage=stage)
             return 303, "", sid
         finally:
             rest = FLOOR - (time.monotonic() - start)
@@ -540,55 +379,46 @@ class App:
             return 400, self.password_page(session, t["err_mismatch"])
         if len(password) < min_length:
             return 400, self.password_page(session, t["err_too_short"].format(min_length=min_length))
-        if len(password) > 256 or any(ord(c) < 32 for c in password):
+        answer = self.ask({"op": "password", "token": session["token"], "password": password}, ip)
+        error = answer.get("error")
+        if answer.get("ok"):
+            log("password_set", ip=ip, user=session["user"])
+            session.update(stage="totp", password_set=True, tries=0, totp_secret=new_secret())
+            return 303, ""
+        if error == "policy":
+            log("password_rejected", ip=ip, reason=answer.get("reason"), user=session["user"])
             return 400, self.password_page(session, t["err_policy"])
-
-        def apply(record):
-            # Unter der Sperre: Konto erneut prüfen (Admin geworden?), dann setzen
-            account = self.directory.account(record["user"])
-            reason = excluded(account)
-            if reason or account["when_created"] != session["when_created"]:
-                raise LookupError(reason or "anderes-konto")
-            self.directory.set_password(account["dn"], password)
-
-        try:
-            record = self.store.consume(session["digest"], before=apply)
-        except PolicyError as e:
-            log("password_rejected", ip=ip, user=session["user"], reason="richtlinie")
-            del e
-            return 400, self.password_page(session, t["err_policy"])
-        except LookupError as e:
-            log("link_invalid", ip=ip, user=session["user"], reason=str(e))
-            return 404, self.invalid()
-        except Unavailable as e:
-            log("unavailable", ip=ip, user=session["user"], error=str(e)[:120].replace(" ", "_"))
+        if error == "unavailable":
             return 503, self.message("unavailable_title", "unavailable_text")
-        except Exception as e:  # z. B. ldb.LdbError: kein Recht (Deny-ACE)
-            log("password_failed", ip=ip, user=session["user"], error=str(e)[:120].replace(" ", "_"))
-            return 400, self.password_page(session, t["err_failed"])
-        if record is None:
-            log("link_invalid", ip=ip, user=session["user"], reason="schon-genutzt")
+        if error == "invalid":
+            log("link_invalid", ip=ip, reason=answer.get("reason"), user=session["user"])
             return 404, self.invalid()
-        log("password_set", ip=ip, user=session["user"])
-        session.update(stage="totp", password_set=True, tries=0, totp_secret=new_secret())
-        return 303, ""
+        log("password_failed", ip=ip, reason=answer.get("reason", "")[:60].replace(" ", "_"), user=session["user"])
+        return 400, self.password_page(session, t["err_failed"])
 
     def submit_totp(self, session, form, ip):
         t = self.t
         session["tries"] += 1
         if session["tries"] > TRIES:
             return 429, self.message("busy_title", "busy_text")
-        if not verify(session["totp_secret"], form.get("code", ""), self.period, self.digits):
+        code = form.get("code", "")
+        if not verify(session["totp_secret"], code, self.period, self.digits):
             log("totp_wrong", ip=ip, user=session["user"])
             return 400, self.totp_page(session, t["err_code"].format(period=self.period))
-        try:
-            self.authelia.store(session["user"], session["totp_secret"])
-        except Unavailable as e:
-            log("totp_failed", ip=ip, user=session["user"], error=str(e)[:120].replace(" ", "_"))
-            return 503, self.totp_page(session, t["err_totp_failed"])
-        log("totp_set", ip=ip, user=session["user"])
-        session.update(stage="done", totp_secret=None)
-        return 303, ""
+        answer = self.ask({"op": "totp", "token": session["token"], "secret": session["totp_secret"], "code": code},
+                          ip)
+        if answer.get("ok"):
+            log("totp_set", ip=ip, user=session["user"])
+            session.update(stage="done", totp_secret=None, token=None)
+            return 303, ""
+        if answer.get("error") == "code":
+            log("totp_wrong", ip=ip, user=session["user"])
+            return 400, self.totp_page(session, t["err_code"].format(period=self.period))
+        if answer.get("error") == "invalid":
+            log("link_invalid", ip=ip, reason=answer.get("reason"), user=session["user"])
+            return 404, self.invalid()
+        log("totp_failed", ip=ip, reason=answer.get("reason", "")[:60].replace(" ", "_"), user=session["user"])
+        return 503, self.totp_page(session, t["err_totp_failed"])
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -706,10 +536,6 @@ def housekeeping(app):
     while True:
         time.sleep(300)
         app.sessions.expire()
-        try:
-            app.store.cleanup()
-        except Exception as e:  # nur aufräumen
-            log("cleanup_failed", error=str(e)[:120].replace(" ", "_"))
 
 
 def main():

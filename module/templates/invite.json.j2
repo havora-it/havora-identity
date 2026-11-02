@@ -1,9 +1,6 @@
-{#- Konfiguration der Willkommensseite (havora-identity-invite, 0600):
-    Adressen, Sprache, Links der Anwendungen, LDAP als havora-authelia (Recht
-    "Kennwort zurücksetzen" nur an normalen Nutzern, scripts/reset-acl) und
-    Schlüssel der Datenbank von Authelia (TOTP-Import). -#}
-{%- set realm = config.identity.realm | lower -%}
-{%- set base_dn = 'DC=' ~ realm.split('.') | join(',DC=') -%}
+{#- Konfiguration der öffentlichen Willkommensseite (havora-identity-invite):
+    keine Geheimnisse (Rechtetrennung, Entscheidung Thorsten 2026-11-02);
+    Token, AD und Authelia nur im Helfer (invite-helper.json). -#}
 {%- set ns = namespace(links=[]) -%}
 {%- if config.mail is defined %}{% set ns.links = ns.links + [{"key": "webmail", "url": "https://" ~ hostname('webmail')}] %}{% endif -%}
 {%- if config.cloud is defined %}{% set ns.links = ns.links + [{"key": "cloud", "url": "https://" ~ hostname('cloud')}] %}{% endif -%}
@@ -19,20 +16,5 @@
   "locale": config.customer.locale | default('de_DE'),
   "valid": config.identity.invite.valid,
   "links": ns.links,
-  "store": "/var/lib/havora-invite",
-  "ldap": {
-    "url": "ldap://127.0.0.1",
-    "realm": realm,
-    "workgroup": config.identity.netbios_domain,
-    "base_dn": base_dn,
-    "user": "havora-authelia",
-    "password": secret('authelia_ldap')
-  },
-  "authelia": {
-    "db": "/authelia/db.sqlite3",
-    "encryption_key": secret('authelia_storage'),
-    "issuer": hostname('sso'),
-    "digits": 6,
-    "period": 30
-  }
+  "authelia": {"digits": 6, "period": 30}
 } | tojson(indent=2) }}

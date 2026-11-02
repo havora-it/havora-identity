@@ -25,8 +25,7 @@ TEXTS = {
                             "Minuten erneut. Ihr Link bleibt gültig.",
         "expired_session_title": "Sitzung abgelaufen",
         "expired_session_text": "Die Einrichtung hat zu lange gedauert. Öffnen Sie den Einladungslink erneut; "
-                                "falls Sie Ihr Passwort schon festgelegt haben, bitten Sie Ihren Admin um eine "
-                                "neue Einladung.",
+                                "er gilt, bis Ihr Zugang fertig eingerichtet ist.",
         # Schritt 2: Passwort
         "hello": "Hallo {name}",
         "intro": "Sie richten jetzt Ihren Zugang zu {customer} ein. Das dauert etwa fünf Minuten. Halten Sie "
@@ -52,6 +51,7 @@ TEXTS = {
         "err_failed": "Das Passwort konnte nicht gesetzt werden. Bitte versuchen Sie es erneut; hilft das "
                       "nicht, wenden Sie sich an Ihren Admin.",
         "password_done": "Ihr Passwort ist festgelegt.",
+        "password_already": "Ihr Passwort haben Sie schon festgelegt. Richten Sie jetzt noch den zweiten Faktor ein.",
         # Schritt 3: TOTP
         "totp_head": "Zweiten Faktor einrichten",
         "totp_intro": "Bei jeder Anmeldung fragt {customer} neben dem Passwort nach einem Code aus einer "
@@ -108,8 +108,8 @@ TEXTS = {
         "unavailable_text": "Setup is not possible right now. Please try again in a few minutes. Your link "
                             "remains valid.",
         "expired_session_title": "Session expired",
-        "expired_session_text": "Setup took too long. Open the invitation link again; if you have already set "
-                                "your password, ask your admin for a new invitation.",
+        "expired_session_text": "Setup took too long. Open the invitation link again; it remains valid until "
+                                "your account is fully set up.",
         "hello": "Hello {name}",
         "intro": "You are now setting up your account at {customer}. This takes about five minutes. Have your "
                  "smartphone ready.",
@@ -134,6 +134,7 @@ TEXTS = {
         "err_failed": "The password could not be set. Please try again; if that does not help, contact your "
                       "admin.",
         "password_done": "Your password has been set.",
+        "password_already": "You have already set your password. Now set up your second factor.",
         "totp_head": "Set up your second factor",
         "totp_intro": "Every time you sign in, {customer} asks for a code from an authenticator app on your "
                       "smartphone in addition to your password. Nobody who only knows your password can get "

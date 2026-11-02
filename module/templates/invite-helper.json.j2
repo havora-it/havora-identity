@@ -1,0 +1,26 @@
+{#- Konfiguration des Helfers der Willkommensseite
+    (havora-identity-invite-helper, 0600): LDAP als havora-invite (eigenes
+    Dienstkonto, Recht "Kennwort zurücksetzen" nur an normalen Nutzern,
+    scripts/reset-acl) und Schlüssel der Datenbank von Authelia
+    (TOTP-Import). Nur über den Unix-Socket erreichbar. -#}
+{%- set realm = config.identity.realm | lower -%}
+{%- set base_dn = 'DC=' ~ realm.split('.') | join(',DC=') -%}
+{{ {
+  "comment": "Von havora verwaltet (havora-identity) - nicht von Hand ändern.",
+  "store": "/var/lib/havora-invite",
+  "ldap": {
+    "url": "ldap://127.0.0.1",
+    "realm": realm,
+    "workgroup": config.identity.netbios_domain,
+    "base_dn": base_dn,
+    "user": "havora-invite",
+    "password": secret('invite_ldap')
+  },
+  "authelia": {
+    "db": "/authelia/db.sqlite3",
+    "encryption_key": secret('authelia_storage'),
+    "issuer": hostname('sso'),
+    "digits": 6,
+    "period": 30
+  }
+} | tojson(indent=2) }}

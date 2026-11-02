@@ -9,8 +9,10 @@ Standardbibliothek).
 - Je Einladung eine Datei invites/<sha256>.json (0600, Besitzer wie das
   Verzeichnis, also der Dienstnutzer hv-identity): Nutzer, whenCreated des
   Kontos, erstellt, gültig bis, benutzt bzw. widerrufen.
-- Einmal nutzbar: consume() setzt used_at unter einer Sperre (flock auf
-  .lock), nachdem es den Stand erneut gelesen hat.
+- Gültig, bis der Nutzer komplett eingerichtet ist (Entscheidung Thorsten
+  2026-11-02): mark() setzt nach dem Passwort password_set_at (danach geht
+  nur noch der TOTP-Schritt), consume() nach dem TOTP used_at; beides unter
+  einer Sperre (flock auf .lock), nachdem der Stand erneut gelesen wurde.
 - Je Nutzer gilt höchstens eine Einladung: Eine neue widerruft die offenen.
 """
 import datetime
@@ -165,7 +167,7 @@ class Store:
         token = new_token()
         record = {"version": 1, "user": user, "when_created": when_created, "created_at": iso(now),
                   "expires_at": iso(now + datetime.timedelta(seconds=seconds)), "force": bool(force),
-                  "created_by": created_by, "used_at": None, "revoked_at": None}
+                  "created_by": created_by, "password_set_at": None, "used_at": None, "revoked_at": None}
         with self.locked():
             for digest, other in self.records():
                 if other["user"].lower() == user.lower() and state(other, now) == OPEN:
@@ -199,11 +201,11 @@ class Store:
             return None, current
         return digest, record
 
-    def consume(self, digest, now=None, before=None):
-        """Einladung als genutzt markieren, wenn sie noch offen ist.
+    def mark(self, digest, field, now=None, before=None):
+        """Zeitpunkt field (password_set_at bzw. used_at) setzen, wenn die Einladung noch offen ist.
 
         before(record) läuft unter der Sperre vor dem Markieren (z. B. das
-        Passwort setzen); scheitert es, bleibt die Einladung offen. Gibt die
+        Passwort setzen); scheitert es, bleibt alles, wie es war. Gibt die
         Einladung zurück oder None, wenn sie nicht (mehr) offen ist.
         """
         now = now or utcnow()
@@ -213,9 +215,13 @@ class Store:
                 return None
             if before is not None:
                 before(record)
-            record["used_at"] = iso(utcnow())
+            record[field] = iso(utcnow())
             self._write(digest, record)
         return record
+
+    def consume(self, digest, now=None, before=None):
+        """Einladung verbrauchen (Nutzer komplett eingerichtet: Passwort und TOTP)."""
+        return self.mark(digest, "used_at", now, before)
 
     def cleanup(self, now=None, keep_days=KEEP_DAYS):
         """Erledigte Einladungen nach keep_days löschen; Anzahl."""

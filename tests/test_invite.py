@@ -19,6 +19,7 @@ INVITE = ROOT / "module" / "invite"
 LIB = ROOT / "module" / "lib"
 sys.path.insert(0, str(INVITE))
 sys.path.insert(0, str(LIB))
+import invite_helper as hlp  # noqa: E402
 import invite_server as srv  # noqa: E402
 import invite_store as store_mod  # noqa: E402
 
@@ -139,16 +140,16 @@ def account(name, rid=1105, groups=(), uac=512, sids=(), when="20261101100000.0Z
 
 
 def test_excluded():
-    assert srv.excluded(account("anna")) is None
-    assert srv.excluded(None) == "kein-konto"
-    assert srv.excluded(account("anna", uac=514)) == "deaktiviert"
-    assert srv.excluded(account("chef", sids={f"{DOMAIN_SID}-512"})) == "admin"       # Domain Admins (auch verschachtelt)
-    assert srv.excluded(account("op", sids={"S-1-5-32-548"})) == "admin"              # Account Operators
-    assert srv.excluded(account("x", rid=500)) == "admin"                             # Administrator
-    assert srv.excluded(account("havora-ldap-mail")) == "dienstkonto"
-    assert srv.excluded(account("svc", groups=["havora-service-accounts"])) == "dienstkonto"
+    assert hlp.excluded(account("anna")) is None
+    assert hlp.excluded(None) == "kein-konto"
+    assert hlp.excluded(account("anna", uac=514)) == "deaktiviert"
+    assert hlp.excluded(account("chef", sids={f"{DOMAIN_SID}-512"})) == "admin"       # Domain Admins (auch verschachtelt)
+    assert hlp.excluded(account("op", sids={"S-1-5-32-548"})) == "admin"              # Account Operators
+    assert hlp.excluded(account("x", rid=500)) == "admin"                             # Administrator
+    assert hlp.excluded(account("havora-ldap-mail")) == "dienstkonto"
+    assert hlp.excluded(account("svc", groups=["havora-service-accounts"])) == "dienstkonto"
     # gleiche RID in einer fremden Domäne zählt nicht
-    assert srv.excluded(account("anna", sids={"S-1-5-21-9-9-9-512"})) is None
+    assert hlp.excluded(account("anna", sids={"S-1-5-21-9-9-9-512"})) is None
 
 
 def test_totp_verify_and_uri():
@@ -208,7 +209,10 @@ def app(tmp_path, monkeypatch):
            "links": [{"key": "webmail", "url": "https://webmail.muster.de"},
                      {"key": "sso", "url": "https://sso.muster.de"}],
            "authelia": {"digits": 6, "period": 30}}
-    return srv.App(cfg, store=st, directory=directory, authelia=FakeAuthelia())
+    helper = hlp.Helper(cfg, store=st, directory=directory, authelia=FakeAuthelia())
+    app = srv.App(cfg, helper=helper.handle)
+    app.store, app.directory, app.authelia, app.helper_obj = st, directory, helper.authelia, helper
+    return app
 
 
 def test_flow(app, capsys):
@@ -229,8 +233,17 @@ def test_flow(app, capsys):
     assert app.submit_password(session, {"password": "Gutes Passwort 42!", "password2": "Gutes Passwort 42!"},
                                "ip") == (303, "")
     assert app.directory.passwords == {account("anna")["dn"]: "Gutes Passwort 42!"}
-    assert app.store.check(token) == (None, store_mod.USED)
+    digest, record = app.store.check(token)
+    assert digest and record["password_set_at"] and not record["used_at"]
     assert session["stage"] == "totp" and session["totp_secret"]
+    # Link erneut (andere Sitzung): direkt zum TOTP, Passwort nicht erneut setzbar
+    status, _, sid_again = app.open_link(token, "192.0.2.8")
+    again = app.sessions.get(sid_again)
+    assert status == 303 and again["stage"] == "totp" and again["resumed"]
+    assert "schon festgelegt" in app.totp_page(again)
+    assert app.helper_obj.handle({"op": "password", "token": token, "password": "Anderes Passwort 1!"})[
+        "reason"] == "passwort-schon-gesetzt"
+    assert app.directory.passwords[account("anna")["dn"]] == "Gutes Passwort 42!"
     page = app.totp_page(session)
     assert "<svg" in page and "Ihr Passwort ist festgelegt" in page and "Passwortsafe" in page
     assert "Ente Auth" in page and "Bitwarden Authenticator" in page
@@ -239,6 +252,7 @@ def test_flow(app, capsys):
     secret = session["totp_secret"]
     assert app.submit_totp(session, {"code": srv.hotp(secret, int(time.time() // 30))}, "ip") == (303, "")
     assert app.authelia.stored == {"anna": secret} and session["stage"] == "done"
+    assert app.store.check(token) == (None, store_mod.USED)
     done = app.done_page()
     assert "https://webmail.muster.de" in done and "verbraucht" in done
     # Link ein zweites Mal
@@ -248,6 +262,7 @@ def test_flow(app, capsys):
     assert token not in log and "Gutes Passwort" not in log and secret not in log
     assert "event=password_set ip=ip user=anna" in log and "event=totp_set" in log
     assert "event=link_invalid ip=192.0.2.7 reason=genutzt user=anna" in log
+    assert "event=link_opened ip=192.0.2.8 user=anna stage=totp" in log
 
 
 def test_same_error_for_all_invalid_links(app, capsys):
@@ -384,7 +399,7 @@ def test_qr_svg():
 
 def test_authelia_import(tmp_path, monkeypatch):
     """Import über das Programm authelia (Attrappe): YAML mit Base64 des Schlüssels, Datei danach weg."""
-    monkeypatch.setattr(srv, "RUN", tmp_path / "run")
+    monkeypatch.setattr(hlp, "RUN", tmp_path / "run")
     db = tmp_path / "db.sqlite3"
     con = sqlite3.connect(db)
     con.execute("CREATE TABLE totp_configurations (username TEXT, created_at TEXT)")
@@ -400,15 +415,51 @@ def test_authelia_import(tmp_path, monkeypatch):
         c.execute("INSERT INTO totp_configurations VALUES ('anna', '2026-11-01')")
         c.commit()
         c.close()
-        return srv.subprocess.CompletedProcess(cmd, 0, "Successfully imported 1", "")
-    monkeypatch.setattr(srv.subprocess, "run", fake)
-    a = srv.Authelia({"authelia": {"db": str(db), "encryption_key": "k" * 64, "issuer": "sso.muster.de",
+        return hlp.subprocess.CompletedProcess(cmd, 0, "Successfully imported 1", "")
+    monkeypatch.setattr(hlp.subprocess, "run", fake)
+    a = hlp.Authelia({"authelia": {"db": str(db), "encryption_key": "k" * 64, "issuer": "sso.muster.de",
                                    "digits": 6, "period": 30}})
     assert oct(a.conf.stat().st_mode & 0o777) == "0o600" and "k" * 64 in a.conf.read_text()
     assert a.store("anna", "ABCDEF") == "2026-11-01"
     assert seen["cmd"][1:5] == ["storage", "user", "totp", "import"] and seen["mode"] == "0o600"
     assert "secret: QUJDREVG" in seen["yaml"] and 'username: "anna"' in seen["yaml"]
     assert list((tmp_path / "run").glob("totp-*")) == []
+
+
+def test_helper_checks_itself(app):
+    """Der Helfer prüft Token, Schritt und Code selbst, unabhängig von der öffentlichen Seite."""
+    h = app.helper_obj
+    token, _ = app.store.create("anna", "20261101100000.0Z", 3600)
+    assert h.handle({"op": "ping"}) == {"ok": True}
+    assert h.handle({"op": "totp", "token": token, "secret": srv.new_secret(), "code": "1"})["reason"] == \
+        "passwort-fehlt"
+    assert h.handle({"op": "open", "token": "A" * 43})["error"] == "invalid"
+    assert h.handle({"op": "password", "token": token, "password": "Gutes Passwort 42!"})["ok"]
+    secret = srv.new_secret()
+    assert h.handle({"op": "totp", "token": token, "secret": secret, "code": "000000"})["error"] == "code"
+    assert h.handle({"op": "totp", "token": token, "secret": "KURZ", "code": srv.hotp("KURZ", 1)})["error"] == "code"
+    code = srv.hotp(secret, int(time.time() // 30))
+    assert h.handle({"op": "totp", "token": token, "secret": secret, "code": code})["ok"]
+    assert h.handle({"op": "open", "token": token})["reason"] == store_mod.USED
+    chef, _ = app.store.create("chef", "20261101100000.0Z", 3600)
+    assert h.handle({"op": "password", "token": chef, "password": "Gutes Passwort 42!"})["reason"] == "admin"
+
+
+def test_helper_socket(app, tmp_path):
+    """Unix-Socket: eine JSON-Zeile hin und zurück; kaputte Anfragen ohne Absturz."""
+    import socket as so
+    path = tmp_path / "helper.sock"
+    hlp.Handler.helper = app.helper_obj
+    server = hlp.Server(str(path), hlp.Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        assert hlp.call({"op": "ping"}, path=path) == {"ok": True}
+        with so.socket(so.AF_UNIX, so.SOCK_STREAM) as s:
+            s.connect(str(path))
+            s.sendall(b"kaputt\n")
+            assert json.loads(s.recv(4096))["error"] == "failed"
+    finally:
+        server.shutdown()
 
 
 # --- havora-identity user invite -------------------------------------------------

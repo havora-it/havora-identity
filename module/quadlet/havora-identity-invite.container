@@ -1,14 +1,14 @@
 # Willkommensseite für Einladungslinks (start.<domain>, öffentlich über
-# havora-proxy): Link prüfen, eigenes Passwort im AD, TOTP in Authelia.
+# havora-proxy), öffentlicher Teil: Seiten, Formulare, CSRF, Begrenzung.
+# Keine Geheimnisse, keine Ablage, kein Verzeichnis von Authelia; Token,
+# Passwort und TOTP prüft und setzt der Helfer
+# (havora-identity-invite-helper, nur über den Unix-Socket in %h/invite-socket).
 # Programm aus dem Paket (module/invite), Laufzeit ist das Image von Samba
-# (Python 3 mit den Samba-Bibliotheken für LDAP), das Programm authelia für
-# den Import des TOTP kommt aus dessen Image (Mount=type=image).
-# Abschaltbar: identity.invite.enabled
+# (Python 3). Abschaltbar: identity.invite.enabled
 [Unit]
 Description=Havora: Willkommensseite für Einladungen
-Wants=havora-identity-authelia.service
-After=havora-identity-authelia.service havora-identity-samba.service
-ConditionPathIsMountPoint=%h/authelia
+Requires=havora-identity-invite-helper.service
+After=havora-identity-invite-helper.service
 
 [Container]
 Image=registry.havora-it.de/havora-identity/samba:4.24
@@ -21,18 +21,12 @@ Pod=havora-identity.pod
 Environment=TZ={{ config.customer.timezone }}
 Environment=PYTHONDONTWRITEBYTECODE=1
 Environment=PYTHONPATH=/opt/havora-invite-vendor
-# Programm, QR-Bibliothek des Hosts (python3-qrcode, rein Python), Programm
-# authelia (nur storage user totp import)
+# Programm und QR-Bibliothek des Hosts (python3-qrcode, rein Python)
 Volume=/usr/share/havora/modules/identity/invite:/opt/havora-invite:ro
 Volume=/usr/lib/python3/dist-packages/qrcode:/opt/havora-invite-vendor/qrcode:ro
-Mount=type=image,source=registry.havora-it.de/havora-identity/authelia:4.39,destination=/opt/authelia,rw=false
-# Konfiguration mit LDAP-Passwort von havora-authelia und Schlüssel der
-# Datenbank von Authelia (0600), Einladungen (nur SHA-256 der Token),
-# Datenbank von Authelia (SQLite braucht das Verzeichnis)
+# Konfiguration ohne Geheimnisse; Socket des Helfers
 Volume=%h/invite.json:/etc/havora-invite/config.json:ro
-Volume=%h/invite:/var/lib/havora-invite
-Volume=%h/authelia:/authelia
-Tmpfs=/run/havora-invite:rw,mode=0700,size=8m
+Volume=%h/invite-socket:/run/havora-invite-socket
 Tmpfs=/tmp:rw,mode=1777,size=8m
 ReadOnly=true
 Exec=python3 /opt/havora-invite/invite_server.py
@@ -47,14 +41,13 @@ HealthOnFailure=kill
 AutoUpdate=registry
 
 [Service]
-# Einladungen liegen im Home (Dataset identity); Logo nur, wenn
-# havora-branding installiert ist (sonst Wortmarke als Text)
-ExecStartPre=sh -c 'mkdir -p %h/invite && chmod 0700 %h/invite && if [ -r /usr/share/havora/branding/web/logo-hell.svg ]; then touch %h/invite/branding; else rm -f %h/invite/branding; fi'
+# Logo nur, wenn havora-branding installiert ist (sonst Wortmarke als Text)
+ExecStartPre=sh -c 'if [ -r /usr/share/havora/branding/web/logo-hell.svg ]; then touch %h/invite-socket/branding; else rm -f %h/invite-socket/branding; fi'
 Restart=on-failure
 RestartSec=10s
 TimeoutStartSec=120
-MemoryHigh=128M
-MemoryMax=192M
+MemoryHigh=96M
+MemoryMax=128M
 
 [Install]
 WantedBy=default.target

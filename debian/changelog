@@ -7,13 +7,17 @@ havora-identity (0.23.0) unstable; urgency=medium
     bzw. PDF im Stil des Blatts), --revoke widerruft. Abgelegt wird nur der
     SHA-256 des Tokens (/srv/hv/identity/invite/invites). Admin-Konten nie;
     bei eigenem Passwort und zweitem Faktor nur mit --force.
-  * Willkommensseite start.<domain> (Container havora-identity-invite im
-    Pod, Laufzeit Image von Samba, Programm aus dem Paket): Link prüfen,
-    eigenes Passwort im AD (als havora-authelia mit dem Recht „Kennwort
-    zurücksetzen“, Richtlinie des AD, ausstehender Wechsel entfällt), TOTP
-    mit QR-Code und Testcode, Import in Authelia (ersetzt einen vorab
-    erzeugten), Fertig-Seite mit Links. CSRF, strenge CSP ohne Skript,
-    gleiche Fehlerseite mit fester Mindestdauer, Begrenzung je Adresse,
+  * Willkommensseite start.<domain> mit Rechtetrennung (Entscheidung
+    Thorsten 2026-11-02): öffentlicher Container havora-identity-invite
+    ohne Geheimnisse, Helfer havora-identity-invite-helper nur über einen
+    Unix-Socket; der Helfer prüft Token, Konto und Schritt selbst, setzt
+    das Passwort als eigenes Dienstkonto havora-invite (Recht „Kennwort
+    zurücksetzen“ mit Deny-ACEs für Admins, scripts/reset-acl) und
+    importiert den TOTP in Authelia (ersetzt einen vorab erzeugten). Der
+    Link gilt, bis Passwort und TOTP eingerichtet sind; danach erneut
+    geöffnet direkt beim TOTP. CSRF, strenge CSP ohne Skript,
+    gleiche Fehlerseite mit fester Mindestdauer, Rate-Limit in havora-proxy
+    (>= 0.11.0) und je Adresse im Dienst,
     hell/dunkel nach System, Sprache aus customer.locale.
   * CrowdSec: Parser havora/identity-invite-logs und Szenario
     havora/identity-invite-bf (Raten von Links); Caddy protokolliert /i/
