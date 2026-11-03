@@ -47,6 +47,14 @@ test -f /usr/lib/systemd/system/havora-identity-mfa-guard.timer
 test -f /usr/lib/systemd/system/havora-identity-reset-acl.timer
 test -f /usr/lib/systemd/system/havora-identity-certsync.timer
 test -x /usr/share/havora/modules/identity/scripts/certsync
+test -x /usr/share/havora/modules/identity/scripts/gpo
+test -x /usr/share/havora/modules/identity/scripts/admx
+test -f /usr/share/havora/modules/identity/admx/sources.json
+test -d /etc/havora/gpo.d
+test -f /usr/lib/systemd/system/havora-identity-gpo.path
+test -f /usr/lib/systemd/system/havora-identity-admx.timer
+command -v msiextract >/dev/null
+/usr/share/havora/modules/identity/scripts/gpo status | grep -q '^3 "Identity_GPO"'
 test ! -e /etc/systemd/system/timers.target.wants/havora-identity-certsync.timer
 samba-tool --version 2>&1 | grep -q "Dienstnutzer hv-identity fehlt"
 apt-get install -s samba-common-bin | grep -q "^Remv havora-identity"

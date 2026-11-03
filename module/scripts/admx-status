@@ -1,0 +1,4 @@
+#!/bin/sh
+# Dienst „Identity_ADMX“ für havora status (module.yaml: status_checks):
+# ADMX-Vorlagen im Central Store (scripts/admx)
+exec python3 "$(dirname "$0")/admx" status

@@ -109,6 +109,52 @@
               "description": "Gültigkeit eines Links, wenn user invite --valid nicht angegeben ist: Zahl mit d, h oder m (1h bis 30d)"
             }
           }
+        },
+        "gpo": {
+          "type": "object",
+          "additionalProperties": false,
+          "default": {},
+          "description": "Verwaltete GPOs von havora (Name „Havora …“, mit der Domäne verknüpft). Weitere GPOs liefern andere Module (z. B. havora-pki: „Havora Root-CA“).",
+          "properties": {
+            "time": {
+              "type": "boolean",
+              "default": true,
+              "description": "GPO „Havora Zeit“: Windows holt die Zeit signiert vom DC (dc.<realm>, AllSync, SignatureAuthAllowed=0). false: GPO wird gelöscht"
+            }
+          }
+        },
+        "admx": {
+          "type": "object",
+          "additionalProperties": false,
+          "default": {},
+          "description": "ADMX-Vorlagen von Microsoft (Windows 11) im Central Store <sysvol>/<realm>/Policies/PolicyDefinitions. Der Server lädt sie selbst von download.microsoft.com (Adresse und SHA-256 im Paket); die Lizenzbedingungen von Microsoft gelten (EULA im MSI).",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "default": true,
+              "description": "false: nichts laden; vorhandene Dateien im Central Store bleiben"
+            },
+            "windows": {
+              "type": "string",
+              "pattern": "^(auto|[0-9]{2}H[12])$",
+              "default": "auto",
+              "description": "Version (z. B. 26H2); auto: die neueste, die das Paket kennt"
+            },
+            "languages": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[a-z]{2}-[A-Z]{2}$"
+              },
+              "minItems": 1,
+              "uniqueItems": true,
+              "default": [
+                "de-DE",
+                "en-US"
+              ],
+              "description": "Sprachen der ADML-Dateien"
+            }
+          }
         }
       }
     },

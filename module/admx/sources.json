@@ -1,0 +1,40 @@
+{
+ "_comment": "Nur Daten: offizielle Download-Adressen von Microsoft und SHA-256 je Version. Die Dateien selbst liefert havora nicht aus (Weitergabe ungeklärt); der Server lädt sie selbst (scripts/admx). Neue Version: Seite und Direkt-URL aus dem HTML der Detailseite, Datei laden, sha256sum, Eintrag ergänzen, default anheben.",
+ "windows": {
+  "description": "Administrative Templates (.admx) for Windows 11",
+  "default": "26H2",
+  "versions": {
+   "26H2": {
+    "page": "https://www.microsoft.com/download/details.aspx?id=108847",
+    "url": "https://download.microsoft.com/download/9159cafd-e6a0-4053-bb43-289376d5f1a7/Administrative%20Templates%20(.admx)%20for%20Windows%2011%20Sep%202026%20Update.msi",
+    "sha256": "fc12f24bb87f0d27d4c5a50a3dc1fef59df2bed25ef364ea97afe63a38b6b66c",
+    "size": 15294464,
+    "format": "msi",
+    "date": "2026-09-29"
+   },
+   "25H2": {
+    "page": "https://www.microsoft.com/download/details.aspx?id=108542",
+    "url": "https://download.microsoft.com/download/b7ef21a4-2925-4422-a54e-efffe1af1e0e/Administrative%20Templates%20(.admx)%20for%20Windows%2011%20Jan%202026%20Update-V3_signed.msi",
+    "sha256": "49a603cdc543558ab46f3774a562cc0d21868d75df5b3caefd6a1c3efd4ee7e5",
+    "size": 15069184,
+    "format": "msi",
+    "date": "2026-02-02"
+   },
+   "24H2": {
+    "page": "https://www.microsoft.com/download/details.aspx?id=106254",
+    "url": "https://download.microsoft.com/download/9/5/b/95be347e-c49e-4ede-a205-467c85eb1674/Administrative%20Templates%20(.admx)%20for%20Windows%2011%20Sep%202024%20Update.msi",
+    "sha256": "615f8ce846aab9cc55e8f78a3c58878a7ec896c3279d275e80a84b266f6682a3",
+    "size": 14753792,
+    "format": "msi",
+    "date": "2024-09-30"
+   }
+  }
+ },
+ "prepared": {
+  "_comment": "Vorbereitet, nicht aktiv (scripts/admx nutzt nur windows). Gleiches Muster: offizielle Quelle, Prüfung, Entpacken mit Debian-Werkzeugen.",
+  "office": {"page": "https://www.microsoft.com/download/details.aspx?id=49030", "format": "exe (CAB, cabextract/7z, flach, Sprachen nur über Dateiendung .adml0…)", "url": "https://download.microsoft.com/download/cd208613-5ca8-445f-9855-5081666d124e/admintemplates_x64_5568_1000_en-us.exe", "sha256": "a775828c86808bed55343c4738bed9458825d6fb7fa1948c2726e0b38dc45cfa"},
+  "edge": {"page": "https://www.microsoft.com/edge/business/download", "api": "https://edgeupdates.microsoft.com/api/products?view=enterprise", "format": "cab (cabextract) mit zip (unzip), windows/admx, de-DE enthalten", "note": "API liefert Location und SHA-256 je Version (Produkt Policy); Version passend zur Stable-Major wählen"},
+  "chrome": {"url": "https://dl.google.com/dl/edgedl/chrome/policy/policy_templates.zip", "format": "zip (unzip), windows/admx, de-DE enthalten", "note": "nur latest-URL ohne Version, SHA-256 ändert sich laufend"},
+  "firefox": {"page": "https://github.com/mozilla/policy-templates/releases", "format": "zip (unzip)", "license": "MPL-2.0", "note": "Version im Dateinamen (policy_templates_v<x>.zip), latest über die GitHub-API"}
+ }
+}

@@ -7,7 +7,7 @@ Verzeichnisdienst von Havora Workspace: Samba AD DC (rootless, Upstream-Stable i
 Stand 0.5.0: Modul `identity` für `havora` (auf VM geprüft, siehe unten) und Host-Wrapper für die Samba-Werkzeuge (ADR 0017). Noch offen:
 - **Images:** `registry.havora-it.de/havora-identity/{samba,authelia,samadcon}` aus `freehold-images`. Bis die eigene Registry steht, liegen sie in der Test-Registry der Sandbox.
 - **Zertifikat** für LDAPS (Let's Encrypt, ADR 0018). Authelia und SAMADCON vertrauen bis dahin der von Samba erzeugten CA (`lib/private/tls/ca.pem`).
-- **GPOs** „Havora Zeit“ und „Havora Sicherheit“ (die Passwortrichtlinie setzt ab 0.13.0 `scripts/password-policy`).
+- **GPO „Havora Sicherheit“**: Inhalt steht in `dc-haertung.md` noch nicht als Standard fest (Abschnitte 3 und 4, siehe „Verwaltete GPOs“). „Havora Zeit“ gibt es ab 0.28.0; die Passwortrichtlinie setzt ab 0.13.0 `scripts/password-policy`.
 - **Weitere Härtung** aus `dc-haertung.md` (nur die im Spike geprüften Werte sind aktiv).
 - **Selfhosting mit IPv6** im LAN.
 - **Sprache der Anmeldeseite:** Authelia 4.39 richtet sich nach der Browsersprache (bzw. der Auswahl auf der Seite); eine Standardsprache lässt sich nicht festlegen (siehe Authelia, Sprache und Marke).
@@ -197,7 +197,48 @@ Mit `certificates: pki` (gemeinsamer Schalter von havora-core, Pflicht bei lokal
 
 - `/etc/havora/proxy.d/identity-dc.caddy`: Site `dc.<realm>` bei havora-proxy (nur intern, leer). Caddy holt dafür per HTTP-01 ein Zertifikat von step-ca; unbound des Servers lässt `dc.<realm>` auf die interne Adresse zeigen (havora-core).
 - `havora-identity-certsync.timer` (alle 15 min, `scripts/certsync`): kopiert Zertifikat, Schlüssel und Root nach `/srv/hv/identity/lib/private/tls` (`cert.pem`, `key.pem`, `ca.pem`, an Ort und Stelle, Eigentümer bleibt), lädt Samba neu (`smbcontrol ldap_server reload-certs`, sonst Neustart) und startet Authelia und SAMADCON neu, wenn sich die CA geändert hat (sie binden `ca.pem` ein). Das selbst signierte Original bleibt in `tls/samba-selbstsigniert/`.
-- Clients im AD vertrauen dem DC mit der verteilten Root (`havora-pki export --format gpo`).
+- Clients im AD vertrauen dem DC mit der verteilten Root: GPO „Havora Root-CA“ (havora-pki ≥ 0.4.0 über die verwalteten GPOs, unten).
+
+## Verwaltete GPOs (ab 0.28.0)
+
+Entscheidung Thorsten 2026-11-04: Module liefern GPO-Definitionen, havora-identity legt die GPOs im AD an, hält sie aktuell und verknüpft sie mit der Domäne.
+
+- **Schnittstelle:** eine JSON-Datei je GPO in `/etc/havora/gpo.d/<id>.json` (`id`: a-z, 0-9, `-`, Präfix = Modul). Ein Modul rendert sie per `files` oder schreibt sie selbst (havora-pki bei `trust`). Inhalt:
+  ```json
+  {"name": "Havora Root-CA", "module": "pki", "description": "…",
+   "policies": [{"keyname": "Software\\Policies\\…", "valuename": "Blob", "class": "MACHINE", "type": "REG_BINARY", "data": [32, 0, …]}],
+   "machine_extensions": ["{35378EAC-683F-11D2-A89A-00C04FBBCFA2}"]}
+  ```
+  `policies` im Format von `samba-tool gpo load` (Registry.pol; `class` MACHINE, USER oder BOTH). `*_extensions` optional (Standard: Registry-CSE, wenn die Klasse Einträge hat). Der Name beginnt immer mit „Havora “.
+- **Abgleich** (`scripts/gpo sync`, `havora-identity-gpo.service`): sofort bei Änderungen in `gpo.d` bzw. an den Einstellungen (`havora-identity-gpo.path`) und alle 15 min (Timer).
+  - Gekennzeichnet ist eine GPO durch `adminDescription: havora:gpo=<id>` am groupPolicyContainer. **Nur solche GPOs ändert havora.**
+  - Fehlt sie: `gpo create`, Kennzeichnung setzen. Gibt es schon eine GPO gleichen Namens **ohne** Kennzeichnung (z. B. von Hand nach der alten README von havora-pki angelegt), bleibt sie unberührt und die Definition wird übersprungen: Status WARN, die alte GPO umbenennen oder löschen.
+  - Inhalt weicht ab (`gpo show`): **vollständig ersetzen** (`gpo load --replace`; Einträge einer Klasse, die die Definition nicht mehr hat, per `gpo remove`). Eine neue Root ersetzt so die alte, statt sie zu ergänzen. Von Hand umbenannt: Name zurück.
+  - Verknüpfung mit der Domäne (`gPLink`), falls sie fehlt. Eine vom Admin **deaktivierte** Verknüpfung bleibt deaktiviert (WARN).
+  - Keine Definition mehr zu einer gekennzeichneten GPO: `gpo del`.
+- **Dienstkonto `havora-gpo`** (OU Havora-System, `havora-service-accounts`, Secret `gpo_admin`, angelegt von `scripts/accounts`): Mitglied von **Domain Admins**. `gpo create` setzt per SMB NT-ACLs in SYSVOL; mit „Group Policy Creator Owners“ plus ACEs auf `CN=Policies` und `gPLink` scheitert das (im Test geprüft). samba-tool läuft im Container des DC mit `-A /etc/samba/havora-gpo.auth -H ldap://127.0.0.1` (Datei 0600 aus `{{ home }}/etc`). Nicht `Administrator`: dessen Passwort darf der Kunde ändern.
+- **Status:** Dienst `Identity_GPO` (Konflikte, deaktivierte Verknüpfung, Fehler, Abgleich älter als 3 h: WARN). `scripts/gpo list` zeigt die Definitionen, `scripts/gpo sync --dry-run` die Änderungen.
+- **Auch ohne Domain-Join** (VPS, ADR 0014) gibt es die GPOs; sie schaden nicht.
+
+GPOs:
+
+| GPO | Herkunft | Inhalt |
+|---|---|---|
+| Havora Root-CA | havora-pki (≥ 0.4.0), `gpo.d/pki-root.json` | Root der eigenen CA in den vertrauenswürdigen Stammzertifizierungsstellen des Computers (`Software\Policies\Microsoft\SystemCertificates\Root\Certificates\<SHA-1>`, `Blob`); bei neuer Root ersetzt |
+| Havora Zeit | havora-identity, `identity.gpo.time` (Standard an) | `dc-haertung.md` Abschnitt 8: `NtpServer = dc.<realm>,0x1`, `Type = AllSync`, NTP-Client an, NTP-Server aus, `SignatureAuthAllowed = 0` (Funktionsebene ≥ 2012, wirksam nach Neustart des Zeitdienstes) |
+| Havora Sicherheit | offen | Kandidaten aus `dc-haertung.md`: Kerberos nur AES (Abschnitt 3, getestet), LAN-Manager-Authentifizierungsebene „nur NTLMv2“ und NTLM-Überwachung (Abschnitt 4, nur Doku), „Lokal anmelden verweigern“ für `havora-service-accounts`. Noch nicht als Standard entschieden, deshalb nicht gebaut |
+
+## ADMX-Vorlagen im Central Store (ab 0.28.0)
+
+Entscheidung Thorsten 2026-11-04: Die Administrativen Vorlagen von Microsoft für Windows 11 liegen aktuell in `<sysvol>/<realm>/Policies/PolicyDefinitions` (Central Store), damit die Gruppenrichtlinienverwaltung überall dieselben Vorlagen zeigt.
+
+- **Keine Dateien von Microsoft im Repo oder Paket** (Weitergabe ungeklärt, EULA siehe unten). `module/admx/sources.json` enthält nur Daten: je Version die offizielle Detailseite, die Direkt-URL auf download.microsoft.com und SHA-256.
+- `scripts/admx sync` (`havora-identity-admx.service`; täglich per Timer und bei geänderter Einstellung per Pfad-Unit): Ist die gewünschte Version schon installiert (`/srv/hv/identity/lib/havora-admx.json` und `windows.admx` im Central Store), nichts. Sonst laden (nur die URL aus `sources.json`, höchstens 512 MiB), SHA-256 prüfen, mit `msiextract` (msitools aus Debian) entpacken, `PolicyDefinitions` suchen, ADMX und die Sprachen aus `identity.admx.languages` (Ordner in üblicher Schreibweise `de-DE`; Microsoft liefert sie klein) nach `/srv/hv/identity/cache/havora-admx/stage`, dann `samba-tool gpo admxload` über SMB (Rechte wie bei einer Installation von Hand). Dateien älterer Versionen, die es nicht mehr gibt, bleiben liegen.
+- **Antwortdatei:** `identity.admx.enabled` (Standard `true`), `identity.admx.windows` (`auto` = neueste bekannte, sonst z. B. `25H2`), `identity.admx.languages` (Standard `[de-DE, en-US]`).
+- **Status:** Dienst `Identity_ADMX` (Version, Anzahl, Sprachen; WARN bei Fehler oder fehlender Version).
+- **Neue Version:** Detailseite von Microsoft öffnen, Direkt-URL aus dem HTML nehmen, Datei laden, `sha256sum`, Eintrag in `sources.json`, `default` anheben, neue Paketversion.
+- **Lizenz:** Für die MSI gilt die EULA „Microsoft Software License Terms – Group Policy ADMX Files for Microsoft Windows Operating System Software“ (im MSI, Tabelle `Control`, `msiinfo export <msi> Control`): Nutzung „one copy … per validly licensed copy of Microsoft operating system software“; Weitergabe nur als „Distributable Code“ unter Auflagen, nicht unter Lizenzen, die Quelltext-Weitergabe verlangen. Der Server des Kunden lädt deshalb selbst bei Microsoft.
+- **Vorbereitet, nicht aktiv:** Office/Microsoft 365 Apps, Edge, Chrome, Firefox (`sources.json`, Abschnitt `prepared`).
 
 ## Host-Wrapper
 
