@@ -1,3 +1,18 @@
+havora-identity (0.27.0) unstable; urgency=medium
+
+  * Willkommensseite der Einladungen als Pfad in der Site start.<domain>
+    von havora-proxy (>= 0.14.0, proxy.d/start/identity.caddy) statt als
+    eigene Site: Dort hängt havora-pki die Seite „Zertifikat einrichten“
+    unter /zertifikat/ an (Entscheidung Thorsten 2026-11-03).
+    Breaks: havora-proxy (<< 0.14.0).
+  * Einrichtungsblatt: Zeile „Zertifikat“ mit Adresse der Seite und
+    SHA-256-Fingerabdruck der Root, wenn havora-pki sie anbietet
+    (/etc/havora/pki/download.json, havora-pki >= 0.3.0).
+  * Einladung, Fertig-Seite: Link „Zertifikat einrichten“ (cert_url aus
+    pki.download).
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Wed, 04 Nov 2026 12:00:00 +0100
+
 havora-identity (0.26.0) unstable; urgency=medium
 
   * LDAPS-Zertifikat des DC von der eigenen CA (ADR 0027, Entscheidung

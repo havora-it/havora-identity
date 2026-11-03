@@ -326,7 +326,9 @@ class App:
         body = (f'<h1>{esc(t["done_title"])}</h1><p>{esc(t["done_text"])}</p>'
                 f'<h2>{esc(t["links_head"])}</h2><ul class="links">{links}</ul>'
                 f'<h2>{esc(t["devices_head"])}</h2><p>{esc(t["devices"])}</p>'
-                f'<p class="small">{esc(t["link_used"])}</p>')
+                + (f'<p>{esc(t["devices_cert"])} <a href="{esc(self.cfg["cert_url"])}">'
+                   f'{esc(t["devices_cert_link"])}</a></p>' if self.cfg.get("cert_url") else "")
+                + f'<p class="small">{esc(t["link_used"])}</p>')
         return self.page(t["done_title"], body, step=4)
 
     # Abläufe

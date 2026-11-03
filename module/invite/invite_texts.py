@@ -87,6 +87,9 @@ TEXTS = {
         "devices": "Mailprogramme auf Smartphone oder PC (Thunderbird, Outlook, Apple Mail) richten Sie im "
                    "Webmailer ein: Einstellungen → Sicherheit → App-Passwörter. Eine Anleitung mit QR-Code für "
                    "Ihre Geräte folgt hier später.",
+        "devices_cert": "Damit Ihre Geräte den internen Adressen vertrauen, richten Sie auf jedem Gerät einmal das "
+                        "Zertifikat ein:",
+        "devices_cert_link": "Zertifikat einrichten",
         "link_used": "Dieser Einladungslink ist jetzt verbraucht. Sie können diese Seite schließen.",
         "footer": "{customer} · Havora Workspace",
     },
@@ -168,6 +171,9 @@ TEXTS = {
         "devices": "Set up mail apps on your phone or PC (Thunderbird, Outlook, Apple Mail) in webmail: "
                    "Settings → Security → App passwords. A guide with QR codes for your devices will follow "
                    "here later.",
+        "devices_cert": "So that your devices trust the internal addresses, set up the certificate once on each "
+                        "device:",
+        "devices_cert_link": "Set up certificate",
         "link_used": "This invitation link has now been used. You can close this page.",
         "footer": "{customer} · Havora Workspace",
     },

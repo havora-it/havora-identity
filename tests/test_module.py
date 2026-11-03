@@ -596,7 +596,8 @@ def test_schema():
 def test_proxy_routes():
     """Schnittstelle von havora-proxy: proxy.d/identity.caddy und proxy.d/admin/identity.caddy."""
     entries = {e["template"]: e for e in META["files"] if e["dest"].startswith("/etc/havora/proxy.d/")}
-    assert set(entries) == {"proxy.caddy.j2", "proxy-admin.caddy.j2", "proxy-dc.caddy.j2"}
+    assert set(entries) == {"proxy.caddy.j2", "proxy-admin.caddy.j2", "proxy-dc.caddy.j2", "proxy-start.caddy.j2"}
+    assert entries["proxy-start.caddy.j2"]["dest"] == "/etc/havora/proxy.d/start/identity.caddy"
     with_proxy = dict(CONFIG, proxy={})
     for name, entry in entries.items():
         if name == "proxy-dc.caddy.j2":
@@ -765,6 +766,16 @@ def test_invite_quadlet_and_config():
     cfg = json.loads(render("invite.json.j2"))
     assert cfg["start_url"] == "https://start.muster.de" and "ldap" not in cfg and "geheim" not in json.dumps(cfg)
     assert cfg["links"][-1] == {"key": "sso", "url": "https://sso.muster.de"}
+    # Seite „Zertifikat einrichten“ (pki.download, havora-pki >= 0.3.0)
+    assert cfg["cert_url"] is None
+    for pki, mode, url in (({}, "public", "https://start.muster.de/zertifikat/"),
+                           ({"download": "internal"}, "public", "https://ca.muster.de/zertifikat/"),
+                           ({"download": "off"}, "public", None),
+                           ({"download": "public"}, "local", "https://ca.muster.de/zertifikat/")):
+        with_pki = copy.deepcopy(CONFIG)
+        with_pki["pki"] = pki
+        with_pki["domain"] = dict(with_pki["domain"], mode=mode)
+        assert json.loads(render("invite.json.j2", with_pki))["cert_url"] == url, (pki, mode)
     hcfg = json.loads(render("invite-helper.json.j2"))
     assert hcfg["ldap"]["user"] == "havora-invite" and hcfg["ldap"]["password"] == "geheim-invite_ldap"
     assert hcfg["ldap"]["base_dn"] == "DC=ad,DC=muster,DC=de" and hcfg["authelia"]["encryption_key"]
@@ -773,7 +784,8 @@ def test_invite_quadlet_and_config():
     off = copy.deepcopy(CONFIG)
     off["identity"]["invite"]["enabled"] = False
     assert "9092" not in render("havora-identity.pod", off, quadlet=True)
-    assert "start." not in render("proxy.caddy.j2", off)
+    assert "start." not in render("proxy.caddy.j2", off) and "start." not in render("proxy.caddy.j2")
+    assert "handle" not in render("proxy-start.caddy.j2", off)
     for name in ("havora-identity-invite.container", "havora-identity-invite-helper.container"):
         q = next(e for e in META["quadlets"] if e["file"] == name)
         assert condition(q["when"], CONFIG) and not condition(q["when"], off)
@@ -781,9 +793,10 @@ def test_invite_quadlet_and_config():
 
 
 def test_invite_route_without_token_in_log():
-    caddy = render("proxy.caddy.j2")
-    block = caddy.split("start.muster.de {", 1)[1]
-    assert "import havora-public" in block and "log_skip /i/*" in block
+    # Pfad in der Site start.<domain> von havora-proxy (ab 0.14.0): handle ohne Pfad, kein Site-Block
+    block = render("proxy-start.caddy.j2")
+    assert not re.search(r"^(?!handle)\S+\s*\{", block, re.M) and block.count("{") == block.count("}")
+    assert "handle {" in block and "log_skip /i/*" in block
     assert "import havora-ratelimit invite 60 1m" in block
     # Baustein kommt aus dem Caddyfile von havora-proxy: proxy vor identity einrichten
     assert "proxy" in META["requires"]

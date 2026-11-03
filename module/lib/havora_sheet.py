@@ -46,6 +46,10 @@ TEXTS = {
                  "weitergeben und nach der Einrichtung vernichten (Aktenvernichter).",
                  "Empfehlung: Richten Sie den zweiten Faktor später selbst neu ein (Einstellungen der "
                  "Anmeldeseite); dann kennt den Schlüssel niemand außer Ihnen."),
+        "cert": "Zertifikat",
+        "cert_fp": "SHA-256",
+        "cert_internal": "(vor der Anmeldung einrichten)",
+        "cert_public": "(bei Zertifikatswarnung)",
         "footer": "Havora Workspace · {customer} · Einrichtungsblatt für {account}",
     },
     "en": {
@@ -80,6 +84,10 @@ TEXTS = {
                  "shred it after setup.",
                  "Recommendation: set up your second factor again yourself later (sign-in page settings); then "
                  "nobody but you knows the key."),
+        "cert": "Certificate",
+        "cert_fp": "SHA-256",
+        "cert_internal": "(set up before signing in)",
+        "cert_public": "(if the browser warns)",
         "footer": "Havora Workspace · {customer} · setup sheet for {account}",
     },
 }
@@ -101,7 +109,9 @@ def render(sheets, logo_png=None):
     sheets: Liste von dicts mit customer, display_name, account, email,
     password (None: nicht mehr gültig), sso_url, webmail_url (None ohne
     havora-mail), must_change (bool), uri (otpauth für den QR-Code), totp
-    (parse_uri), issuer, date, locale.
+    (parse_uri), issuer, date, locale, cert (None oder dict mit url, mode
+    public|internal, fingerprint: Seite „Zertifikat einrichten“ von
+    havora-pki).
     """
     logo = parse_logo(logo_png)
     pages = [_page(sheet, logo) for sheet in sheets]
@@ -149,10 +159,28 @@ def _page(s, logo):
             page.text(left + label_width + text_width(s["account"], size, font) + 8, y, f"({t['or_mail']})",
                       8.5, "F1", SCHIEFER)
         y += 17 if font == "F4" else 15
+    # Seite „Zertifikat einrichten“ (havora-pki): Adresse und Fingerabdruck
+    # zum Vergleichen; die Seite erklärt alles Weitere. Platz schaffen die
+    # engeren Abstände um den TOTP-Kasten
+    cert = s.get("cert")
+    if cert:
+        page.text(left, y, t["cert"], 9, "F1", SCHIEFER)
+        url = cert["url"][:64]
+        page.text(left + label_width, y, url, 10.5, "F1", NACHT)
+        hint = t["cert_internal" if cert["mode"] == "internal" else "cert_public"]
+        if text_width(url, 10.5) + 8 + text_width(hint, 8.5) <= width - label_width:
+            page.text(left + label_width + text_width(url, 10.5) + 8, y, hint, 8.5, "F1", SCHIEFER)
+        y += 12
+        pairs = [cert["fingerprint"][i:i + 2].upper() for i in range(0, 64, 2)]
+        page.text(left, y + 1, t["cert_fp"], 7.5, "F1", SCHIEFER)
+        for half in (pairs[:16], pairs[16:]):
+            page.text(left + label_width, y, ":".join(half), 8, "F4", NACHT)
+            y += 10.5
+        y += 2
 
     # TOTP: QR rechts, Text links
     totp = s["totp"]
-    y += 8
+    y += 4 if cert else 8
     box_h = 170.0
     page.rect(left, y, width, box_h, fill=GISCHT, radius=8)
     qr_size = 128.0
@@ -174,7 +202,7 @@ def _page(s, logo):
         page.text(cx, ty, line, 12.5, "F4", NACHT)
         ty += 17
     page.text(cx, y + box_h - 14, t["totp_kind"].format(**totp), 7.5, "F1", SCHIEFER)
-    y += box_h + 22
+    y += box_h + (14 if cert else 22)
 
     # Kurzanleitung
     page.text(left, y, t["steps_head"], 12.5, "F2", DAEMMERUNG)
@@ -194,7 +222,6 @@ def _page(s, logo):
             page.text(left + 16, y, line, 10)
             y += 13.5
         y += 4
-
     # Hinweis Vertraulichkeit
     y += 6
     lines = [wrap(text, 9.5, width - 36) for text in t["warn"]]
