@@ -190,6 +190,18 @@ files:
     when: "config.proxy is defined"
     check: [/usr/sbin/havora-proxy, check]
     reload: [havora-proxy-reload.service]
+  # LDAPS-Zertifikat des DC von der eigenen CA (certificates: pki, ADR 0027):
+  # Site dc.<realm> bei havora-proxy (HTTP-01 gegen step-ca), certsync
+  # kopiert das Zertifikat zu Samba
+  - template: proxy-dc.caddy.j2
+    dest: /etc/havora/proxy.d/identity-dc.caddy
+    when: "config.proxy is defined and config.get('certificates') == 'pki' and config.identity.certificates == 'internal-ca'"
+    check: [/usr/sbin/havora-proxy, check]
+    reload: [havora-proxy-reload.service]
+  - template: certsync.conf.j2
+    dest: /etc/havora/identity-certsync.conf
+    when: "config.get('certificates') == 'pki' and config.identity.certificates == 'internal-ca'"
+    reload: [havora-identity-certsync.service]
   - template: proxy-admin.caddy.j2
     dest: /etc/havora/proxy.d/admin/identity.caddy
     when: "config.proxy is defined"
@@ -257,6 +269,9 @@ enable:
   # Admins (geschützte Gruppen) und Dienstkonten per Deny-ACE ausnehmen,
   # auch wenn sie in SAMADCON neu dazukommen (scripts/reset-acl)
   - havora-identity-reset-acl.timer
+  # LDAPS-Zertifikat von der eigenen CA nachziehen (certificates: pki)
+  - unit: havora-identity-certsync.timer
+    when: "config.get('certificates') == 'pki' and config.identity.certificates == 'internal-ca'"
   # AD-Objekte mit reservierten Namen (havora-*) außerhalb von Havora-System
   # finden, für havora status (scripts/reserved scan); nur melden
   - havora-identity-reserved.timer

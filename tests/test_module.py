@@ -596,9 +596,11 @@ def test_schema():
 def test_proxy_routes():
     """Schnittstelle von havora-proxy: proxy.d/identity.caddy und proxy.d/admin/identity.caddy."""
     entries = {e["template"]: e for e in META["files"] if e["dest"].startswith("/etc/havora/proxy.d/")}
-    assert set(entries) == {"proxy.caddy.j2", "proxy-admin.caddy.j2"}
+    assert set(entries) == {"proxy.caddy.j2", "proxy-admin.caddy.j2", "proxy-dc.caddy.j2"}
     with_proxy = dict(CONFIG, proxy={})
-    for entry in entries.values():
+    for name, entry in entries.items():
+        if name == "proxy-dc.caddy.j2":
+            continue
         assert condition(entry["when"], with_proxy) and not condition(entry["when"], CONFIG)
         assert entry["reload"] == ["havora-proxy-reload.service"]
     assert "import havora-route sso.muster.de public 127.0.0.1:9091\n" in render("proxy.caddy.j2")
@@ -708,6 +710,37 @@ def test_unbound_asks_dc_for_ad_zone():
     entry = [f for f in meta["files"] if f["template"] == "unbound.conf.j2"][0]
     assert entry["dest"] == "/etc/unbound/unbound.conf.d/havora-identity.conf"
     assert entry["reload"] == ["unbound.service"]
+
+
+def pki_config():
+    """certificates: pki (havora-core >= 0.22.0 leitet identity.certificates internal-ca ab)."""
+    config = copy.deepcopy(CONFIG)
+    config["domain"] = {"primary": "firma.internal", "mode": "local", "hostnames": {}}
+    config["identity"]["realm"] = "ad.firma.internal"
+    config["identity"]["certificates"] = "internal-ca"
+    config["certificates"] = "pki"
+    config["proxy"] = {}
+    return config
+
+
+def test_ldaps_von_der_eigenen_ca():
+    """LDAPS-Zertifikat des DC von havora-pki (ADR 0027): Site dc.<realm>, certsync, Timer nur bei pki."""
+    entries = {e["template"]: e for e in META["files"]}
+    dc, conf = entries["proxy-dc.caddy.j2"], entries["certsync.conf.j2"]
+    timer = next(e for e in META["enable"] if isinstance(e, dict) and e["unit"] == "havora-identity-certsync.timer")
+    config = pki_config()
+    for entry in (dc, conf, timer):
+        assert condition(entry["when"], config)
+        assert not condition(entry["when"], dict(CONFIG, proxy={}))
+        other = copy.deepcopy(config)
+        other["identity"]["certificates"] = "letsencrypt"
+        assert not condition(entry["when"], other)
+    site = render("proxy-dc.caddy.j2", config)
+    assert "dc.ad.firma.internal {" in site and "import havora-internal" in site
+    text = render("certsync.conf.j2", config)
+    assert "NAME=dc.ad.firma.internal" in text and "TLS_DIR=/srv/hv/identity/lib/private/tls" in text
+    # Standardwert kommt aus certificates (havora-core), nicht aus dem Schema
+    assert "default" not in SCHEMA["properties"]["identity"]["properties"]["certificates"]
 
 
 def test_invite_quadlet_and_config():

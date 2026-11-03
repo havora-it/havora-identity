@@ -1,3 +1,18 @@
+havora-identity (0.26.0) unstable; urgency=medium
+
+  * LDAPS-Zertifikat des DC von der eigenen CA (ADR 0027, Entscheidung
+    2026-11-01): Bei certificates pki (havora-core >= 0.42.0) holt
+    havora-proxy über die Site dc.<realm> (proxy.d/identity-dc.caddy) ein
+    Zertifikat von step-ca; havora-identity-certsync.timer kopiert es mit
+    der Root nach lib/private/tls, lädt Samba neu (reload-certs) und startet
+    Authelia und SAMADCON bei neuer CA neu.
+  * identity.certificates hat keinen Schema-Standard mehr: havora-core
+    leitet ihn aus certificates ab (pki: internal-ca, sonst letsencrypt).
+  * Versionen 0.19.0 bis 0.25.0 sind auf main belegt; braucht havora-core
+    >= 0.42.0 (Schalter certificates).
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Tue, 03 Nov 2026 12:00:00 +0100
+
 havora-identity (0.25.0) unstable; urgency=medium
 
   * Einladungslink als zweiter Weg der Ersteinrichtung neben dem
