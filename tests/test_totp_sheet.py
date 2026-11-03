@@ -418,3 +418,65 @@ def test_sheet_text_contrast_for_black_and_white_print():
             elif op.startswith("BT"):
                 for ground in (pdf.WHITE, pdf.GISCHT):
                     assert pdf.contrast(color, ground) >= 4.5, (op, color)
+
+
+@needs_core
+def test_sheet_certificate_page(env, tmp_path, monkeypatch):
+    """Seite „Zertifikat einrichten“ von havora-pki (download.json): Adresse und Fingerabdruck auf dem Blatt."""
+    run, authelia, dc = env
+    info = tmp_path / "download.json"
+    monkeypatch.setattr(tool, "PKI_DOWNLOAD", info)
+    plain = tmp_path / "ohne.pdf"
+    assert tool.sheet(["anna"], output=str(plain), run=run) == 0
+    assert "zertifikat" not in page_text(plain.read_bytes()).lower()
+    fp = "ab" * 31 + "cd"
+    info.write_text(json.dumps({"url": "https://ca.muster.de/zertifikat/", "mode": "internal", "fingerprint": fp}))
+    assert tool.pki_download() == {"url": "https://ca.muster.de/zertifikat/", "mode": "internal", "fingerprint": fp}
+    target = tmp_path / "intern.pdf"
+    assert tool.sheet(["ben"], output=str(target), run=run) == 0
+    text = page_text(target.read_bytes())
+    assert "https://ca.muster.de/zertifikat/" in text and "vor der Anmeldung einrichten" in text
+    assert ":".join(["AB"] * 16) in text and ":".join(["AB"] * 15 + ["CD"]) in text
+    # Kaputte bzw. fremde Angaben: kein Hinweis
+    info.write_text(json.dumps({"url": "https://x/", "fingerprint": "zz"}))
+    assert tool.pki_download() is None
+
+
+def test_sheet_certificate_fits_page():
+    """Mit Zertifikat, ausstehendem Wechsel und Webmail (längste Fassung) bleibt alles über der Fußzeile."""
+    if not (Path(CORE) / "havora" / "pdf.py").exists():
+        pytest.skip("havora.pdf fehlt")
+    sys.path.insert(0, CORE)
+    import havora_sheet
+    from havora import pdf
+    boxes = []
+    texts = []
+
+    class Page(pdf.Page):
+        def rect(self, x, y, w, h, **kw):
+            boxes.append(y + h)
+            return super().rect(x, y, w, h, **kw)
+
+        def text(self, x, y, text, *a, **kw):
+            texts.append((y, text))
+            return super().text(x, y, text, *a, **kw)
+    for locale in ("de_DE", "en_GB"):
+        boxes.clear()
+        texts.clear()
+        original = havora_sheet.Page
+        havora_sheet.Page = Page
+        try:
+            havora_sheet._page({
+                "customer": "Muster & Söhne Steuerberatungsgesellschaft mbH", "display_name": "Anna Muster",
+                "account": "anna", "email": "anna@muster.de", "password": "x" * 32, "must_change": True,
+                "sso_url": "https://sso.muster.de", "webmail_url": "https://webmail.muster.de", "locale": locale,
+                "issuer": "Muster", "uri": "otpauth://totp/x?secret=AB",
+                "totp": {"secret": "A" * 32, "digits": 6, "period": 30, "algorithm": "SHA1"}, "date": "01.01.2026",
+                "cert": {"url": "https://start.muster-steuerberatung.de/zertifikat/", "mode": "internal",
+                         "fingerprint": "ab" * 32}}, None)
+        finally:
+            havora_sheet.Page = original
+        footer = max(y for y, t in texts if t.startswith("Havora Workspace"))
+        body = max(y for y, t in texts if not t.startswith("Havora Workspace"))
+        assert max(boxes) < footer - 8 and body < footer - 8, (locale, max(boxes), body, footer)
+

@@ -1,12 +1,21 @@
 {#- Konfiguration der öffentlichen Willkommensseite (havora-identity-invite):
     keine Geheimnisse (Rechtetrennung, Entscheidung Thorsten 2026-11-02);
     Token, AD und Authelia nur im Helfer (invite-helper.json). -#}
-{%- set ns = namespace(links=[]) -%}
+{%- set ns = namespace(links=[], cert_url=none) -%}
 {%- if config.mail is defined %}{% set ns.links = ns.links + [{"key": "webmail", "url": "https://" ~ hostname('webmail')}] %}{% endif -%}
 {%- if config.cloud is defined %}{% set ns.links = ns.links + [{"key": "cloud", "url": "https://" ~ hostname('cloud')}] %}{% endif -%}
 {%- if config.chat is defined %}{% set ns.links = ns.links + [{"key": "chat", "url": "https://" ~ hostname('chat')}] %}{% endif -%}
 {%- if config.vault is defined %}{% set ns.links = ns.links + [{"key": "vault", "url": "https://" ~ hostname('vault')}] %}{% endif -%}
 {%- set ns.links = ns.links + [{"key": "sso", "url": "https://" ~ hostname('sso')}] -%}
+{#- Seite „Zertifikat einrichten“ von havora-pki (pki.download, havora-pki
+    >= 0.3.0): öffentlich unter start.<domain>, intern unter ca.<domain> -#}
+{%- set ns.cert_url = none -%}
+{%- if config.pki is defined -%}
+{%- set internal_only = config.domain.mode | default("public") == "local" or config.certificates | default("letsencrypt") == "pki" -%}
+{%- set download = config.pki.download | default("internal" if internal_only else "public") -%}
+{%- if download == "public" and not internal_only %}{% set ns.cert_url = "https://" ~ hostname('start') ~ "/zertifikat/" %}
+{%- elif download != "off" %}{% set ns.cert_url = "https://" ~ hostname('ca') ~ "/zertifikat/" %}{% endif -%}
+{%- endif -%}
 {{ {
   "comment": "Von havora verwaltet (havora-identity) - nicht von Hand ändern.",
   "listen": "0.0.0.0:9092",
@@ -16,5 +25,6 @@
   "locale": config.customer.locale | default('de_DE'),
   "valid": config.identity.invite.valid,
   "links": ns.links,
+  "cert_url": ns.cert_url,
   "authelia": {"digits": 6, "period": 30}
 } | tojson(indent=2) }}

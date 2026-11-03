@@ -255,6 +255,10 @@ def test_flow(app, capsys):
     assert app.store.check(token) == (None, store_mod.USED)
     done = app.done_page()
     assert "https://webmail.muster.de" in done and "verbraucht" in done
+    # Seite „Zertifikat einrichten“ (havora-pki) nur, wenn invite.json sie nennt
+    assert "Zertifikat einrichten" not in done
+    app.cfg["cert_url"] = "https://start.muster.de/zertifikat/"
+    assert '<a href="https://start.muster.de/zertifikat/">Zertifikat einrichten</a>' in app.done_page()
     # Link ein zweites Mal
     status, page, sid2 = app.open_link(token, "192.0.2.7")
     assert status == 404 and sid2 is None and "funktioniert nicht" in page

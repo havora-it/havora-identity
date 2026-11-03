@@ -47,6 +47,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -57,6 +58,9 @@ SCRIPTS = Path(os.environ.get("HAVORA_IDENTITY_SCRIPTS", "/usr/share/havora/modu
 LIB = os.environ.get("HAVORA_IDENTITY_LIB", "/usr/share/havora/modules/identity/lib")
 INVITE = os.environ.get("HAVORA_IDENTITY_INVITE", "/usr/share/havora/modules/identity/invite")
 CORE = os.environ.get("HAVORA_CORE_LIB", "/usr/share/havora-core")
+# Seite „Zertifikat einrichten“ von havora-pki (Adresse, Fingerabdruck): steht
+# sie da, nennt das Einrichtungsblatt sie
+PKI_DOWNLOAD = Path(os.environ.get("HAVORA_IDENTITY_PKI_DOWNLOAD", "/etc/havora/pki/download.json"))
 SAM = "/var/lib/samba/private/sam.ldb"
 SERVICE_GROUP = "havora-service-accounts"
 NORMAL_USER = "(sAMAccountType=805306368)"
@@ -574,6 +578,17 @@ def provision_answer_users(run=subprocess.run, out=None):
     return 1 if errors else 0
 
 
+def pki_download(path=None):
+    """Seite „Zertifikat einrichten“ (havora-pki >= 0.3.0) oder None (keine CA, pki.download: off)."""
+    try:
+        info = json.loads(Path(path or PKI_DOWNLOAD).read_text())
+    except (OSError, ValueError):
+        return None
+    if not (isinstance(info, dict) and info.get("url") and re.fullmatch(r"[0-9a-f]{64}", info.get("fingerprint", ""))):
+        return None
+    return {"url": info["url"], "mode": info.get("mode", "public"), "fingerprint": info["fingerprint"]}
+
+
 def sheet_data(entry, uri, data, today):
     """Angaben für eine Seite des Einrichtungsblatts."""
     totp = totp_lib()
@@ -600,6 +615,7 @@ def sheet_data(entry, uri, data, today):
         "totp": parsed,
         "uri": totp.sheet_uri(parsed, customer, name),
         "date": today.strftime("%d.%m.%Y" if (data.get("locale") or "de")[:2] == "de" else "%Y-%m-%d"),
+        "cert": pki_download(),
     }
 
 
