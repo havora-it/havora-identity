@@ -1,0 +1,57 @@
+# Helfer der Willkommensseite (Rechtetrennung, Entscheidung Thorsten
+# 2026-11-02): nicht über das Netz erreichbar, nur über den Unix-Socket
+# %h/invite-socket/helper.sock (öffentlicher Teil havora-identity-invite).
+# Prüft Token (Ablage %h/invite, nur SHA-256), Konto und Schritt selbst,
+# setzt das Passwort als Dienstkonto havora-invite (LDAP zum DC im Pod) und
+# importiert den TOTP mit authelia storage user totp import (Programm aus
+# dem Image von Authelia, Mount=type=image; Datenbank von Authelia).
+# Laufzeit: Image von Samba (Python 3, Samba-Bibliotheken).
+[Unit]
+Description=Havora: Helfer der Willkommensseite für Einladungen
+Wants=havora-identity-authelia.service
+After=havora-identity-authelia.service havora-identity-samba.service
+ConditionPathIsMountPoint=%h/authelia
+
+[Container]
+Image=registry.havora-it.de/havora-identity/samba:4.24
+ContainerName=havora-identity-invite-helper
+LogDriver=journald
+LogOpt=tag=havora-invite-helper
+# Im Pod nur für LDAP zum DC (127.0.0.1); der Helfer lauscht auf keinem Port
+Pod=havora-identity.pod
+Environment=TZ={{ config.customer.timezone }}
+Environment=PYTHONDONTWRITEBYTECODE=1
+Volume=/usr/share/havora/modules/identity/invite:/opt/havora-invite:ro
+Mount=type=image,source=registry.havora-it.de/havora-identity/authelia:4.39,destination=/opt/authelia,rw=false
+# Konfiguration mit LDAP-Passwort von havora-invite und Schlüssel der
+# Datenbank von Authelia (0600), Einladungen, Datenbank von Authelia
+# (SQLite braucht das Verzeichnis), Socket
+Volume=%h/invite-helper.json:/etc/havora-invite/helper.json:ro
+Volume=%h/invite:/var/lib/havora-invite
+Volume=%h/authelia:/authelia
+Volume=%h/invite-socket:/run/havora-invite-socket
+Tmpfs=/run/havora-invite:rw,mode=0700,size=8m
+Tmpfs=/tmp:rw,mode=1777,size=8m
+ReadOnly=true
+Exec=python3 /opt/havora-invite/invite_helper.py
+NoNewPrivileges=true
+DropCapability=all
+HealthCmd=python3 /opt/havora-invite/health.py helper
+HealthInterval=30s
+HealthStartPeriod=20s
+HealthRetries=3
+Notify=healthy
+HealthOnFailure=kill
+AutoUpdate=registry
+
+[Service]
+# Einladungen und Socket im Home (Dataset identity), nur für den Dienstnutzer
+ExecStartPre=sh -c 'mkdir -p %h/invite %h/invite-socket && chmod 0700 %h/invite %h/invite-socket'
+Restart=on-failure
+RestartSec=10s
+TimeoutStartSec=120
+MemoryHigh=128M
+MemoryMax=192M
+
+[Install]
+WantedBy=default.target

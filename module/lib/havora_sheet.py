@@ -211,3 +211,155 @@ def _page(s, logo):
     footer = t["footer"].format(customer=s.get("customer") or "", account=s["account"])
     page.text(left, A4[1] - 30, footer, 7.5, "F1", SCHIEFER)
     return page
+
+
+INVITE_TEXTS = {
+    "de": {
+        "note": "PERSÖNLICH · nur für {name}",
+        "title": "Ihre Einladung",
+        "subtitle": "Zugang zu {customer} für {name}",
+        "rows": ("Firma", "Name", "Benutzername", "E-Mail", "Gültig bis"),
+        "or_mail": "oder Ihre E-Mail-Adresse",
+        "link_head": "Ihr Einladungslink",
+        "link_text": "Öffnen Sie den Link im Browser – am einfachsten scannen Sie den QR-Code mit der Kamera "
+                     "Ihres Smartphones. Der Link gilt nur einmal.",
+        "qr": "Mit der Kamera scannen",
+        "steps_head": "So geht es weiter",
+        "steps": ("Link öffnen (QR-Code scannen oder abtippen).",
+                  "Eigenes Passwort festlegen: mindestens 12 Zeichen, am besten ein Satz aus mehreren Wörtern.",
+                  "Authenticator-App auf dem Smartphone installieren (z. B. Bitwarden Authenticator, Ente Auth, "
+                  "Aegis, Apple Passwörter, Google oder Microsoft Authenticator) und den QR-Code auf der Seite "
+                  "scannen. Den Code nicht im selben Passwortsafe wie das Passwort speichern.",
+                  "Code aus der App eingeben – fertig. Die Seite zeigt Ihnen danach die Links zu E-Mail, Dateien "
+                  "und Ihren weiteren Anwendungen."),
+        "warn": ("Vertraulich behandeln: Wer diesen Link hat, kann Ihr Konto einrichten. Nicht weitergeben, "
+                 "nach der Einrichtung vernichten.",
+                 "Funktioniert der Link nicht mehr (abgelaufen oder schon benutzt), bitten Sie Ihren Admin um "
+                 "eine neue Einladung."),
+        "footer": "Havora Workspace · {customer} · Einladung für {account}",
+    },
+    "en": {
+        "note": "PERSONAL · for {name} only",
+        "title": "Your invitation",
+        "subtitle": "Access to {customer} for {name}",
+        "rows": ("Company", "Name", "Username", "Email", "Valid until"),
+        "or_mail": "or your email address",
+        "link_head": "Your invitation link",
+        "link_text": "Open the link in your browser – the easiest way is to scan the QR code with your "
+                     "smartphone camera. The link works only once.",
+        "qr": "Scan with your camera",
+        "steps_head": "Next steps",
+        "steps": ("Open the link (scan the QR code or type it in).",
+                  "Choose your own password: at least 12 characters, ideally a sentence of several words.",
+                  "Install an authenticator app on your smartphone (e.g. Bitwarden Authenticator, Ente Auth, "
+                  "Aegis, Apple Passwords, Google or Microsoft Authenticator) and scan the QR code shown on the "
+                  "page. Do not store the code in the same password manager as your password.",
+                  "Enter the code from the app – done. The page then shows links to email, files and your "
+                  "other applications."),
+        "warn": ("Keep confidential: anyone with this link can set up your account. Do not pass it on, shred "
+                 "it after setup.",
+                 "If the link no longer works (expired or already used), ask your admin for a new invitation."),
+        "footer": "Havora Workspace · {customer} · invitation for {account}",
+    },
+}
+
+
+def render_invite(invites, logo_png=None):
+    """PDF-Bytes, eine Seite je Einladung (havora-identity user invite -o).
+
+    invites: Liste von dicts mit customer, display_name, account, email,
+    url (Einladungslink), until (Text), date, locale.
+    """
+    logo = parse_logo(logo_png)
+    pages = [_invite_page(i, logo) for i in invites]
+    title = "Einladung" if language(invites[0].get("locale")) == "de" else "Invitation"
+    return build(pages, logo, title=title)
+
+
+def _invite_page(s, logo):
+    t = INVITE_TEXTS[language(s.get("locale"))]
+    page = Page()
+    left, right = MARGIN, A4[0] - MARGIN
+    width = right - left
+    if logo:
+        h = 34.0
+        page.image(left, MARGIN, h * logo[0] / logo[1], h)
+    else:
+        page.text(left, MARGIN + 22, "Havora Workspace", 18, "F2", DAEMMERUNG)
+    note = t["note"].format(name=s["display_name"])
+    page.text(right - text_width(note, 8, "F2"), MARGIN + 12, note, 8, "F2", KUPFER)
+    created = TEXTS[language(s.get("locale"))]["created"].format(date=s["date"])
+    page.text(right - text_width(created, 8), MARGIN + 24, created, 8, "F1", SCHIEFER)
+
+    y = MARGIN + 68
+    page.text(left, y, t["title"], 22, "F2", NACHT)
+    y += 18
+    for line in wrap(t["subtitle"].format(customer=s.get("customer") or "", name=s["display_name"]), 11, width):
+        page.text(left, y, line, 11, "F1", SCHIEFER)
+        y += 14
+
+    y += 10
+    labels = t["rows"]
+    rows = [(labels[0], s.get("customer"), "F1"), (labels[1], s.get("display_name"), "F1"),
+            (labels[2], s["account"], "F4"), (labels[3], s.get("email"), "F1"), (labels[4], s["until"], "F2")]
+    label_width = 105
+    for label, value, font in rows:
+        if not value:
+            continue
+        page.text(left, y, label, 9, "F1", SCHIEFER)
+        size = 12 if font == "F4" else 10.5
+        page.text(left + label_width, y, str(value)[:64], size, font, NACHT)
+        if label == labels[2] and s.get("email"):
+            page.text(left + label_width + text_width(s["account"], size, font) + 8, y, f"({t['or_mail']})",
+                      8.5, "F1", SCHIEFER)
+        y += 17 if font == "F4" else 15
+
+    # Link: QR rechts, Text links
+    y += 8
+    box_h = 170.0
+    page.rect(left, y, width, box_h, fill=GISCHT, radius=8)
+    qr_size = 128.0
+    qx = right - qr_size - 18
+    page.rect(qx - 6, y + 12, qr_size + 12, qr_size + 12, fill=(1, 1, 1))
+    page.qr(qx, y + 18, qr_size, qr_matrix(s["url"]))
+    page.text(qx + qr_size / 2 - text_width(t["qr"], 7) / 2, y + qr_size + 34, t["qr"], 7, "F1", SCHIEFER)
+    cx = left + 18
+    text_w = qx - 12 - cx
+    page.text(cx, y + 24, t["link_head"], 11, "F2", DAEMMERUNG)
+    ty = y + 42
+    for line in wrap(t["link_text"], 9, text_w):
+        page.text(cx, ty, line, 9, "F1", NACHT)
+        ty += 12
+    ty += 8
+    # Link in Stücken zum Abtippen (Monospace)
+    url = s["url"]
+    per_line = max(10, int(text_w // (9.5 * 0.6)))
+    for i in range(0, len(url), per_line):
+        page.text(cx, ty, url[i:i + per_line], 9.5, "F4", NACHT)
+        ty += 13
+    y += box_h + 22
+
+    page.text(left, y, t["steps_head"], 12.5, "F2", DAEMMERUNG)
+    y += 18
+    for n, step in enumerate(t["steps"], 1):
+        page.text(left, y, f"{n}.", 10, "F2", DAEMMERUNG)
+        for line in wrap(step, 10, width - 16):
+            page.text(left + 16, y, line, 10)
+            y += 13.5
+        y += 4
+
+    y += 6
+    lines = [wrap(text, 9.5, width - 36) for text in t["warn"]]
+    box = 16 + sum(len(ls) for ls in lines) * 12.5 + 6 * (len(lines) - 1) + 8
+    page.rect(left, y, width, box, stroke=GLUT, width=1.2, radius=6)
+    page.text(left + 12, y + 17, "!", 15, "F2", KUPFER)
+    ty = y + 17
+    for ls in lines:
+        for line in ls:
+            page.text(left + 28, ty, line, 9.5, "F1", NACHT)
+            ty += 12.5
+        ty += 6
+
+    footer = t["footer"].format(customer=s.get("customer") or "", account=s["account"])
+    page.text(left, A4[1] - 30, footer, 7.5, "F1", SCHIEFER)
+    return page

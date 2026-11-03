@@ -21,16 +21,23 @@ datasets:
     properties: {recordsize: 16K}
   # SAMADCON: Zertifikat, Cache, Audit-Log
   - name: identity/samadcon
-# host: unbound als DNS-Forwarder, Firewall, chrony
-requires: [host]
-# sso.<domain> (Authelia, öffentlich), admin.<domain> (SAMADCON, intern);
+# host: unbound als DNS-Forwarder, Firewall, chrony. proxy: Routen in
+# proxy.d nutzen Bausteine aus dem Caddyfile von havora-proxy (ab 0.23.0
+# havora-ratelimit); apply richtet proxy deshalb vorher ein, sonst scheitert
+# die Prüfung der Route bei einem gemeinsamen Update
+requires: [host, proxy]
+# sso.<domain> (Authelia, öffentlich), admin.<domain> (SAMADCON, intern),
+# start.<domain> (Willkommensseite für Einladungslinks, öffentlich);
 # übersteuerbar mit domain.hostnames
-hostnames: [sso, admin]
+hostnames: [sso, admin, start]
 secrets:
   - {name: samba_admin, type: password}
   # Dienstkonto havora-authelia im AD (LDAP: lesen, Kennwort normaler Nutzer
   # zurücksetzen, scripts/reset-acl)
   - {name: authelia_ldap, type: password}
+  # Dienstkonto havora-invite (nur Einladungen: Kennwort normaler Nutzer
+  # zurücksetzen, scripts/reset-acl), nur im Helfer der Willkommensseite
+  - {name: invite_ldap, type: password}
   - {name: authelia_jwt, type: token}
   - {name: authelia_session, type: token}
   - {name: authelia_storage, type: token}
@@ -39,7 +46,10 @@ secrets:
 # Legt die Nutzer der Antwortdatei (users) im AD an; havora erzeugt je
 # Nutzer das Secret user_<name> mit dem Erstpasswort (havora-core >= 0.15.0)
 user_passwords: true
-healthchecks: [havora-identity-samba, havora-identity-authelia, havora-identity-samadcon]
+# Dienstkonto des Helfers der Willkommensseite (Einladungslinks), legt
+# scripts/accounts in der OU Havora-System an (havora-core >= 0.28.0)
+ad_accounts: [havora-invite]
+healthchecks: [havora-identity-samba, havora-identity-authelia, havora-identity-samadcon, havora-identity-invite-helper, havora-identity-invite]
 # Authelia verschickt Mail (Einmal-Codes, Hinweise): ohne havora-mail über
 # smtp, sonst über Stalwart (Konto havora-smtp-identity)
 smtp:
@@ -62,6 +72,10 @@ checks:
 # genutzt haben (havora-core >= 0.18.0)
 checklist:
   - run: scripts/checklist
+# AD-Objekte mit reserviertem Namen (havora-*) außerhalb von Havora-System:
+# CRIT mit Objektnamen (scripts/reserved, Timer havora-identity-reserved)
+status_checks:
+  - run: scripts/reserved-status
 files:
   - template: smb.conf.j2
     dest: "{{ home }}/etc/smb.conf"
@@ -92,6 +106,14 @@ files:
     restart: true
   # Nutzer aus der Antwortdatei mit Erstpasswort (scripts/users, ebenso im
   # Lauf vor Authelia; havora-identity credentials liest sie)
+  # Reservierte Namen havora-*: Platzhalter im AD (scripts/reserved apply),
+  # Prüfung für havora status (scripts/reserved scan)
+  - template: reserved.json.j2
+    dest: "{{ home }}/reserved.json"
+    mode: "0644"
+    owner: hv-identity
+    reload: [havora-identity-authelia.service]
+    restart: true
   - template: users.json.j2
     dest: "{{ home }}/users.json"
     mode: "0600"
@@ -143,6 +165,23 @@ files:
     owner: hv-identity
     reload: [havora-identity-authelia.service]
     restart: true
+  # Willkommensseite für Einladungslinks (havora-identity user invite):
+  # öffentlicher Teil ohne Geheimnisse, Helfer mit LDAP-Passwort von
+  # havora-invite und Schlüssel der Datenbank von Authelia (nur Unix-Socket)
+  - template: invite.json.j2
+    dest: "{{ home }}/invite.json"
+    mode: "0640"
+    owner: hv-identity
+    when: "config.identity.invite.enabled"
+    reload: [havora-identity-invite.service]
+    restart: true
+  - template: invite-helper.json.j2
+    dest: "{{ home }}/invite-helper.json"
+    mode: "0600"
+    owner: hv-identity
+    when: "config.identity.invite.enabled"
+    reload: [havora-identity-invite-helper.service]
+    restart: true
   # Adressen bei havora-proxy (Schnittstelle: README von havora-proxy);
   # erst, wenn das Modul proxy installiert ist. check überspringt havora-proxy
   # selbst, solange Caddy noch nicht eingerichtet ist
@@ -179,6 +218,22 @@ files:
     reload: [apparmor.service]
   # Anmeldungen an Authelia aus dem Journal (Collection
   # LePresidente/authelia, crowdsec/hub.txt); nur mit havora-crowdsec
+  # Willkommensseite: eigener Parser und Szenario (Raten von Links)
+  - template: crowdsec-invite-parser.yaml.j2
+    dest: /etc/crowdsec/parsers/s01-parse/havora-identity-invite.yaml
+    when: "config.crowdsec is defined and config.identity.invite.enabled"
+    check: [crowdsec, -c, /etc/crowdsec/config.yaml, -t, -error]
+    reload: [crowdsec.service]
+  - template: crowdsec-invite-scenario.yaml.j2
+    dest: /etc/crowdsec/scenarios/havora-identity-invite-bf.yaml
+    when: "config.crowdsec is defined and config.identity.invite.enabled"
+    check: [crowdsec, -c, /etc/crowdsec/config.yaml, -t, -error]
+    reload: [crowdsec.service]
+  - template: acquis-invite.yaml.j2
+    dest: /etc/crowdsec/acquis.d/havora-identity-invite.yaml
+    when: "config.crowdsec is defined and config.identity.invite.enabled"
+    check: [crowdsec, -c, /etc/crowdsec/config.yaml, -t, -error]
+    reload: [crowdsec.service]
   - template: acquis.yaml.j2
     dest: /etc/crowdsec/acquis.d/havora-identity.yaml
     when: "config.crowdsec is defined"
@@ -201,6 +256,10 @@ quadlets:
   - file: havora-identity-authelia.container
   - file: havora-identity-samadcon.container
     when: "config.identity.samadcon.enabled"
+  - file: havora-identity-invite-helper.container
+    when: "config.identity.invite.enabled"
+  - file: havora-identity-invite.container
+    when: "config.identity.invite.enabled"
 enable:
   # Zweiten Faktor (TOTP, WebAuthn) in Authelia zurücksetzen, wenn ein
   # AD-Konto gelöscht bzw. gleichnamig neu angelegt wurde (whenCreated)
@@ -213,3 +272,6 @@ enable:
   # LDAPS-Zertifikat von der eigenen CA nachziehen (certificates: pki)
   - unit: havora-identity-certsync.timer
     when: "config.get('certificates') == 'pki' and config.identity.certificates == 'internal-ca'"
+  # AD-Objekte mit reservierten Namen (havora-*) außerhalb von Havora-System
+  # finden, für havora status (scripts/reserved scan); nur melden
+  - havora-identity-reserved.timer

@@ -1,0 +1,4 @@
+#!/bin/sh
+# Dienst „Identity_Reservierte_Namen“ für havora status (module.yaml:
+# status_checks): Ergebnis der letzten Prüfung von scripts/reserved scan
+exec python3 "$(dirname "$0")/reserved" status

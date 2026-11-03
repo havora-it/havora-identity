@@ -24,7 +24,7 @@ def dn(name, ou="CN=Users"):
 class Fake:
     """ldbsearch und samba-tool dsacl auf einem kleinen AD im Speicher."""
 
-    def __init__(self):
+    def __init__(self, invite=False):
         self.root_sd = "O:DAG:DAD:AI(A;;RPLCLORC;;;AU)"
         # name: (Gruppen, primaryGroupID, SID-RID, eigene ACEs)
         self.users = {
@@ -37,6 +37,9 @@ class Fake:
             "chef": (["IT-Leitung"], 513, 1109, ""),         # IT-Leitung ist Mitglied von Domain Admins
             "primär": ([], 512, 1110, ""),                  # primäre Gruppe Domain Admins
         }
+        if invite:
+            self.users["havora-invite"] = (["havora-service-accounts"], 513, 1111, "(D;;WPSWCR;;;PS)")
+        self.uac = {}
         self.nested = {"IT-Leitung": "Domain Admins"}
         self.calls = []
 
@@ -51,6 +54,8 @@ class Fake:
         lines = [f"dn: {dn(name)}"]
         if "sAMAccountName" in attrs:
             lines.append(f"sAMAccountName: {name}")
+        if "userAccountControl" in attrs:
+            lines.append(f"userAccountControl: {self.uac.get(name, 512)}")
         if "objectSid" in attrs:
             lines.append(f"objectSid: {DOM}-{self.users[name][2]}")
         if "nTSecurityDescriptor" in attrs:
@@ -80,8 +85,9 @@ class Fake:
             out = f"dn: \ndefaultNamingContext: {BASE}\n\n"
         elif "-b" in cmd and cmd[cmd.index("-b") + 1] == BASE:
             out = f"dn: {BASE}\nnTSecurityDescriptor: {self.root_sd}\n\n"
-        elif "(sAMAccountName=havora-authelia)" == expr:
-            out = self.record("havora-authelia", attrs)
+        elif expr in ("(sAMAccountName=havora-authelia)", "(sAMAccountName=havora-invite)"):
+            name = expr[16:-1]
+            out = self.record(name, attrs) if name in self.users else ""
         elif expr.startswith("(|(objectSid=S-1-5-32-544)"):
             out = "".join(f"dn: CN={g},CN=Users,{BASE}\ncn: {g}\n\n" for g in ("Administrators", "Domain Admins"))
         elif "sAMAccountName=havora-service-accounts" in expr:
@@ -91,7 +97,7 @@ class Fake:
             assert "(primaryGroupID=512)" in expr and f"(objectSid={DOM}-502)" in expr
             for name, (groups, primary, rid, _) in self.users.items():
                 if (self.groups_of(name) & {"Administrators", "Domain Admins", "havora-service-accounts"}
-                        or primary == 512 or rid in (500, 502) or name == "havora-authelia"):
+                        or primary == 512 or rid in (500, 502) or name in ("havora-authelia", "havora-invite")):
                     out += self.record(name, attrs)
         elif expr == "(objectClass=user)":
             out = "".join(self.record(n, attrs) for n in self.users)
@@ -153,3 +159,24 @@ def test_failure_raises():
         assert "kaputt" in str(e)
     else:
         raise AssertionError("kein Fehler")
+
+
+def test_invite_account_gets_same_rights():
+    """havora-invite (Einladungslinks): eigenes Allow und eigene Deny-ACEs, nur solange das Konto aktiv ist."""
+    fake = Fake(invite=True)
+    changes = acl.reconcile(fake)
+    sids = {c[2].rsplit(";", 1)[1].rstrip(")") for c in fake.calls}
+    assert sids == {f"{DOM}-1105", f"{DOM}-1111"}
+    invite_deny = f"(OD;;CR;{acl.RESET};;{DOM}-1111)"
+    denied = {c[1].split(",")[0][3:] for c in fake.calls if c[2] == invite_deny}
+    assert denied == {"Administrator", "krbtgt", "havora-authelia", "havora-invite", "havora-ldap-mail", "admin.test",
+                      "chef", "primär"}
+    assert ("set", BASE, f"(OA;CIIO;CR;{acl.RESET};{acl.USER_CLASS};{DOM}-1111)") in fake.calls
+    assert any("über Einladungslinks verweigert" in c for c in changes)
+    fake.calls.clear()
+    assert acl.reconcile(fake) == []
+    # deaktiviert: nur noch havora-authelia wird abgeglichen
+    fake.uac["havora-invite"] = 514
+    fake.users["anna"] = (["IT-Leitung"], 513, 1108, fake.users["anna"][3])
+    assert [c for c in acl.reconcile(fake) if "anna" in c] == [
+        "anna: geschützt (Admin bzw. Dienstkonto), Zurücksetzen über Authelia verweigert"]

@@ -1,16 +1,120 @@
-havora-identity (0.19.0) unstable; urgency=medium
+havora-identity (0.26.0) unstable; urgency=medium
 
   * LDAPS-Zertifikat des DC von der eigenen CA (ADR 0027, Entscheidung
-    2026-11-01): Bei certificates pki (havora-core >= 0.22.0) holt
+    2026-11-01): Bei certificates pki (havora-core >= 0.42.0) holt
     havora-proxy über die Site dc.<realm> (proxy.d/identity-dc.caddy) ein
     Zertifikat von step-ca; havora-identity-certsync.timer kopiert es mit
     der Root nach lib/private/tls, lädt Samba neu (reload-certs) und startet
     Authelia und SAMADCON bei neuer CA neu.
   * identity.certificates hat keinen Schema-Standard mehr: havora-core
     leitet ihn aus certificates ab (pki: internal-ca, sonst letsencrypt).
-  * Versionen 0.17.0 und 0.18.0 sind von offenen PRs belegt.
+  * Versionen 0.19.0 bis 0.25.0 sind auf main belegt; braucht havora-core
+    >= 0.42.0 (Schalter certificates).
 
- -- Thorsten Spille <thorsten.spille@gmail.com>  Mon, 02 Nov 2026 02:00:00 +0100
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Tue, 03 Nov 2026 12:00:00 +0100
+
+havora-identity (0.25.0) unstable; urgency=medium
+
+  * Einladungslink als zweiter Weg der Ersteinrichtung neben dem
+    Einrichtungsblatt (Entscheidung Thorsten 2026-11-01):
+    havora-identity user invite NAME… [--valid 7d] [-o DATEI] [--force]
+    erzeugt je Nutzer einen einmal nutzbaren Link (Terminal mit QR-Code
+    bzw. PDF im Stil des Blatts), --revoke widerruft. Abgelegt wird nur der
+    SHA-256 des Tokens (/srv/hv/identity/invite/invites). Admin-Konten nie;
+    bei eigenem Passwort und zweitem Faktor nur mit --force.
+  * Willkommensseite start.<domain> mit Rechtetrennung (Entscheidung
+    Thorsten 2026-11-02): öffentlicher Container havora-identity-invite
+    ohne Geheimnisse, Helfer havora-identity-invite-helper nur über einen
+    Unix-Socket; der Helfer prüft Token, Konto und Schritt selbst, setzt
+    das Passwort als eigenes Dienstkonto havora-invite (Recht „Kennwort
+    zurücksetzen“ mit Deny-ACEs für Admins, scripts/reset-acl) und
+    importiert den TOTP in Authelia (ersetzt einen vorab erzeugten). Der
+    Link gilt, bis Passwort und TOTP eingerichtet sind; danach erneut
+    geöffnet direkt beim TOTP. CSRF, strenge CSP ohne Skript,
+    gleiche Fehlerseite mit fester Mindestdauer, Rate-Limit in havora-proxy
+    (>= 0.11.0) und je Adresse im Dienst,
+    hell/dunkel nach System, Sprache aus customer.locale.
+  * CrowdSec: Parser havora/identity-invite-logs und Erkennung
+    havora/identity-invite-bf (Raten von Links); Caddy protokolliert /i/
+    nicht (log_skip).
+  * user status: Spalte EINLADUNG (offen-bis-TT.MM., genutzt, abgelaufen,
+    widerrufen), --json mit invite. Checkliste nennt den Einladungslink.
+  * module.yaml: requires [host, proxy], damit apply havora-proxy (mit dem
+    Baustein havora-ratelimit) vor den Routen von identity einrichtet.
+  * Antwortdatei: identity.invite.enabled (Standard true) und
+    identity.invite.valid (Standard 7d); Adresse übersteuerbar mit
+    domain.hostnames.start.
+
+ -- Spille IT Solutions <noreply@havora-it.de>  Mon, 02 Nov 2026 22:35:30 +0100
+
+havora-identity (0.24.0) unstable; urgency=medium
+
+  * Dienstkonten in der OU Havora-System (Entscheidung Thorsten
+    2026-11-02): scripts/reserved move legt die OU an und verschiebt vor
+    dem Anlegen der Konten havora-authelia, havora-ldap-*, übrige
+    Mitglieder von havora-service-accounts und die ad_accounts der Module
+    (z. B. havora-adressbuch) mit samba-tool user move dorthin
+    (idempotent, nur Präfix havora-). Neue Dienstkonten entstehen gleich
+    dort (--userou). Scheitert das Verschieben, startet Authelia nicht.
+    Explizite ACEs (Schreibschutz SELF, Deny Kennwort zurücksetzen) ziehen
+    mit um, das Reset-Recht von Authelia hängt per SID an der Wurzel.
+  * Authelia bindet als CN=havora-authelia,OU=Havora-System,<base_dn>.
+  * Depends: havora-core (>= 0.28.0) (ldap_account() mit DN in der OU).
+  * E2E: Schritt system-ou (Konten in der OU, ACEs mitgezogen); Lesekonto
+    und Dienstkonto prüfen den DN in der OU.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Mon, 02 Nov 2026 19:00:00 +0100
+
+havora-identity (0.22.0) unstable; urgency=medium
+
+  * Reservierte Namen havora-* (havora-core 0.26.0, SAMADCON 0.6.27):
+    - OU Havora-System mit deaktivierten Platzhaltern für Konten, die nur
+      lokal in Modulen existieren (havora-admin, havora-sso-issuer,
+      havora-smtp-<modul>, havora-bot-<modul>), Lösch- und Schreibschutz per
+      Deny-ACE für Jeder (scripts/reserved apply im Einmal-Container).
+    - Authelia findet keine Konten mit reserviertem Namen, UPN, mail oder
+      SMTP-Adresse (ldap_user_filter()).
+    - SAMADCON: SAMADCON_RESERVED_PREFIXES=havora-,
+      SAMADCON_RESERVED_NAMES=havora, SAMADCON_PROTECTED_OUS=OU=Havora-System.
+    - havora-identity-reserved.timer (alle 15 min) sucht Objekte mit
+      reservierten Namen bzw. Adressen außerhalb der OU; havora status
+      meldet sie als CRIT (Identity_Reservierte_Namen). Nichts wird gelöscht
+      oder gesperrt.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Mon, 02 Nov 2026 12:00:00 +0100
+
+havora-identity (0.20.0) unstable; urgency=medium
+
+  * SAMADCON 0.6.26 hinter Authelia: Der Benutzer aus der Anmeldung bei
+    Authelia (forward_auth in havora-proxy, Header Remote-User) steht als
+    idp_user in jedem Eintrag des Audit-Logs und in der Kopfzeile
+    (SAMADCON_PROXY_USER_HEADER, nur vom Proxy geglaubt).
+  * SAMADCON_TRUSTED_PROXIES ist jetzt die Dienst-Adresse statt
+    127.0.0.1: pasta reicht Verbindungen von havora-proxy auf
+    127.0.0.1:9443 mit ihr als Absender in den Pod. Mit 127.0.0.1 glaubte
+    SAMADCON dem Proxy nie; im Audit-Log stand statt der Adresse des
+    Admins die Dienst-Adresse (im E2E gefunden).
+  * SAMADCON nimmt Anmeldungen nur noch über Authelia an
+    (SAMADCON_PROXY_USER_REQUIRED=1): Ein Weg am Proxy vorbei auf
+    127.0.0.1:9443 wird abgewiesen (idp_user_missing). Notfallweg bei
+    ausgefallenem Authelia: identity.samadcon.require_sso: false, havora
+    apply, SSH-Tunnel auf 127.0.0.1:9443; danach wieder einschalten.
+  * Die Anmeldung in SAMADCON selbst bleibt die mit dem AD-Konto: Jede
+    Änderung läuft mit dem Kerberos-Ticket des angemeldeten Admins, kein
+    Dienstkonto.
+  * E2E: SAMADCON-Anmeldung direkt nur mit Remote-User (wie Caddy), ohne
+    ihn abgewiesen.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Mon, 02 Nov 2026 10:00:00 +0100
+
+havora-identity (0.18.0) unstable; urgency=medium
+
+  * Samba nur über die internen Netzwerkkarten: Mit access.internal_interfaces
+    (havora-core >= 0.21.0) leitet nftables Samba nur von diesen Karten und
+    wg0 auf die Dienst-Adresse (die liegt dann auf der ersten dieser Karten),
+    nicht mehr anhand privater Absenderadressen; ohne die Angabe wie bisher.
+
+ -- Spille IT Solutions <noreply@havora-it.de>  Mon, 02 Nov 2026 09:00:00 +0100
 
 havora-identity (0.16.0) unstable; urgency=medium
 

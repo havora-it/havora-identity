@@ -3,7 +3,8 @@
 
 Einrichtungsblätter: offen, solange aktive Nutzer einen vorab erzeugten,
 noch nie genutzten TOTP-Schlüssel haben (user status: vorab-ungenutzt);
-dann fehlt ihnen noch das Blatt bzw. die erste Anmeldung. Ausgabe je Punkt
+dann fehlt ihnen noch das Blatt (oder ein Einladungslink) bzw. die erste
+Anmeldung. Ausgabe je Punkt
 <0|1> "<Titel>" <Text>; läuft im Timer havora-checklist, nicht beim Login.
 """
 import json
@@ -25,6 +26,7 @@ waiting = [r["user"] for r in rows if r["totp"] == "vorab-ungenutzt" and r["acco
 if waiting:
     names = ", ".join(waiting[:5]) + (" …" if len(waiting) > 5 else "")
     print(f'1 "{TITLE}" {len(waiting)} Nutzer noch ohne erste Anmeldung ({names}): '
-          "sudo havora-identity user sheet --all -o /dev/shm/einrichtung.pdf, drucken, Datei löschen")
+          "sudo havora-identity user sheet --all -o /dev/shm/einrichtung.pdf, drucken, Datei löschen; "
+          "oder je Nutzer ein Einladungslink: sudo havora-identity user invite NAME")
 else:
     print(f'0 "{TITLE}" kein Nutzer mit vorab erzeugtem, noch ungenutztem TOTP')

@@ -3,6 +3,8 @@
 # Authelia):
 #
 # - havora-authelia für Authelia, Passwort aus dem Secret authelia_ldap
+# - havora-invite für den Helfer der Willkommensseite (Einladungslinks),
+#   Passwort aus dem Secret invite_ldap (nur mit identity.invite.enabled)
 # - havora-ldap-<name> je Modul mit ldap_accounts in module.yaml
 #   (havora-core >= 0.10.3), Passwörter aus den Secrets ldap_<name>; die
 #   Liste rendert havora apply nach /srv/hv/identity/ldap-accounts
@@ -18,7 +20,14 @@
 # - darf das eigene Konto nicht ändern: verweigerte Schreibrechte für SELF
 #   (Standard im AD: Telefon, Adresse u. ä. am eigenen Konto)
 #
-# Danach legt scripts/users die Nutzer aus der Antwortdatei an, und
+# Alle Dienstkonten liegen in der OU Havora-System (ab 0.24.0, Entscheidung
+# Thorsten 2026-11-02): Vor dem Anlegen legt scripts/reserved move die OU an
+# und verschiebt bestehende Konten aus CN=Users dorthin; neue Konten entstehen
+# gleich dort (--userou). havora-core (ab 0.28.0) rendert ihre DNs in dieser
+# OU, Authelia und die Module binden erst nach diesem Lauf damit.
+#
+# Danach legt scripts/reserved apply die Platzhalter für reservierte Namen
+# an, scripts/users die Nutzer aus der Antwortdatei an, und
 # scripts/reset-acl gibt havora-authelia das Recht "Kennwort zurücksetzen" an
 # normalen Nutzerkonten (Admins und Dienstkonten ausgenommen). Erst dann
 # startet Authelia.
@@ -61,12 +70,21 @@ if ! tool group show "$group" >/dev/null 2>&1; then
 	echo "Gruppe $group angelegt"
 fi
 
+# Dienstkonten in die OU Havora-System (scripts/reserved move). Scheitert das,
+# startet Authelia nicht: Sie bände mit dem neuen DN ins Leere
+ou=
+if [ -x /usr/local/sbin/havora-reserved ]; then
+	python3 /usr/local/sbin/havora-reserved move /etc/havora/reserved.json
+	ou=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("ou", "Havora-System"))' \
+		/etc/havora/reserved.json 2>/dev/null || echo Havora-System)
+fi
+
 # account <konto> <passwort> <beschreibung>
 account() {
 	user=$1
 	password=$2
 	if ! tool user show "$user" >/dev/null 2>&1; then
-		tool user add "$user" --random-password --description="$3" >/dev/null
+		tool user add "$user" --random-password --description="$3" ${ou:+--userou="OU=$ou"} >/dev/null
 		rm -f "$mark/$user"
 		echo "Dienstkonto $user angelegt"
 	fi
@@ -98,6 +116,17 @@ account() {
 
 account havora-authelia "$AUTHELIA_PASSWORD" "Havora: Dienstkonto für Authelia (LDAP; Kennwort normaler Nutzer zurücksetzen)"
 
+# Einladungslinks (identity.invite.enabled): eigenes Dienstkonto für den
+# Helfer der Willkommensseite, gleiche Rechte wie havora-authelia beim
+# Zurücksetzen (scripts/reset-acl); abgeschaltet: Konto deaktiviert
+if [ -n "${INVITE_PASSWORD:-}" ]; then
+	account havora-invite "$INVITE_PASSWORD" "Havora: Dienstkonto für Einladungslinks (Kennwort normaler Nutzer zurücksetzen)"
+elif [ -n "$(attribute havora-invite userAccountControl)" ] &&
+	[ $(($(attribute havora-invite userAccountControl) & 2)) -eq 0 ]; then
+	tool user disable havora-invite >/dev/null
+	echo "Dienstkonto havora-invite deaktiviert (Einladungen abgeschaltet)"
+fi
+
 wanted=" "
 if [ -f "$list" ]; then
 	while read -r user password; do
@@ -116,6 +145,15 @@ for user in $(ldbsearch -H "$db" '(sAMAccountName=havora-ldap-*)' sAMAccountName
 	fi
 done
 echo "Dienstkonten aktuell"
+
+# Reservierte Namen: in der OU Havora-System deaktivierte Platzhalter für
+# Konten, die nur lokal in Modulen existieren (scripts/reserved apply)
+if [ -x /usr/local/sbin/havora-reserved ]; then
+	# Scheitert der Abgleich, startet Authelia trotzdem: Die Prüfung in
+	# havora status meldet Konflikte ohnehin
+	python3 /usr/local/sbin/havora-reserved apply /etc/havora/reserved.json ||
+		echo "WARNUNG reservierte Namen: Abgleich gescheitert (siehe oben)"
+fi
 
 # Nutzer aus der Antwortdatei (scripts/users, Liste /etc/havora/users.json)
 if [ -x /usr/local/sbin/havora-users ]; then
