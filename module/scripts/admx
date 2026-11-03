@@ -16,7 +16,7 @@ spielt die ADMX-Dateien und die Sprachen aus identity.admx.languages
 Central Store (Rechte wie bei einer Installation von Hand).
 
 Ist die gewünschte Version schon installiert (Ergebnisdatei im Dataset
-identity/lib neben SYSVOL, plus windows.admx im Central Store), tut es
+identity/lib neben SYSVOL, plus Windows.admx im Central Store), tut es
 nichts. Läuft als root (havora-identity-admx.service: Timer täglich,
 nach jedem apply mit geänderter Einstellung).
 
@@ -80,7 +80,15 @@ def installed(state, source, version, entry, languages, central):
     done = (state or {}).get(source) or {}
     return (done.get("version") == version and done.get("sha256") == entry["sha256"]
             and sorted(done.get("languages", [])) == sorted(languages)
-            and (Path(central) / "windows.admx").exists())
+            and has_file(central, "windows.admx"))
+
+
+def has_file(directory, name):
+    """Datei ohne Rücksicht auf Groß/klein (Microsoft liefert Windows.admx)."""
+    try:
+        return any(p.name.lower() == name for p in Path(directory).iterdir())
+    except FileNotFoundError:
+        return False
 
 
 def sha256(path):

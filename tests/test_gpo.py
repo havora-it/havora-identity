@@ -281,7 +281,7 @@ def test_admx_sync(tmp_path):
         else:
             central = sysvol / "ad.muster.de" / "Policies" / "PolicyDefinitions"
             central.mkdir(parents=True, exist_ok=True)
-            (central / "windows.admx").write_text("x")
+            (central / "Windows.admx").write_text("x")
 
         class R:
             returncode, stdout, stderr = 0, "", ""
