@@ -1,0 +1,18 @@
+{#- GPO „Havora Zeit“ (freehold-docs betrieb/dc-haertung.md Abschnitt 8):
+    Windows-NTP-Client nur über den DC (signiert über die Domänenhierarchie,
+    AllSync), Client nicht als NTP-Server; SignatureAuthAllowed = 0, weil
+    Samba/chrony das erweiterte MS-SNTP-Format ab Funktionsebene 2012 nicht
+    können (wirksam nach Neustart des Zeitdienstes) -#}
+{%- set dc = "dc." ~ (config.identity.realm | lower) -%}
+{{ {
+  "name": "Havora Zeit",
+  "module": "identity",
+  "description": "Zeit vom DC (" ~ dc ~ "), signiert",
+  "policies": [
+    {"keyname": "Software\\Policies\\Microsoft\\W32Time\\Parameters", "valuename": "NtpServer", "class": "MACHINE", "type": "REG_SZ", "data": dc ~ ",0x1"},
+    {"keyname": "Software\\Policies\\Microsoft\\W32Time\\Parameters", "valuename": "Type", "class": "MACHINE", "type": "REG_SZ", "data": "AllSync"},
+    {"keyname": "Software\\Policies\\Microsoft\\W32Time\\TimeProviders\\NtpClient", "valuename": "Enabled", "class": "MACHINE", "type": "REG_DWORD", "data": 1},
+    {"keyname": "Software\\Policies\\Microsoft\\W32Time\\TimeProviders\\NtpServer", "valuename": "Enabled", "class": "MACHINE", "type": "REG_DWORD", "data": 0},
+    {"keyname": "System\\CurrentControlSet\\Services\\W32Time\\TimeProviders\\NtpClient", "valuename": "SignatureAuthAllowed", "class": "MACHINE", "type": "REG_DWORD", "data": 0},
+  ],
+} | tojson(indent=1) }}

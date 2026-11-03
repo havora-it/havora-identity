@@ -1,0 +1,12 @@
+# Neue oder geänderte Definition (Module, havora-pki trust) bzw.
+# Einstellungen aus havora apply: sofort abgleichen
+[Unit]
+Description=Havora Workspace: Definitionen verwalteter GPOs beobachten
+
+[Path]
+PathModified=/etc/havora/gpo.d
+PathChanged=/etc/havora/identity-gpo.json
+Unit=havora-identity-gpo.service
+
+[Install]
+WantedBy=paths.target

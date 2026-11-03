@@ -1,0 +1,10 @@
+[Unit]
+Description=Havora Workspace: verwaltete GPOs im AD abgleichen (alle 15 min)
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=15min
+Unit=havora-identity-gpo.service
+
+[Install]
+WantedBy=timers.target

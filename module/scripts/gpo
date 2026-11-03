@@ -1,0 +1,457 @@
+#!/usr/bin/python3
+"""havora-identity: verwaltete GPOs (Entscheidung Thorsten 2026-11-04).
+
+Module legen Definitionen als JSON nach /etc/havora/gpo.d/<id>.json (ein
+Modul rendert sie per files, havora-pki schreibt die Root-CA bei trust).
+Dieses Programm gleicht die GPOs im AD damit ab:
+
+- anlegen (samba-tool gpo create), falls es keine GPO mit der Kennzeichnung
+  gibt; Kennzeichnung ist adminDescription "havora:gpo=<id>" am
+  groupPolicyContainer, der Name beginnt immer mit "Havora ";
+- Inhalt vollständig ersetzen (gpo load --replace), wenn er von der
+  Definition abweicht (gpo show); Einträge einer Klasse (MACHINE/USER), die
+  in der Definition nicht mehr vorkommen, entfernen (gpo remove);
+- mit der Domäne verknüpfen (gPLink der Domäne); eine vom Admin
+  deaktivierte Verknüpfung bleibt deaktiviert (WARN im Status);
+- Name zurücksetzen, wenn jemand die GPO umbenannt hat;
+- löschen (gpo del), wenn es zu einer gekennzeichneten GPO keine
+  Definition mehr gibt.
+
+Geändert werden nur gekennzeichnete GPOs. Gibt es eine GPO gleichen Namens
+ohne Kennzeichnung (z. B. von Hand angelegt), bleibt sie unberührt: Status
+WARN, die Definition wird übersprungen.
+
+samba-tool läuft im Container des DC (Wrapper havora-samba-exec) mit dem
+Dienstkonto havora-gpo (scripts/accounts, Secret gpo_admin; Authentisierung
+über /etc/samba/havora-gpo.auth im Container). Läuft als root
+(havora-identity-gpo.service: Timer, Pfad-Unit auf gpo.d, apply).
+
+Aufruf: gpo [sync|status|list] [--dry-run]
+
+Format einer Definition:
+  {"name": "Havora Root-CA",              # Anzeigename, beginnt mit "Havora "
+   "module": "pki",                       # Herkunft (Anzeige)
+   "description": "…",                    # optional (Anzeige)
+   "policies": [ {keyname, valuename, class, type, data}, … ],
+   "machine_extensions": ["{GUID}{GUID}"], # optional, sonst Registry
+   "user_extensions": []}                 # optional
+policies im Format von samba-tool gpo load (class MACHINE|USER|BOTH).
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+CONF = Path(os.environ.get("HAVORA_IDENTITY_GPO_CONF", "/etc/havora/identity-gpo.json"))
+GPO_DIR = Path(os.environ.get("HAVORA_GPO_DIR", "/etc/havora/gpo.d"))
+STATE = Path(os.environ.get("HAVORA_IDENTITY_GPO_STATE", "/srv/hv/identity/gpo-status.json"))
+SAMBA_EXEC = os.environ.get("HAVORA_SAMBA_EXEC", "/usr/sbin/havora-samba-exec")
+SAM = "/var/lib/samba/private/sam.ldb"
+MARK = "havora:gpo="
+PREFIX = "Havora "
+# Client-Side-Extension Registry; Werkzeug-GUID leer
+REGISTRY_CSE = "{35378EAC-683F-11D2-A89A-00C04FBBCFA2}"
+TYPES = ("REG_SZ", "REG_EXPAND_SZ", "REG_BINARY", "REG_DWORD", "REG_DWORD_BIG_ENDIAN", "REG_MULTI_SZ",
+         "REG_QWORD")
+CLASSES = ("MACHINE", "USER", "BOTH")
+ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
+GUID = re.compile(r"\{[0-9A-Fa-f-]{36}\}")
+# Ergebnis älter als das: WARN (Timer alle 15 min)
+MAX_AGE = 3 * 3600
+
+
+class GpoError(Exception):
+    pass
+
+
+# --- Definitionen ----------------------------------------------------------
+
+def validate(gpo_id, data):
+    """Fehlermeldungen einer Definition (leer: in Ordnung)."""
+    errors = []
+    if not ID.match(gpo_id):
+        errors.append(f"Name der Datei {gpo_id}.json: nur a-z, 0-9 und -")
+    if not isinstance(data, dict):
+        return errors + ["kein JSON-Objekt"]
+    name = data.get("name")
+    if not isinstance(name, str) or not name.startswith(PREFIX) or len(name) > 200:
+        errors.append(f"name muss mit {PREFIX!r} beginnen")
+    policies = data.get("policies")
+    if not isinstance(policies, list):
+        errors.append("policies fehlt (Liste)")
+        policies = []
+    for i, entry in enumerate(policies):
+        if not isinstance(entry, dict):
+            errors.append(f"policies[{i}]: kein Objekt")
+            continue
+        for key in ("keyname", "valuename", "class", "type", "data"):
+            if key not in entry:
+                errors.append(f"policies[{i}]: {key} fehlt")
+        if entry.get("class") not in CLASSES:
+            errors.append(f"policies[{i}]: class {entry.get('class')!r} (MACHINE|USER|BOTH)")
+        if entry.get("type") not in TYPES:
+            errors.append(f"policies[{i}]: type {entry.get('type')!r}")
+    for key in ("machine_extensions", "user_extensions"):
+        exts = data.get(key, [])
+        if not isinstance(exts, list) or any(not isinstance(e, str) or not GUID.search(e) for e in exts):
+            errors.append(f"{key}: Liste von GUIDs")
+    return errors
+
+
+def load_definitions(directory=GPO_DIR):
+    """({id: Definition}, [Fehler]) aus <directory>/*.json, sortiert."""
+    found, errors = {}, []
+    names = {}
+    for path in sorted(Path(directory).glob("*.json")):
+        gpo_id = path.stem
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError) as e:
+            errors.append(f"{path}: unlesbar ({e})")
+            continue
+        problems = validate(gpo_id, data)
+        if problems:
+            errors.append(f"{path}: " + "; ".join(problems))
+            continue
+        if data["name"].lower() in names:
+            errors.append(f"{path}: Name {data['name']!r} schon in {names[data['name'].lower()]}.json")
+            continue
+        names[data["name"].lower()] = gpo_id
+        found[gpo_id] = data
+    return found, errors
+
+
+# --- Vergleich des Inhalts --------------------------------------------------
+
+def split_classes(policies):
+    """Einträge je Klasse (BOTH zählt für MACHINE und USER)."""
+    result = {"MACHINE": [], "USER": []}
+    for entry in policies:
+        cls = entry["class"].upper()
+        for target in (("MACHINE", "USER") if cls == "BOTH" else (cls,)):
+            result[target].append(entry)
+    return result
+
+
+def normal(entry):
+    """Vergleichbare Form eines Eintrags (Schlüssel ohne Groß/klein, Daten wie samba-tool sie zeigt)."""
+    data = entry["data"]
+    kind = entry["type"]
+    if kind == "REG_BINARY":
+        data = [int(b) for b in data] if isinstance(data, (list, bytes)) else data
+    elif kind in ("REG_DWORD", "REG_QWORD", "REG_DWORD_BIG_ENDIAN"):
+        try:
+            data = int(data)
+        except (TypeError, ValueError):
+            pass
+    elif kind == "REG_MULTI_SZ" and isinstance(data, str):
+        data = [data]
+    return (entry["keyname"].lower().strip("\\"), entry["valuename"].lower(), kind, json.dumps(data))
+
+
+def content_equal(wanted, current):
+    """Gleicher Inhalt je Klasse (Reihenfolge egal)."""
+    w, c = split_classes(wanted), split_classes(current)
+    return all(sorted(map(normal, w[k])) == sorted(map(normal, c[k])) for k in ("MACHINE", "USER"))
+
+
+def parse_show(text):
+    """Einträge aus der Ausgabe von samba-tool gpo show (JSON hinter "Policies")."""
+    marker = re.search(r"^Policies\s*:\s*$", text, re.M)
+    if not marker:
+        return []
+    rest = text[marker.end():].lstrip()
+    try:
+        value, _ = json.JSONDecoder().raw_decode(rest)
+    except ValueError:
+        raise GpoError("gpo show: Inhalt unlesbar")
+    return value if isinstance(value, list) else []
+
+
+# --- LDIF -------------------------------------------------------------------
+
+def parse_ldif(text):
+    """Einträge als Liste von {attribut klein: [werte]}; Base64 dekodiert, Umbrüche zusammengefügt."""
+    import base64
+    entries, current, lines = [], None, []
+    for raw in text.splitlines():
+        if raw.startswith(" ") and lines:
+            lines[-1] += raw[1:]
+        else:
+            lines.append(raw)
+    for line in lines + [""]:
+        if not line.strip():
+            if current:
+                entries.append(current)
+            current = None
+            continue
+        if line.startswith("#") or ":" not in line:
+            continue
+        key, _, value = line.partition(":")
+        if value.startswith(":"):
+            value = base64.b64decode(value[1:].strip()).decode("utf-8", "replace")
+        else:
+            value = value.strip()
+        current = current or {}
+        current.setdefault(key.lower(), []).append(value)
+    return entries
+
+
+def first(entry, attr, default=""):
+    values = entry.get(attr.lower())
+    return values[0] if values else default
+
+
+def gplinks(value):
+    """[(guid groß, optionen)] aus gPLink ("[LDAP://cn={GUID},cn=policies,…;0]…")."""
+    return [(m.group(1).upper(), int(m.group(2)))
+            for m in re.finditer(r"\[LDAP://cn=(\{[0-9a-fA-F-]{36}\}),[^;\]]*;(\d+)\]", value, re.I)]
+
+
+# --- Samba ------------------------------------------------------------------
+
+class Samba:
+    """samba-tool, ldbsearch und ldbmodify im Container des DC."""
+
+    def __init__(self, conf, run=subprocess.run, exec_path=SAMBA_EXEC):
+        self.conf = conf
+        self.run = run
+        self.exec_path = exec_path
+
+    def call(self, tool, args, data=None, what=None, timeout=300):
+        out = self.run([self.exec_path, tool, *args], input=data if data is not None else "",
+                       capture_output=True, text=True, timeout=timeout)
+        if out.returncode != 0:
+            text = "\n".join(line for line in (out.stderr + out.stdout).splitlines()
+                             if "WARNING" not in line and "Using temporary directory" not in line)
+            raise GpoError(f"{what or tool + ' ' + ' '.join(args[:2])}: {text.strip()[-400:]}")
+        return out.stdout
+
+    def tool(self, *args, data=None, what=None):
+        auth = ["-A", self.conf["auth_file"], "-H", self.conf.get("ldap_url", "ldap://127.0.0.1")]
+        return self.call("samba-tool", [*args, *auth], data=data, what=what)
+
+    def search(self, base, scope, expression, *attrs):
+        return parse_ldif(self.call("ldbsearch", ["-H", SAM, "-b", base, "-s", scope, expression, *attrs]))
+
+    def modify(self, ldif, what):
+        self.call("ldbmodify", ["-H", SAM], data=ldif, what=what)
+
+    def gpos(self):
+        """Alle groupPolicyContainer: [{guid, name, mark, dn}]."""
+        base = f"CN=Policies,CN=System,{self.conf['domain_dn']}"
+        result = []
+        for e in self.search(base, "one", "(objectClass=groupPolicyContainer)", "cn", "displayName",
+                             "adminDescription"):
+            result.append({"guid": first(e, "cn").upper(), "name": first(e, "displayName"),
+                           "mark": first(e, "adminDescription"), "dn": first(e, "dn")})
+        return result
+
+    def links(self):
+        e = self.search(self.conf["domain_dn"], "base", "(objectClass=*)", "gPLink")
+        return gplinks(first(e[0], "gPLink")) if e else []
+
+    def create(self, name):
+        out = self.tool("gpo", "create", name, what=f"gpo create {name}")
+        m = re.search(r"created as (\{[0-9A-Fa-f-]{36}\})", out) or GUID.search(out)
+        if not m:
+            raise GpoError(f"gpo create {name}: GUID nicht erkannt")
+        return m.group(1).upper() if m.lastindex else m.group(0).upper()
+
+    def set_attr(self, dn, attr, value):
+        self.modify(f"dn: {dn}\nchangetype: modify\nreplace: {attr}\n{attr}: {value}\n", f"{attr} an {dn}")
+
+    def show(self, guid):
+        return parse_show(self.tool("gpo", "show", guid, what=f"gpo show {guid}"))
+
+    def load(self, guid, policies, machine_ext, user_ext):
+        args = ["gpo", "load", guid, "--replace"]
+        for ext in machine_ext:
+            args += ["--machine-ext-name", ext]
+        for ext in user_ext:
+            args += ["--user-ext-name", ext]
+        self.tool(*args, data=json.dumps(policies), what=f"gpo load {guid}")
+
+    def remove(self, guid, policies):
+        self.tool("gpo", "remove", guid, data=json.dumps(policies), what=f"gpo remove {guid}")
+
+    def setlink(self, guid):
+        self.tool("gpo", "setlink", self.conf["domain_dn"], guid, what=f"gpo setlink {guid}")
+
+    def delete(self, guid):
+        self.tool("gpo", "del", guid, what=f"gpo del {guid}")
+
+
+# --- Abgleich ---------------------------------------------------------------
+
+def extensions(definition, cls):
+    key = "machine_extensions" if cls == "MACHINE" else "user_extensions"
+    if key in definition:
+        return list(definition[key])
+    return [REGISTRY_CSE] if split_classes(definition["policies"])[cls] else []
+
+
+def sync(definitions, samba, dry_run=False, log=print):
+    """Gleicht die GPOs ab; Ergebnis {gpos: [...], conflicts: [...], errors: [...], disabled_links: [...]}."""
+    result = {"gpos": [], "conflicts": [], "errors": [], "disabled_links": [], "deleted": []}
+    existing = samba.gpos()
+    by_mark = {}
+    for g in existing:
+        if g["mark"].startswith(MARK):
+            by_mark.setdefault(g["mark"][len(MARK):], []).append(g)
+    links = dict(samba.links())
+
+    for gpo_id, definition in definitions.items():
+        name = definition["name"]
+        try:
+            managed = by_mark.get(gpo_id, [])
+            if len(managed) > 1:
+                raise GpoError(f"{len(managed)} GPOs mit Kennzeichnung {MARK}{gpo_id}: "
+                               + ", ".join(g["guid"] for g in managed) + " (überzählige von Hand löschen)")
+            if not managed:
+                foreign = [g for g in existing if g["name"].lower() == name.lower()]
+                if foreign:
+                    result["conflicts"].append({"id": gpo_id, "name": name, "guid": foreign[0]["guid"]})
+                    log(f"{name}: GPO {foreign[0]['guid']} gleichen Namens ohne Kennzeichnung, nicht angefasst")
+                    continue
+                if dry_run:
+                    log(f"{name}: würde angelegt")
+                    continue
+                guid = samba.create(name)
+                dn = f"CN={guid},CN=Policies,CN=System,{samba.conf['domain_dn']}"
+                samba.set_attr(dn, "adminDescription", MARK + gpo_id)
+                log(f"{name}: angelegt ({guid})")
+                gpo = {"guid": guid, "name": name, "dn": dn}
+            else:
+                gpo = managed[0]
+                if gpo["name"] != name:
+                    if not dry_run:
+                        samba.set_attr(gpo["dn"], "displayName", name)
+                    log(f"{gpo['name']}: Name auf {name} zurückgesetzt")
+            guid = gpo["guid"]
+            current = samba.show(guid) if managed else []
+            changed = False
+            if not content_equal(definition["policies"], current):
+                changed = True
+                if not dry_run:
+                    wanted = split_classes(definition["policies"])
+                    have = split_classes(current)
+                    if definition["policies"]:
+                        samba.load(guid, definition["policies"], extensions(definition, "MACHINE"),
+                                   extensions(definition, "USER"))
+                    for cls in ("MACHINE", "USER"):
+                        stale = [dict(e, **{"class": cls}) for e in have[cls] if not wanted[cls]]
+                        if stale:
+                            samba.remove(guid, stale)
+                log(f"{name}: Inhalt {'würde ' if dry_run else ''}ersetzt ({len(definition['policies'])} Einträge)")
+            if guid not in links:
+                if not dry_run:
+                    samba.setlink(guid)
+                log(f"{name}: mit der Domäne {'würde ' if dry_run else ''}verknüpft")
+            elif links[guid] & 1:
+                result["disabled_links"].append({"id": gpo_id, "name": name, "guid": guid})
+            result["gpos"].append({"id": gpo_id, "name": name, "guid": guid, "module": definition.get("module", ""),
+                                   "entries": len(definition["policies"]), "changed": changed})
+        except GpoError as e:
+            result["errors"].append(f"{name}: {e}")
+            log(f"FEHLER {name}: {e}")
+
+    for gpo_id, gpos in sorted(by_mark.items()):
+        if gpo_id in definitions:
+            continue
+        for g in gpos:
+            try:
+                if not dry_run:
+                    samba.delete(g["guid"])
+                result["deleted"].append({"id": gpo_id, "name": g["name"], "guid": g["guid"]})
+                log(f"{g['name']}: keine Definition mehr, {'würde ' if dry_run else ''}gelöscht ({g['guid']})")
+            except GpoError as e:
+                result["errors"].append(f"{g['name']}: {e}")
+                log(f"FEHLER {g['name']}: {e}")
+    return result
+
+
+def read_conf(path=CONF):
+    try:
+        return json.loads(Path(path).read_text())
+    except FileNotFoundError:
+        return None
+
+
+def save_state(result, path=STATE):
+    data = dict(result, time=int(time.time()))
+    tmp = Path(str(path) + ".tmp")
+    tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False) + "\n")
+    tmp.chmod(0o644)
+    tmp.replace(path)
+
+
+def status(path=STATE, now=time.time):
+    """Eine Zeile für havora status (Checkmk: Zustand Dienst Metriken Text)."""
+    service = '"Identity_GPO"'
+    try:
+        data = json.loads(Path(path).read_text())
+    except FileNotFoundError:
+        return f"3 {service} - noch nicht abgeglichen (havora-identity-gpo.service)"
+    except (OSError, ValueError):
+        return f"3 {service} - Ergebnis {path} unlesbar"
+    gpos = data.get("gpos", [])
+    metrics = f"managed_gpos={len(gpos)}|gpo_errors={len(data.get('errors', []))}"
+    problems = []
+    for e in data.get("errors", []):
+        problems.append(e)
+    for c in data.get("conflicts", []):
+        problems.append(f"{c['name']}: GPO {c['guid']} gleichen Namens ohne Kennzeichnung (umbenennen oder löschen)")
+    for c in data.get("definition_errors", []):
+        problems.append(c)
+    for d in data.get("disabled_links", []):
+        problems.append(f"{d['name']}: Verknüpfung mit der Domäne deaktiviert")
+    age = int(now()) - int(data.get("time", 0))
+    if age > MAX_AGE:
+        problems.append(f"letzter Abgleich vor {age // 60} min (havora-identity-gpo.timer)")
+    names = ", ".join(g["name"] for g in gpos) or "keine"
+    if problems:
+        return f"1 {service} {metrics} " + "; ".join(problems) + f" (verwaltet: {names})"
+    return f"0 {service} {metrics} {len(gpos)} verwaltete GPO(s) aktuell: {names}"
+
+
+def main(argv):
+    args = [a for a in argv[1:] if not a.startswith("--")]
+    dry_run = "--dry-run" in argv
+    command = args[0] if args else "sync"
+    if command == "status":
+        print(status())
+        return 0
+    definitions, def_errors = load_definitions()
+    if command == "list":
+        for gpo_id, d in definitions.items():
+            print(f"{gpo_id}: {d['name']} ({d.get('module', '?')}, {len(d['policies'])} Einträge)")
+        for e in def_errors:
+            print(f"FEHLER {e}", file=sys.stderr)
+        return 1 if def_errors else 0
+    if command != "sync":
+        print("Aufruf: gpo [sync|status|list] [--dry-run]", file=sys.stderr)
+        return 2
+    conf = read_conf()
+    if conf is None:
+        print(f"{CONF} fehlt (havora apply ausgeführt?), nichts zu tun")
+        return 0
+    for e in def_errors:
+        print(f"FEHLER {e}", file=sys.stderr)
+    try:
+        result = sync(definitions, Samba(conf), dry_run=dry_run)
+    except (GpoError, subprocess.TimeoutExpired) as e:
+        result = {"gpos": [], "conflicts": [], "errors": [str(e)], "disabled_links": [], "deleted": []}
+        print(f"FEHLER {e}", file=sys.stderr)
+    result["definition_errors"] = def_errors
+    if not dry_run:
+        save_state(result)
+    print(f"verwaltete GPOs: {len(result['gpos'])}, Fehler: {len(result['errors']) + len(def_errors)}")
+    return 1 if result["errors"] or def_errors else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

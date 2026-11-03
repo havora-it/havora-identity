@@ -1,0 +1,12 @@
+{#- Von havora verwaltet (Modul identity): Einstellungen für scripts/gpo und scripts/admx -#}
+{{ {
+  "realm": config.identity.realm | lower,
+  "domain_dn": "DC=" ~ (config.identity.realm | lower).split(".") | join(",DC="),
+  "auth_file": "/etc/samba/havora-gpo.auth",
+  "ldap_url": "ldap://127.0.0.1",
+  "admx": {
+    "enabled": config.identity.admx.enabled,
+    "windows": config.identity.admx.windows,
+    "languages": config.identity.admx.languages,
+  },
+} | tojson(indent=1) }}
