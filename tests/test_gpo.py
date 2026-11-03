@@ -308,3 +308,10 @@ def test_admx_sync(tmp_path):
     assert admx.sync(conf, sources, **kw) == 1
     assert admx.status(state).startswith("1 ") and "SHA-256" in admx.status(state)
     assert not list((work / "download").glob("*.part"))
+
+
+def test_sysvol_traversable():
+    """smbd greift als Nutzer-UID auf sysvol zu: /var/lib/samba (Dataset identity/lib) braucht o+x."""
+    text = (ROOT / "module" / "quadlet" / "havora-identity-samba.container").read_text()
+    service = text[text.index("[Service]"):]
+    assert "ExecStartPre=chmod o+x %h/lib" in service

@@ -225,9 +225,12 @@ class Samba:
         out = self.run([self.exec_path, tool, *args], input=data if data is not None else "",
                        capture_output=True, text=True, timeout=timeout)
         if out.returncode != 0:
-            text = "\n".join(line for line in (out.stderr + out.stdout).splitlines()
-                             if "WARNING" not in line and "Using temporary directory" not in line)
-            raise GpoError(f"{what or tool + ' ' + ' '.join(args[:2])}: {text.strip()[-400:]}")
+            lines = [line for line in (out.stderr + out.stdout).splitlines()
+                     if "WARNING" not in line and "Using temporary directory" not in line]
+            # samba-tool: die Zeile ERROR… sagt mehr als der Traceback dahinter
+            errors = [line for line in lines if line.startswith("ERROR")]
+            text = "\n".join(errors or lines).strip()
+            raise GpoError(f"{what or tool + ' ' + ' '.join(args[:2])}: {text[-400:]}")
         return out.stdout
 
     def tool(self, *args, data=None, what=None):

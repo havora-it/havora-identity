@@ -30,6 +30,11 @@ AutoUpdate=registry
 
 [Service]
 ExecStartPre=mkdir -p %h/etc %h/lib %h/cache
+# /var/lib/samba im Container (Dataset identity/lib, 0750 von havora): smbd
+# greift als Nutzer-UID auf sysvol zu und braucht das Durchgangsrecht, sonst
+# lesen nur Administrator (root) und niemand sonst SYSVOL (GPOs, Central
+# Store, Anmeldeskripte; im E2E gesehen). Wie bei Debian/Samba (0755) nur x
+ExecStartPre=chmod o+x %h/lib
 # chrony auf dem Host braucht den ntp_signd-Socket (ADR 0013, Spike A);
 # Home und lib sind 0750, _chrony darf nur hindurch (x)
 ExecStartPost=-setfacl -m u:_chrony:x %h %h/lib %h/lib/ntp_signd

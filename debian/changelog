@@ -18,6 +18,10 @@ havora-identity (0.28.0) unstable; urgency=medium
     admxload ein (havora-identity-admx.service, täglich). Neue
     Abhängigkeit msitools.
   * havora status: Dienste Identity_GPO und Identity_ADMX.
+  * SYSVOL für alle lesbar: /var/lib/samba (Dataset identity/lib, 0750)
+    bekommt beim Start des DC o+x. Bisher kam über SMB nur Administrator
+    (root) an SYSVOL, Domain Admins und Clients (GPOs) nicht (im E2E
+    gefunden).
 
  -- Thorsten Spille <thorsten.spille@gmail.com>  Wed, 04 Nov 2026 13:00:00 +0100
 
