@@ -1,0 +1,12 @@
+[Unit]
+Description=Havora Workspace: ADMX-Vorlagen prüfen (täglich)
+
+[Timer]
+OnBootSec=15min
+OnCalendar=daily
+RandomizedDelaySec=2h
+Persistent=true
+Unit=havora-identity-admx.service
+
+[Install]
+WantedBy=timers.target

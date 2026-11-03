@@ -38,6 +38,9 @@ secrets:
   # Dienstkonto havora-invite (nur Einladungen: Kennwort normaler Nutzer
   # zurücksetzen, scripts/reset-acl), nur im Helfer der Willkommensseite
   - {name: invite_ldap, type: password}
+  # Dienstkonto havora-gpo (Domain Admins): verwaltete GPOs und ADMX-Vorlagen
+  # im Central Store (scripts/gpo, scripts/admx über samba-tool im Container)
+  - {name: gpo_admin, type: password}
   - {name: authelia_jwt, type: token}
   - {name: authelia_session, type: token}
   - {name: authelia_storage, type: token}
@@ -48,7 +51,7 @@ secrets:
 user_passwords: true
 # Dienstkonto des Helfers der Willkommensseite (Einladungslinks), legt
 # scripts/accounts in der OU Havora-System an (havora-core >= 0.28.0)
-ad_accounts: [havora-invite]
+ad_accounts: [havora-invite, havora-gpo]
 healthchecks: [havora-identity-samba, havora-identity-authelia, havora-identity-samadcon, havora-identity-invite-helper, havora-identity-invite]
 # Authelia verschickt Mail (Einmal-Codes, Hinweise): ohne havora-mail über
 # smtp, sonst über Stalwart (Konto havora-smtp-identity)
@@ -76,6 +79,9 @@ checklist:
 # CRIT mit Objektnamen (scripts/reserved, Timer havora-identity-reserved)
 status_checks:
   - run: scripts/reserved-status
+  # Verwaltete GPOs (Konflikte, Fehler) und ADMX-Vorlagen im Central Store
+  - run: scripts/gpo-status
+  - run: scripts/admx-status
 files:
   - template: smb.conf.j2
     dest: "{{ home }}/etc/smb.conf"
@@ -182,6 +188,21 @@ files:
     when: "config.identity.invite.enabled"
     reload: [havora-identity-invite-helper.service]
     restart: true
+  # Verwaltete GPOs (scripts/gpo): Einstellungen ohne Geheimnis, Zugang des
+  # Dienstkontos havora-gpo für samba-tool im Container (/etc/samba)
+  - template: identity-gpo.json.j2
+    dest: /etc/havora/identity-gpo.json
+    mode: "0644"
+  - template: havora-gpo.auth.j2
+    dest: "{{ home }}/etc/havora-gpo.auth"
+    mode: "0600"
+    owner: hv-identity
+  # GPO „Havora Zeit“ (betrieb/dc-haertung.md Abschnitt 8): Windows-Clients
+  # holen die Zeit signiert vom DC; abschaltbar mit identity.gpo.time
+  - template: gpo-zeit.json.j2
+    dest: /etc/havora/gpo.d/identity-zeit.json
+    mode: "0644"
+    when: "config.identity.gpo.time"
   # Adressen bei havora-proxy (Schnittstelle: README von havora-proxy);
   # erst, wenn das Modul proxy installiert ist. check überspringt havora-proxy
   # selbst, solange Caddy noch nicht eingerichtet ist
@@ -282,3 +303,13 @@ enable:
   # AD-Objekte mit reservierten Namen (havora-*) außerhalb von Havora-System
   # finden, für havora status (scripts/reserved scan); nur melden
   - havora-identity-reserved.timer
+  # Verwaltete GPOs aus /etc/havora/gpo.d abgleichen: alle 15 min und sofort
+  # bei neuer Definition (Pfad-Unit)
+  - havora-identity-gpo.timer
+  - havora-identity-gpo.path
+  # ADMX-Vorlagen von Microsoft im Central Store (täglich und bei geänderter
+  # Einstellung)
+  - unit: havora-identity-admx.timer
+    when: "config.identity.admx.enabled"
+  - unit: havora-identity-admx.path
+    when: "config.identity.admx.enabled"

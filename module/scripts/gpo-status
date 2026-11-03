@@ -1,0 +1,4 @@
+#!/bin/sh
+# Dienst „Identity_GPO“ für havora status (module.yaml: status_checks):
+# Ergebnis des letzten Abgleichs der verwalteten GPOs (scripts/gpo)
+exec python3 "$(dirname "$0")/gpo" status

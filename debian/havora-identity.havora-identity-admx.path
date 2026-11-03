@@ -1,0 +1,10 @@
+# Einstellungen aus havora apply (identity.admx): gewünschte Version prüfen
+[Unit]
+Description=Havora Workspace: Einstellungen der ADMX-Vorlagen beobachten
+
+[Path]
+PathChanged=/etc/havora/identity-gpo.json
+Unit=havora-identity-admx.service
+
+[Install]
+WantedBy=paths.target

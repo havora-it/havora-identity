@@ -1,0 +1,13 @@
+[Unit]
+Description=Havora Workspace: ADMX-Vorlagen von Microsoft im Central Store bereitstellen
+Documentation=man:havora-identity(8)
+After=havora-unlock.service network-online.target
+Wants=network-online.target
+ConditionPathIsMountPoint=/srv/hv/identity
+ConditionPathExists=/etc/havora/identity-gpo.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/share/havora/modules/identity/scripts/admx sync
+TimeoutStartSec=3600
+Nice=10

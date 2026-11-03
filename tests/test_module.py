@@ -563,10 +563,11 @@ def test_without_clients_no_oidc():
 
 
 def test_accounts_env_and_no_secret_in_quadlets():
-    assert render("accounts.env.j2") == "AUTHELIA_PASSWORD=geheim-authelia_ldap\nINVITE_PASSWORD=geheim-invite_ldap\n"
+    assert render("accounts.env.j2") == ("AUTHELIA_PASSWORD=geheim-authelia_ldap\nGPO_PASSWORD=geheim-gpo_admin\n"
+                                      "INVITE_PASSWORD=geheim-invite_ldap\n")
     off = copy.deepcopy(CONFIG)
     off["identity"]["invite"]["enabled"] = False
-    assert render("accounts.env.j2", off) == "AUTHELIA_PASSWORD=geheim-authelia_ldap\n"
+    assert render("accounts.env.j2", off) == "AUTHELIA_PASSWORD=geheim-authelia_ldap\nGPO_PASSWORD=geheim-gpo_admin\n"
     for entry in META["quadlets"]:
         assert "geheim-" not in render(entry["file"], quadlet=True)
 

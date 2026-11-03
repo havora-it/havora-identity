@@ -1,3 +1,30 @@
+havora-identity (0.28.0) unstable; urgency=medium
+
+  * Verwaltete GPOs (Entscheidung Thorsten 2026-11-04): Module legen
+    Definitionen nach /etc/havora/gpo.d/<id>.json; scripts/gpo
+    (havora-identity-gpo.service, Pfad-Unit und Timer 15 min) legt die
+    GPOs an, ersetzt ihren Inhalt vollständig (gpo load --replace),
+    verknüpft sie mit der Domäne und löscht verwaiste. Geändert werden nur
+    GPOs mit der Kennzeichnung adminDescription havora:gpo=<id>; eine GPO
+    gleichen Namens ohne Kennzeichnung bleibt unberührt (WARN).
+  * Dienstkonto havora-gpo (Domain Admins, Secret gpo_admin) für
+    samba-tool gpo im Container des DC.
+  * GPO „Havora Zeit“ nach dc-haertung.md Abschnitt 8
+    (identity.gpo.time, Standard an).
+  * ADMX-Vorlagen für Windows 11 im Central Store: scripts/admx lädt die
+    MSI selbst von download.microsoft.com (nur URL und SHA-256 im Paket,
+    module/admx/sources.json: 26H2, 25H2, 24H2), entpackt mit msiextract
+    und spielt ADMX plus identity.admx.languages per samba-tool gpo
+    admxload ein (havora-identity-admx.service, täglich). Neue
+    Abhängigkeit msitools.
+  * havora status: Dienste Identity_GPO und Identity_ADMX.
+  * SYSVOL für alle lesbar: /var/lib/samba (Dataset identity/lib, 0750)
+    bekommt beim Start des DC o+x. Bisher kam über SMB nur Administrator
+    (root) an SYSVOL, Domain Admins und Clients (GPOs) nicht (im E2E
+    gefunden).
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Wed, 04 Nov 2026 13:00:00 +0100
+
 havora-identity (0.27.0) unstable; urgency=medium
 
   * Willkommensseite der Einladungen als Pfad in der Site start.<domain>

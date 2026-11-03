@@ -1,0 +1,12 @@
+[Unit]
+Description=Havora Workspace: verwaltete GPOs im AD abgleichen (gpo.d)
+Documentation=man:havora-identity(8)
+After=havora-unlock.service
+# Nur mit entsperrten Daten und nach dem ersten apply
+ConditionPathIsMountPoint=/srv/hv/identity
+ConditionPathExists=/etc/havora/identity-gpo.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/share/havora/modules/identity/scripts/gpo sync
+TimeoutStartSec=900

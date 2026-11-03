@@ -3,6 +3,8 @@
 # Authelia):
 #
 # - havora-authelia für Authelia, Passwort aus dem Secret authelia_ldap
+# - havora-gpo für verwaltete GPOs und ADMX-Vorlagen (scripts/gpo, scripts/admx),
+#   Passwort aus dem Secret gpo_admin, Mitglied von Domain Admins
 # - havora-invite für den Helfer der Willkommensseite (Einladungslinks),
 #   Passwort aus dem Secret invite_ldap (nur mit identity.invite.enabled)
 # - havora-ldap-<name> je Modul mit ldap_accounts in module.yaml
@@ -115,6 +117,20 @@ account() {
 }
 
 account havora-authelia "$AUTHELIA_PASSWORD" "Havora: Dienstkonto für Authelia (LDAP; Kennwort normaler Nutzer zurücksetzen)"
+
+# Verwaltete GPOs und ADMX-Vorlagen (scripts/gpo, scripts/admx): samba-tool
+# gpo create/load/setlink/admxload schreibt über SMB in SYSVOL und setzt dort
+# NT-ACLs; mit "Group Policy Creator Owners" und einzelnen ACEs scheitert
+# gpo create (set_acl, im Test geprüft). Deshalb Domain Admins; das Passwort
+# liegt nur auf dem Server (wie samba_admin), die Gruppe havora-service-accounts
+# schließt Anmeldungen an Diensten aus
+if [ -n "${GPO_PASSWORD:-}" ]; then
+	account havora-gpo "$GPO_PASSWORD" "Havora: Dienstkonto für verwaltete GPOs und ADMX-Vorlagen"
+	if ! tool group listmembers "Domain Admins" | grep -qx havora-gpo; then
+		tool group addmembers "Domain Admins" havora-gpo >/dev/null
+		echo "havora-gpo in Domain Admins aufgenommen"
+	fi
+fi
 
 # Einladungslinks (identity.invite.enabled): eigenes Dienstkonto für den
 # Helfer der Willkommensseite, gleiche Rechte wie havora-authelia beim
