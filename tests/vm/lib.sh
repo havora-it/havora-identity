@@ -25,7 +25,7 @@ check() {
 		grep '^OK ' "$out-check.txt" | sed 's/^OK /       /'
 	else
 		echo "FEHLER $name"
-		sed 's/^/       /' "$out-check.txt" | tail -16
+		sed 's/^/       /' "$out-check.txt" | tail -40
 		failed=$((failed + 1))
 	fi
 }
@@ -39,7 +39,8 @@ wait_sut() {
 # wait_unit <unit> <sekunden> <dienstnutzer>: User-Dienst aktiv
 # (Notify=healthy: erst gesund)
 wait_unit() { sut "timeout $2 sh -c 'until systemctl --user -M $3@ is-active -q $1; do sleep 5; done'"; }
-idempotent() { sut "havora apply -n | grep -qx 'Keine Änderungen.'"; }
+# idempotent: apply -n leer; sonst die geplanten Änderungen ohne Hinweise
+idempotent() { sut "havora apply -n >/tmp/apply-n.txt 2>&1; grep -qx 'Keine Änderungen.' /tmp/apply-n.txt || { grep -v -e '^WARNUNG' -e '^HINWEIS' /tmp/apply-n.txt | head -40; exit 1; }"; }
 # healthy "<dienst>/<komponente> …": genau diese Container (ohne Einmal-
 # Container) aktiv und healthy, laut havora status --json
 healthy() {

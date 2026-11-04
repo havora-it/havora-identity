@@ -555,6 +555,29 @@ def step_must_change(user):
        "Link erneut: direkt beim TOTP (Passwort nicht erneut setzbar), dann verbraucht")
 
 
+def step_log_redact(source="192.0.2.11", count=70):
+    """Token geratener Links nie im Protokoll von Caddy, auch wenn die Anfrage vor der Route
+    endet: Port 80 (Umleitung) und Rate-Limit (429). Läuft auf dem Server, Anfragen per curl
+    aus dem Namespace extern."""
+    if source not in run("ip", "-n", "extern", "-4", "addr").stdout:
+        run("ip", "-n", "extern", "addr", "add", f"{source}/24", "dev", "hv-e2e-ns")
+    t80, tlimit = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+    base = ["ip", "netns", "exec", "extern", "curl", "-s", "-o", "/dev/null", "-w", "%{http_code}\n",
+            "--interface", source, "--max-time", "10"]
+    r80 = run(*base, "--resolve", f"{host()}:80:{CONNECT}", f"http://{host()}/i/{t80}").stdout.split()
+    urls = [f"https://{host()}/i/{tlimit}"] * int(count)
+    codes = run(*base, "--cacert", CA, "--resolve", f"{host()}:443:{CONNECT}", *urls).stdout.split()
+    if r80 != ["308"] or "429" not in codes:
+        fail(f"Port 80: {r80}, Rate-Limit: {sorted(set(codes))} (erwartet 308 bzw. 429)")
+    time.sleep(3)
+    journal = run("journalctl", "-q", "-b", "--since", "-10min", "-o", "cat").stdout
+    if t80 in journal or tlimit in journal:
+        fail("Token im Journal (Port 80 oder Rate-Limit)")
+    if "/i/REDACTED" not in journal:
+        fail("Anfragen an /i/ fehlen im Zugriffsprotokoll (erwartet /i/REDACTED)")
+    ok(f"Token nicht im Protokoll: Port 80 ({r80[0]}), {codes.count('429')}× 429 von {source}; Pfad als /i/REDACTED")
+
+
 def main():
     steps = {name[5:].replace("_", "-"): fn for name, fn in globals().items() if name.startswith("step_")}
     steps[sys.argv[1]](*sys.argv[2:])

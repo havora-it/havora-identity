@@ -74,6 +74,7 @@ check "udo.test (must_change_password): Wechsel entfällt, Abbruch nach dem Pass
 check "udo.test: Anmeldung an Authelia (eigenes Passwort, neuer TOTP)" ic login udo.test
 check "Raten von Links: CrowdSec sperrt" ic bruteforce
 check "Rate-Limit von havora-proxy (429)" ic ratelimit
+check "Token nie im Protokoll von Caddy (Port 80, Rate-Limit)" ic log-redact
 check "Einladung als PDF (emil.alt)" ic pdf emil.alt
 check "Kein Token, Passwort, Schlüssel im Journal" ic journal
 check "Idempotenz" idempotent
