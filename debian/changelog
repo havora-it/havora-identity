@@ -8,7 +8,7 @@ havora-identity (0.29.3) unstable; urgency=medium
     SIGTERM regulär mit exit(127) (source4/samba/server.c), die Unit stand
     bei jedem Stopp auf „Failed“.
 
- -- Thorsten Spille <thorsten.spille@gmail.com>  Wed, 04 Nov 2026 21:30:00 +0100
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Wed, 04 Nov 2026 22:30:00 +0100
 
 havora-identity (0.29.2) unstable; urgency=medium
 
