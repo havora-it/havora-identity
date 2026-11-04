@@ -120,6 +120,11 @@
               "type": "boolean",
               "default": true,
               "description": "GPO „Havora Zeit“: Windows holt die Zeit signiert vom DC (dc.<realm>, AllSync, SignatureAuthAllowed=0). false: GPO wird gelöscht"
+            },
+            "security": {
+              "type": "boolean",
+              "default": true,
+              "description": "GPO „Havora Sicherheit“: Kerberos nur AES, LAN-Manager-Authentifizierungsebene „nur NTLMv2, LM und NTLM verweigern“, NTLM-Überwachung (ohne Blockieren), „Lokal anmelden verweigern“ für havora-service-accounts. false: GPO wird gelöscht (gesetzte Werte bleiben auf den Clients, bis eine andere GPO sie ändert)"
             }
           }
         },
@@ -127,12 +132,15 @@
           "type": "object",
           "additionalProperties": false,
           "default": {},
-          "description": "ADMX-Vorlagen von Microsoft (Windows 11) im Central Store <sysvol>/<realm>/Policies/PolicyDefinitions. Der Server lädt sie selbst von download.microsoft.com (Adresse und SHA-256 im Paket); die Lizenzbedingungen von Microsoft gelten (EULA im MSI).",
+          "description": "ADMX-Vorlagen im Central Store <sysvol>/<realm>/Policies/PolicyDefinitions. Der Server lädt sie selbst von der Quelle des Herstellers (Adresse und SHA-256 im Paket, admx/sources.json). Die Vorlagen für Firefox, Thunderbird und Brave kommen erst dazu, wenn die Windows-Vorlagen im Central Store liegen: Sonst zeigte die Gruppenrichtlinienverwaltung nur noch diese.",
           "properties": {
             "enabled": {
-              "type": "boolean",
-              "default": true,
-              "description": "false: nichts laden; vorhandene Dateien im Central Store bleiben"
+              "type": [
+                "boolean",
+                "null"
+              ],
+              "default": null,
+              "description": "Windows-11-Vorlagen von Microsoft (download.microsoft.com) laden; es gelten die Lizenzbedingungen von Microsoft. true: zugestimmt; false: abgelehnt; nicht gesetzt: aus, apply weist darauf hin. Vorhandene Dateien im Central Store bleiben"
             },
             "windows": {
               "type": "string",
@@ -152,7 +160,22 @@
                 "de-DE",
                 "en-US"
               ],
-              "description": "Sprachen der ADML-Dateien"
+              "description": "Sprachen der ADML-Dateien (fehlt eine im Archiv, z. B. Thunderbird nur en-US, meldet havora status das)"
+            },
+            "firefox": {
+              "type": "boolean",
+              "default": true,
+              "description": "Vorlagen für Mozilla Firefox (github.com/mozilla/policy-templates, MPL-2.0)"
+            },
+            "thunderbird": {
+              "type": "boolean",
+              "default": true,
+              "description": "Vorlagen für Mozilla Thunderbird (github.com/thunderbird/policy-templates, MPL-2.0)"
+            },
+            "brave": {
+              "type": "boolean",
+              "default": true,
+              "description": "Vorlagen für den Brave-Browser (policy_templates.zip der Releases von github.com/brave/brave-browser, MPL-2.0 bzw. BSD-3-Clause aus Chromium)"
             }
           }
         }
