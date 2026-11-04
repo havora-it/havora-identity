@@ -157,8 +157,10 @@ def step_service():
     if not lines or any("127.0.0.1:9092" not in line for line in lines):
         fail(f"Port 9092: {lines}")
     mode = oct(os.stat("/srv/hv/identity/invite.json").st_mode & 0o777)
-    caddy = Path("/etc/havora/proxy.d/identity.caddy").read_text()
-    if f"start.{domain()}" not in caddy or "log_skip /i/*" not in caddy or "havora-ratelimit" not in caddy:
+    # Ab 0.27.0 legt havora-proxy die Site start.<domain> an, identity hängt
+    # seinen Teil unter proxy.d/start/ ein
+    caddy = Path("/etc/havora/proxy.d/start/identity.caddy").read_text()
+    if "reverse_proxy 127.0.0.1:9092" not in caddy or "log_skip /i/*" not in caddy or "havora-ratelimit" not in caddy:
         fail("Route start.<domain> fehlt")
     acct = run("samba-tool", "user", "show", "havora-invite").stdout
     if "havora-service-accounts" not in acct:
@@ -525,8 +527,11 @@ def step_journal():
     for value in values:
         if value in journal:
             fail("Token, Passwort oder Schlüssel im Journal")
-    if "/i/" in "\n".join(line for line in journal.splitlines() if '"uri"' in line and "start." in line):
-        fail("Pfad /i/ im Zugriffsprotokoll von Caddy")
+    logged = [line for line in journal.splitlines() if '"uri"' in line and "start." in line and "/i/" in line]
+    if logged:
+        # Ausgabe ohne Token: Pfad nach /i/ gekürzt
+        fail(f"Pfad /i/ im Zugriffsprotokoll von Caddy ({len(logged)} Zeilen), z. B. "
+             + re.sub(r"/i/[A-Za-z0-9_-]+", "/i/…", logged[0])[:600])
     log = run("journalctl", "-q", "-b", "-t", "havora-invite", "-o", "cat").stdout
     events = sorted({m.group(1) for m in re.finditer(r"event=(\w+)", log)})
     ok(f"{len(values)} Geheimnisse nicht im Journal ({len(journal.splitlines())} Zeilen), kein /i/ im "

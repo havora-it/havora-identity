@@ -34,6 +34,7 @@ check "Samba, Authelia, SAMADCON, Willkommensseite, Caddy healthy (havora status
 check "Zertifikat von Pebble an sso und admin" mc cert
 sut "havora status" >"$out-status.txt" 2>&1
 sed 's/^/       /' "$out-status.txt"
+check "Wiederherstellungsschlüssel ausdrucken und bestätigen (sonst WARN)" mc recovery-ausdruck
 check "Status (Checkmk) nichts WARN/CRIT" sut "! /usr/lib/check_mk_agent/local/havora | grep -E '^[123] '"
 check "Ports: Authelia und SAMADCON nur auf 127.0.0.1" sut "ss -Htlnp | grep -E ':(9091|9443) ' | awk '{print \$4}' | sort | tr '\\n' ' ' | grep -qx '127.0.0.1:9091 127.0.0.1:9443 '"
 check "Authelia von außen nicht erreichbar" infra "! timeout 5 bash -c '</dev/tcp/$ip/9091'"
@@ -42,8 +43,9 @@ mc smtp >/dev/null 2>&1
 
 echo "== Authelia"
 check "Dienstkonto havora-authelia" e2e service-account
-check "LDAP-Lesekonto havora-ldap-e2e (oidctest): lesen, nicht schreiben, keine Anmeldung" e2e ldap-account e2e
 check "AD-Nutzer anlegen" e2e users
+# Nach users: die Prüfung sucht e2e-anna
+check "LDAP-Lesekonto havora-ldap-e2e (oidctest): lesen, nicht schreiben, keine Anmeldung" e2e ldap-account e2e
 check "Erste Anmeldung: Passwort, Code per Mail, TOTP einrichten, Anmeldung mit TOTP" e2e totp
 check "TOTP für e2e-bert" e2e totp-bert
 check "Forward-Auth (admin): ohne Anmeldung, mit 2FA, nur Passwort" e2e forward-auth
