@@ -96,7 +96,8 @@ def test_sicherheit_definition():
     assert values["MACHINE\\System\\CurrentControlSet\\Control\\Lsa\\LmCompatibilityLevel"] == "4,5"
     assert values["MACHINE\\System\\CurrentControlSet\\Control\\Lsa\\MSV1_0\\AuditReceivingNTLMTraffic"] == "4,2"
     assert values["MACHINE\\System\\CurrentControlSet\\Control\\Lsa\\MSV1_0\\RestrictSendingNTLMTraffic"] == "4,1"
-    assert data["security"]["privilege_rights"] == {"SeDenyInteractiveLogonRight": ["havora-service-accounts"]}
+    assert data["security"]["privilege_rights"] == {"SeDenyInteractiveLogonRight": ["havora-service-accounts"],
+                                                    "SeDenyRemoteInteractiveLogonRight": ["havora-service-accounts"]}
     entry = next(e for e in META["files"] if e["template"] == "gpo-sicherheit.json.j2")
     assert entry["dest"] == "/etc/havora/gpo.d/identity-sicherheit.json"
     assert condition(entry["when"], config())
@@ -406,6 +407,27 @@ def test_sync_security():
     samba.sids = {}
     result = gpo.sync({"identity-sicherheit": SICHERHEIT}, samba, log=log.append)
     assert result["errors"] and "havora-service-accounts" in result["errors"][0]
+
+
+def test_sync_security_upgrade_rdp():
+    """GPO von 0.29.0 (nur SeDenyInteractiveLogonRight): der Abgleich schreibt GptTmpl.inf mit RDP-Verweigerung neu."""
+    current = json.loads(render("gpo-sicherheit.json.j2", config()))
+    old = copy.deepcopy(current)
+    del old["security"]["privilege_rights"]["SeDenyRemoteInteractiveLogonRight"]
+    samba = FakeSamba()
+    log = []
+    result = gpo.sync({"identity-sicherheit": old}, samba, log=log.append)
+    guid = result["gpos"][0]["guid"]
+    assert "SeDenyRemoteInteractiveLogonRight" not in samba.files[(guid, gpo.SECEDIT)].decode("utf-16")
+    samba.calls.clear()
+    result = gpo.sync({"identity-sicherheit": current}, samba, log=log.append)
+    assert [c[0] for c in samba.calls] == ["put", "bump"] and result["gpos"][0]["changed"]
+    text = samba.files[(guid, gpo.SECEDIT)].decode("utf-16")
+    assert "SeDenyInteractiveLogonRight = *S-1-5-21-1-2-3-1104\r\n" in text
+    assert "SeDenyRemoteInteractiveLogonRight = *S-1-5-21-1-2-3-1104\r\n" in text
+    samba.calls.clear()
+    gpo.sync({"identity-sicherheit": current}, samba, log=log.append)
+    assert samba.calls == []
 
 
 def test_status(tmp_path):
