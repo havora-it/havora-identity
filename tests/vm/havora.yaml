@@ -1,13 +1,17 @@
-# E2E havora-identity (tests/vm/run-e2e.sh): bashclub OS, Tang der Sandbox,
-# Test-SMTP auf der WireGuard-Adresse des Servers, Test-Modul oidctest
+# E2E havora-identity (tests/vm/run-e2e.sh, invite-run.sh): Minimal-Ausstattung
+# wie freehold-vm proxmox/minimal/havora.yaml. ACME über Pebble mit DNS-01
+# per RFC 2136 gegen Knot (beide auf dem Testserver), Test-SMTP auf wg0,
+# Test-Modul oidctest (OIDC-Client). Nutzer tina, udo, ina, emil für die
+# Einladungs-Prüfungen (invite-checks.py).
 schema_version: 1
 customer:
   id: e2e-id
-  name: E2E Identity
+  name: Müller & Söhne E2E GmbH
+  locale: de_DE
   contact_email: it@example.org
   legal: {company: E2E Test, representative: Test, street: Weg 1, postal_code: "12345", city: Testheim, email: it@example.org}
 domain: {primary: e2e.example.org}
-dns: {mode: acme-cname, provider: desec, credentials: "secret:desec_token"}
+dns: {mode: delegated, provider: rfc2136, credentials: "secret:e2e_tsig"}
 server: {provider: generic, ptr: {managed: false}}
 storage:
   pool: rpool
@@ -17,7 +21,7 @@ storage:
     method: tang-sss
     tang:
       servers:
-        # run-e2e.sh setzt den Fingerabdruck des Test-Tang ein
+        # lib.sh setzt den Fingerabdruck des Test-Tang ein
         - {url: http://10.91.0.20, thp: __TANG_THP__}
 access:
   wireguard:
@@ -26,16 +30,22 @@ access:
       - name: spille-admin
         public_key: AxGtOOWDuGo6c8OEQ3Pw9vxF5aXZ8hYlNWDC/VMV2i0=
         allowed_ips: [10.77.0.10/32]
-  internal_networks: [10.91.0.0/24]
+  # 10.91.0.0/24: Sandbox (Proxmox-Host, Infra-VM); öffentlich ist der
+  # Netz-Namespace "extern" (192.0.2.0/24, 2001:db8:e2e::/64) auf dem Server
+  internal_networks: [10.91.0.0/24, 172.31.99.0/24]
   ssh_authorized_keys:
     - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG92xvKlgB5j5ZyvT0D9pNs+80Hq3RnckhG4P4OYxlWs spike-host
 users:
   - {username: admin.test, given_name: Admin, surname: Test, admin: true}
-# oidctest: Test-Modul mit OIDC-Client (tests/vm/oidctest)
+  - {username: tina.test, given_name: Tina, surname: Test, display_name: "Tina Test (Büro)", groups: [Verwaltung]}
+  - {username: udo.test, given_name: Udo, surname: Test, must_change_password: true}
+  - {username: ina.neu, given_name: Ina, surname: Neu}
+  - {username: emil.alt, given_name: Emil, surname: Alt}
 modules: {optional: [oidctest]}
 backup: {zsync: {enabled: false}}
-# Relay (havora-core >= 0.13.2, ohne havora-mail direkt): Test-SMTP (smtp-sink.py) auf
-# wg0 des Servers
+crowdsec:
+  allowlist: [192.0.2.200]
+# Test-SMTP (smtp-sink.py) auf wg0 des Servers
 smtp:
   host: 10.77.0.1
   port: 1025
@@ -43,3 +53,11 @@ smtp:
   username: havora
   password: secret:smtp_password
   senders: {identity: "Anmeldung <sso@e2e.example.org>"}
+proxy:
+  acme:
+    ca: custom
+    url: https://127.0.0.1:14000/dir
+    resolvers: ["127.0.1.53:53"]
+    rfc2136: {server: "127.0.1.53:53", key_name: havora}
+    ca_root: |
+__PEBBLE_TLS__
