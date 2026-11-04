@@ -8,13 +8,13 @@
     - NTLM nur überwachen, nicht blockieren: eingehend für alle Konten
       (AuditReceivingNTLMTraffic 2), ausgehend alle (RestrictSendingNTLMTraffic 1);
       Ereignisanzeige: Anwendungs- und Dienstprotokolle/Microsoft/Windows/NTLM
-    - Lokal anmelden verweigern für havora-service-accounts (Dienstkonten,
-      scripts/accounts)
+    - Lokal anmelden verweigern und Anmelden über Remotedesktopdienste
+      verweigern für havora-service-accounts (Dienstkonten, scripts/accounts)
     Abschaltbar mit identity.gpo.security -#}
 {{ {
   "name": "Havora Sicherheit",
   "module": "identity",
-  "description": "Kerberos nur AES, nur NTLMv2, NTLM-Überwachung, keine lokale Anmeldung für Dienstkonten",
+  "description": "Kerberos nur AES, nur NTLMv2, NTLM-Überwachung, keine lokale und keine RDP-Anmeldung für Dienstkonten",
   "policies": [],
   "security": {
     "registry_values": {
@@ -25,6 +25,7 @@
     },
     "privilege_rights": {
       "SeDenyInteractiveLogonRight": ["havora-service-accounts"],
+      "SeDenyRemoteInteractiveLogonRight": ["havora-service-accounts"],
     },
   },
 } | tojson(indent=1) }}
