@@ -38,6 +38,10 @@ ExecStartPre=chmod o+x %h/lib
 # chrony auf dem Host braucht den ntp_signd-Socket (ADR 0013, Spike A);
 # Home und lib sind 0750, _chrony darf nur hindurch (x)
 ExecStartPost=-setfacl -m u:_chrony:x %h %h/lib %h/lib/ntp_signd
+# samba beendet sich auf SIGTERM (podman stop) regulär mit exit(127)
+# (source4/samba/server.c, sig_term); das ist kein Fehler. Ein Absturz oder
+# HealthOnFailure=kill (SIGKILL, 137) bleibt „Failed“
+SuccessExitStatus=127
 Restart=on-failure
 RestartSec=10s
 TimeoutStartSec=300

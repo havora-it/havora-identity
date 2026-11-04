@@ -33,6 +33,7 @@ import http.server
 import json
 import os
 import secrets
+import signal
 import socketserver
 import struct
 import sys
@@ -541,6 +542,11 @@ def housekeeping(app):
         app.sessions.expire()
 
 
+def stop(signum, frame):
+    """SIGTERM: serve_forever verlassen und mit 0 enden."""
+    raise SystemExit(0)
+
+
 def main():
     cfg = json.loads(CONFIG.read_text())
     app = App(cfg)
@@ -549,7 +555,13 @@ def main():
     server = Server((host, int(port)), Handler)
     threading.Thread(target=housekeeping, args=(app,), daemon=True).start()
     log("started", listen=cfg.get("listen", "0.0.0.0:9092"), url=app.origin)
-    server.serve_forever()
+    # Läuft als PID 1 im Container: Ohne eigenen Handler ignoriert der Kernel
+    # SIGTERM, podman stop wartet 10 s und tötet mit SIGKILL (Exit 137)
+    signal.signal(signal.SIGTERM, stop)
+    try:
+        server.serve_forever()
+    finally:
+        server.server_close()
 
 
 if __name__ == "__main__":
