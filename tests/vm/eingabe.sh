@@ -43,7 +43,7 @@ sed -i "s/^freehold-identity .*/freehold-identity $(git -C "$repo" rev-parse --s
 rm -rf "$out/oidctest"
 cp -r "$here/oidctest" "$out/"
 cp "$here/havora.yaml" "$here/havora-invite.yaml" "$here/identity-e2e.py" "$here/smtp-sink.py" \
-	"$here/invite-checks.py" "$here/lib.sh" "$out/"
+	"$here/invite-checks.py" "$here/lib.sh" "$here/run-e2e.sh" "$here/invite-run.sh" "$out/"
 if [ -d "$ws/freehold-mail" ]; then
 	git -C "$ws/freehold-mail" show "${REF_MAIL:-origin/main}:tests/vm/mail-e2e.py" >"$out/mail-e2e.py"
 fi
