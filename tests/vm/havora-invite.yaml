@@ -1,0 +1,4 @@
+# Anhang für invite-run.sh: havora-mail und havora-antivirus (Webmail per SSO)
+antivirus: {enabled: true}
+mail:
+  log_level: info
