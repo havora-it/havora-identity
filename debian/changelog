@@ -1,3 +1,32 @@
+havora-identity (0.29.0) unstable; urgency=medium
+
+  * GPO „Havora Sicherheit“ (Entscheidung Thorsten 2026-11-04,
+    identity.gpo.security, Standard an): Kerberos nur AES128/AES256 und
+    künftige Typen, LAN-Manager-Authentifizierungsebene „nur NTLMv2, LM
+    und NTLM verweigern“, NTLM-Überwachung eingehend und ausgehend (ohne
+    Blockieren), „Lokal anmelden verweigern“ für havora-service-accounts.
+  * Verwaltete GPOs mit Sicherheitseinstellungen (security in gpo.d):
+    scripts/gpo schreibt GptTmpl.inf per smbclient in SYSVOL, löst
+    Kontennamen in SIDs auf, erhöht die Version und schreibt
+    gPCMachineExtensionNames je CSE als eigene Gruppe (samba-tool gpo load
+    hängt neue CSEs sonst in die letzte Gruppe). havora-samba-exec erlaubt
+    dafür smbclient (ohne Verweis an /usr/bin).
+  * ADMX-Vorlagen von Microsoft nur mit Zustimmung zu deren
+    Lizenzbedingungen: identity.admx.enabled ist ohne Wert aus (auch für
+    bestehende Antwortdateien), apply gibt einen Hinweis; true schaltet
+    ein, false lehnt ab (ohne Hinweis).
+  * ADMX-Vorlagen für Firefox (8.4), Thunderbird (159, nur en-US) und
+    Brave (1.98.63), MPL-2.0, Standard an (identity.admx.firefox,
+    .thunderbird, .brave). Auch hier lädt der Server selbst (URL und
+    SHA-256 in sources.json); sie kommen erst dazu, wenn die
+    Windows-Vorlagen im Central Store liegen, sonst zeigte die GPMC nur
+    noch diese. Fehlende Sprachen bekommen en-US.
+  * Office, Edge und Chrome bleiben vorbereitet und inaktiv.
+  * README: Dienstkonto havora-gpo bleibt vorerst in Domain Admins
+    (bekannter Punkt).
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Wed, 04 Nov 2026 18:00:00 +0100
+
 havora-identity (0.28.0) unstable; urgency=medium
 
   * Verwaltete GPOs (Entscheidung Thorsten 2026-11-04): Module legen
