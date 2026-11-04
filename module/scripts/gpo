@@ -74,7 +74,7 @@ PREFIX = "Havora "
 # Client-Side-Extension Registry; Werkzeug-GUID leer
 REGISTRY_CSE = "{35378EAC-683F-11D2-A89A-00C04FBBCFA2}"
 # Client-Side-Extension Sicherheit mit Werkzeug-GUID des Snap-ins (wie die GPMC)
-SECURITY_CSE = "{827D319E-6EAC-11D2-A4EA-00C04F79F83E}"
+SECURITY_CSE = "{827D319E-6EAC-11D2-A4EA-00C04F79F83A}"
 SECURITY_EXT = f"[{SECURITY_CSE}{{803E14A0-B4FB-11D0-A0D0-00A0C90F574B}}]"
 SECEDIT = ("Machine", "Microsoft", "Windows NT", "SecEdit", "GptTmpl.inf")
 REG_VALUE = re.compile(r"^MACHINE\\[^=\r\n]+$")

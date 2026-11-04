@@ -133,6 +133,9 @@ def test_render_security():
 
 
 def test_extensions_version_gptini(tmp_path):
+    # GUIDs wie in der Default Domain Policy (Samba-Provisionierung); …F83E statt …F83A
+    # ließ Windows die Sicherheitseinstellungen übergehen (im Windows-E2E gesehen)
+    assert gpo.SECURITY_EXT == "[{827D319E-6EAC-11D2-A4EA-00C04F79F83A}{803E14A0-B4FB-11D0-A0D0-00A0C90F574B}]"
     reg = "[{35378EAC-683F-11D2-A89A-00C04FBBCFA2}]"
     entry = {"keyname": "K", "valuename": "V", "class": "MACHINE", "type": "REG_DWORD", "data": 1}
     assert gpo.wanted_extensions({"policies": [entry], "security": {"x": 1}}) == reg + gpo.SECURITY_EXT
