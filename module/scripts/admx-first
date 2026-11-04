@@ -1,0 +1,10 @@
+#!/bin/sh
+# Hook von havora apply (module.yaml: hooks.apply, havora-core >= 0.44.0):
+# stößt die erste Prüfung der ADMX-Vorlagen an, solange es kein Ergebnis
+# gibt (havora-admx.json). Sonst zeigt havora status bis zum ersten
+# Timerlauf „noch nicht geprüft“ (UNKNOWN). Ohne Warten: Downloads bei
+# Microsoft bzw. Mozilla halten apply nicht auf; Fehler meldet der Dienst
+# Identity_ADMX.
+set -eu
+systemctl start --no-block havora-identity-admx.service
+echo "Prüfung der ADMX-Vorlagen angestoßen (havora-identity-admx.service)"
