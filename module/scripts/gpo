@@ -15,7 +15,15 @@ Dieses Programm gleicht die GPOs im AD damit ab:
   deaktivierte Verknüpfung bleibt deaktiviert (WARN im Status);
 - Name zurücksetzen, wenn jemand die GPO umbenannt hat;
 - löschen (gpo del), wenn es zu einer gekennzeichneten GPO keine
-  Definition mehr gibt.
+  Definition mehr gibt;
+- Sicherheitseinstellungen (security: Registrierungswerte der
+  Sicherheitsoptionen, Benutzerrechte) als GptTmpl.inf unter
+  Machine/Microsoft/Windows NT/SecEdit schreiben (UTF-16 wie die GPMC),
+  Kontennamen in SIDs auflösen, Version der GPO erhöhen und die
+  Client-Side-Extension „Sicherheit“ eintragen. samba-tool kann das nicht
+  (gpo manage security kennt nur Kennwort- und Kerberos-Richtlinien); die
+  Datei geht per smbclient über die Freigabe sysvol, damit sie die Rechte
+  des Ordners erbt.
 
 Geändert werden nur gekennzeichnete GPOs. Gibt es eine GPO gleichen Namens
 ohne Kennzeichnung (z. B. von Hand angelegt), bleibt sie unberührt: Status
@@ -34,8 +42,14 @@ Format einer Definition:
    "description": "…",                    # optional (Anzeige)
    "policies": [ {keyname, valuename, class, type, data}, … ],
    "machine_extensions": ["{GUID}{GUID}"], # optional, sonst Registry
-   "user_extensions": []}                 # optional
-policies im Format von samba-tool gpo load (class MACHINE|USER|BOTH).
+   "user_extensions": [],                 # optional
+   "security": {                          # optional: GptTmpl.inf
+     "registry_values": {"MACHINE\\System\\…\\LmCompatibilityLevel": "4,5"},
+     "privilege_rights": {"SeDenyInteractiveLogonRight": ["havora-service-accounts"]}}}
+policies im Format von samba-tool gpo load (class MACHINE|USER|BOTH), darf
+leer sein. registry_values wie in GptTmpl.inf ("<Typ>,<Wert>", Typ 4 =
+REG_DWORD); privilege_rights nennt Konten oder Gruppen (sAMAccountName) oder
+SIDs ("*S-1-5-32-544").
 """
 import json
 import os
@@ -50,10 +64,23 @@ GPO_DIR = Path(os.environ.get("HAVORA_GPO_DIR", "/etc/havora/gpo.d"))
 STATE = Path(os.environ.get("HAVORA_IDENTITY_GPO_STATE", "/srv/hv/identity/gpo-status.json"))
 SAMBA_EXEC = os.environ.get("HAVORA_SAMBA_EXEC", "/usr/sbin/havora-samba-exec")
 SAM = "/var/lib/samba/private/sam.ldb"
+# SYSVOL auf dem Host (nur lesen) und Arbeitsverzeichnis für smbclient, das
+# auch der Container des DC sieht (Volume %h/cache:/var/cache/samba)
+SYSVOL = Path(os.environ.get("HAVORA_IDENTITY_SYSVOL", "/srv/hv/identity/lib/sysvol"))
+WORK = Path(os.environ.get("HAVORA_IDENTITY_GPO_WORK", "/srv/hv/identity/cache/havora-gpo"))
+WORK_IN_CONTAINER = os.environ.get("HAVORA_IDENTITY_GPO_WORK_CONTAINER", "/var/cache/samba/havora-gpo")
 MARK = "havora:gpo="
 PREFIX = "Havora "
 # Client-Side-Extension Registry; Werkzeug-GUID leer
 REGISTRY_CSE = "{35378EAC-683F-11D2-A89A-00C04FBBCFA2}"
+# Client-Side-Extension Sicherheit mit Werkzeug-GUID des Snap-ins (wie die GPMC)
+SECURITY_CSE = "{827D319E-6EAC-11D2-A4EA-00C04F79F83E}"
+SECURITY_EXT = f"[{SECURITY_CSE}{{803E14A0-B4FB-11D0-A0D0-00A0C90F574B}}]"
+SECEDIT = ("Machine", "Microsoft", "Windows NT", "SecEdit", "GptTmpl.inf")
+REG_VALUE = re.compile(r"^MACHINE\\[^=\r\n]+$")
+REG_DATA = re.compile(r"^[1-7],[^\r\n]*$")
+RIGHT = re.compile(r"^Se[A-Za-z]+(Right|Privilege)$")
+ACCOUNT = re.compile(r"^(\*S-1-[0-9-]+|[A-Za-z0-9][A-Za-z0-9 ._-]{0,63})$")
 TYPES = ("REG_SZ", "REG_EXPAND_SZ", "REG_BINARY", "REG_DWORD", "REG_DWORD_BIG_ENDIAN", "REG_MULTI_SZ",
          "REG_QWORD")
 CLASSES = ("MACHINE", "USER", "BOTH")
@@ -98,6 +125,31 @@ def validate(gpo_id, data):
         exts = data.get(key, [])
         if not isinstance(exts, list) or any(not isinstance(e, str) or not GUID.search(e) for e in exts):
             errors.append(f"{key}: Liste von GUIDs")
+    if "security" in data:
+        errors += validate_security(data["security"])
+    return errors
+
+
+def validate_security(security):
+    errors = []
+    if not isinstance(security, dict) or set(security) - {"registry_values", "privilege_rights"}:
+        return ["security: Objekt mit registry_values und/oder privilege_rights"]
+    values = security.get("registry_values", {})
+    if not isinstance(values, dict):
+        errors.append("security.registry_values: Objekt")
+        values = {}
+    for key, value in values.items():
+        if not REG_VALUE.match(key) or not isinstance(value, str) or not REG_DATA.match(value):
+            errors.append(f"security.registry_values: {key!r} = {value!r} (MACHINE\\… = \"<Typ>,<Wert>\")")
+    rights = security.get("privilege_rights", {})
+    if not isinstance(rights, dict):
+        errors.append("security.privilege_rights: Objekt")
+        rights = {}
+    for right, accounts in rights.items():
+        if not RIGHT.match(right):
+            errors.append(f"security.privilege_rights: {right!r} ist kein Benutzerrecht")
+        if not isinstance(accounts, list) or any(not isinstance(a, str) or not ACCOUNT.match(a) for a in accounts):
+            errors.append(f"security.privilege_rights.{right}: Liste von Konten, Gruppen oder *SIDs")
     return errors
 
 
@@ -171,6 +223,83 @@ def parse_show(text):
     return value if isinstance(value, list) else []
 
 
+# --- Sicherheitseinstellungen (GptTmpl.inf) ---------------------------------
+
+def render_security(security, resolve):
+    """GptTmpl.inf wie von der GPMC: UTF-16LE mit BOM, CRLF. resolve(name) -> SID."""
+    lines = ["[Unicode]", "Unicode=yes"]
+    values = security.get("registry_values") or {}
+    if values:
+        lines.append("[Registry Values]")
+        lines += [f"{key}={values[key]}" for key in sorted(values, key=str.lower)]
+    rights = security.get("privilege_rights") or {}
+    if rights:
+        lines.append("[Privilege Rights]")
+        for right in sorted(rights):
+            sids = []
+            for account in rights[right]:
+                sid = account if account.startswith("*") else "*" + resolve(account)
+                if sid not in sids:
+                    sids.append(sid)
+            lines.append(f"{right} = " + ",".join(sids))
+    lines += ["[Version]", 'signature="$CHICAGO$"', "Revision=1"]
+    return ("\ufeff" + "\r\n".join(lines) + "\r\n").encode("utf-16-le")
+
+
+def wanted_extensions(definition):
+    """gPCMachineExtensionNames einer GPO mit Sicherheitseinstellungen: je CSE eine Gruppe, nach GUID sortiert.
+
+    samba-tool gpo load hängt neue CSEs in die letzte Gruppe ("[{A}{B}{neu}]");
+    Windows liest das als CSE A mit Werkzeugen und übergeht die übrigen.
+    Deshalb schreibt scripts/gpo den Wert für solche GPOs selbst."""
+    groups = set()
+    if split_classes(definition["policies"])["MACHINE"]:
+        for ext in extensions(definition, "MACHINE"):
+            groups.add(ext.upper() if ext.startswith("[") else f"[{ext.upper()}]")
+    if definition.get("security"):
+        groups.add(SECURITY_EXT.upper())
+    return "".join(sorted(groups))
+
+
+def next_version(*versions):
+    """Versionsnummer mit erhöhtem Computer-Teil (untere 16 Bit)."""
+    version = max(int(v or 0) for v in versions)
+    return ((version >> 16) << 16) + ((version & 0xFFFF) + 1)
+
+
+def find_path(root, parts):
+    """Pfad unter root ohne Rücksicht auf Groß/klein (SYSVOL auf Linux); None, wenn es ihn nicht gibt."""
+    path = Path(root)
+    for part in parts:
+        try:
+            match = [p for p in path.iterdir() if p.name.lower() == part.lower()]
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        if not match:
+            return None
+        path = match[0]
+    return path
+
+
+def gpt_ini(text, version):
+    """GPT.INI mit neuer Version (übrige Zeilen bleiben)."""
+    lines = [line for line in (text or "").replace("\r\n", "\n").split("\n") if line.strip()]
+    if not any(line.strip().lower() == "[general]" for line in lines):
+        lines.insert(0, "[General]")
+    out, done = [], False
+    for line in lines:
+        if line.split("=", 1)[0].strip().lower() == "version":
+            if not done:
+                out.append(f"Version={version}")
+                done = True
+            continue
+        out.append(line)
+    if not done:
+        index = next(i for i, line in enumerate(out) if line.strip().lower() == "[general]")
+        out.insert(index + 1, f"Version={version}")
+    return "\r\n".join(out) + "\r\n"
+
+
 # --- LDIF -------------------------------------------------------------------
 
 def parse_ldif(text):
@@ -216,10 +345,14 @@ def gplinks(value):
 class Samba:
     """samba-tool, ldbsearch und ldbmodify im Container des DC."""
 
-    def __init__(self, conf, run=subprocess.run, exec_path=SAMBA_EXEC):
+    def __init__(self, conf, run=subprocess.run, exec_path=SAMBA_EXEC, sysvol=SYSVOL, work=WORK,
+                 work_in_container=WORK_IN_CONTAINER):
         self.conf = conf
         self.run = run
         self.exec_path = exec_path
+        self.sysvol = Path(sysvol)
+        self.work = Path(work)
+        self.work_in_container = work_in_container
 
     def call(self, tool, args, data=None, what=None, timeout=300):
         out = self.run([self.exec_path, tool, *args], input=data if data is not None else "",
@@ -248,10 +381,75 @@ class Samba:
         base = f"CN=Policies,CN=System,{self.conf['domain_dn']}"
         result = []
         for e in self.search(base, "one", "(objectClass=groupPolicyContainer)", "cn", "displayName",
-                             "adminDescription"):
+                             "adminDescription", "versionNumber", "gPCMachineExtensionNames"):
             result.append({"guid": first(e, "cn").upper(), "name": first(e, "displayName"),
-                           "mark": first(e, "adminDescription"), "dn": first(e, "dn")})
+                           "mark": first(e, "adminDescription"), "dn": first(e, "dn"),
+                           "version": first(e, "versionNumber", "0"),
+                           "machine_ext": first(e, "gPCMachineExtensionNames")})
         return result
+
+    def gpo_attrs(self, dn):
+        e = self.search(dn, "base", "(objectClass=*)", "versionNumber", "gPCMachineExtensionNames")
+        if not e:
+            raise GpoError(f"{dn} nicht gefunden")
+        return first(e[0], "versionNumber", "0"), first(e[0], "gPCMachineExtensionNames")
+
+    def sid(self, name):
+        """objectSid eines Kontos bzw. einer Gruppe (sAMAccountName)."""
+        e = self.search(self.conf["domain_dn"], "sub", f"(sAMAccountName={name})", "objectSid")
+        sid = first(e[0], "objectSid") if e else ""
+        if not sid.startswith("S-1-"):
+            raise GpoError(f"Konto bzw. Gruppe {name} nicht gefunden (SID)")
+        return sid
+
+    # SYSVOL: lesen auf dem Host, schreiben per smbclient über die Freigabe
+    def gpo_dir(self, guid):
+        return find_path(self.sysvol, (self.conf["realm"].lower(), "Policies", guid))
+
+    def read_file(self, guid, parts):
+        base = self.gpo_dir(guid)
+        path = find_path(base, parts) if base else None
+        return path.read_bytes() if path and path.is_file() else None
+
+    def smb(self, commands, what):
+        host = self.conf.get("ldap_url", "ldap://127.0.0.1").split("://", 1)[-1].split(":")[0] or "127.0.0.1"
+        out = self.call("smbclient", [f"//{host}/sysvol", "-A", self.conf["auth_file"], "-c", commands],
+                        what=what)
+        errors = [line for line in out.splitlines() if "NT_STATUS_" in line
+                  and "NT_STATUS_OBJECT_NAME_COLLISION" not in line]
+        if errors:
+            raise GpoError(f"{what}: {errors[0].strip()[-300:]}")
+
+    def put_file(self, guid, parts, data):
+        """Datei per smbclient in den Ordner der GPO (Verzeichnisse anlegen)."""
+        self.work.mkdir(parents=True, exist_ok=True)
+        self.work.chmod(0o755)
+        local = self.work / parts[-1]
+        local.write_bytes(data)
+        local.chmod(0o644)
+        base = "\\".join([self.conf["realm"].lower(), "Policies", guid])
+        commands = []
+        for i in range(1, len(parts)):
+            commands.append(f'mkdir "{base}\\' + "\\".join(parts[:i]) + '"')
+        commands.append(f'put "{self.work_in_container}/{parts[-1]}" "{base}\\' + "\\".join(parts) + '"')
+        try:
+            self.smb("; ".join(commands), f"{parts[-1]} nach {guid}")
+        finally:
+            local.unlink(missing_ok=True)
+
+    def delete_file(self, guid, parts):
+        base = "\\".join([self.conf["realm"].lower(), "Policies", guid])
+        self.smb(f'del "{base}\\' + "\\".join(parts) + '"', f"{parts[-1]} in {guid} löschen")
+
+    def bump_machine_version(self, guid, dn):
+        """Version der GPO erhöhen (GPT.INI und versionNumber), damit Clients neu anwenden."""
+        version, _ = self.gpo_attrs(dn)
+        current = (self.read_file(guid, ("GPT.INI",)) or b"").decode("utf-8", "replace")
+        m = re.search(r"^\s*Version\s*=\s*(\d+)", current, re.M | re.I)
+        new = next_version(version, m.group(1) if m else 0)
+        self.put_file(guid, ("GPT.INI",), gpt_ini(current, new).encode("utf-8"))
+        self.set_attr(dn, "versionNumber", str(new))
+        return new
 
     def links(self):
         e = self.search(self.conf["domain_dn"], "base", "(objectClass=*)", "gPLink")
@@ -265,7 +463,8 @@ class Samba:
         return m.group(1).upper() if m.lastindex else m.group(0).upper()
 
     def set_attr(self, dn, attr, value):
-        self.modify(f"dn: {dn}\nchangetype: modify\nreplace: {attr}\n{attr}: {value}\n", f"{attr} an {dn}")
+        line = f"{attr}: {value}\n" if value else ""
+        self.modify(f"dn: {dn}\nchangetype: modify\nreplace: {attr}\n{line}", f"{attr} an {dn}")
 
     def show(self, guid):
         return parse_show(self.tool("gpo", "show", guid, what=f"gpo show {guid}"))
@@ -350,6 +549,8 @@ def sync(definitions, samba, dry_run=False, log=print):
                         if stale:
                             samba.remove(guid, stale)
                 log(f"{name}: Inhalt {'würde ' if dry_run else ''}ersetzt ({len(definition['policies'])} Einträge)")
+            if sync_security(definition, gpo, samba, bool(managed), dry_run, log):
+                changed = True
             if guid not in links:
                 if not dry_run:
                     samba.setlink(guid)
@@ -375,6 +576,38 @@ def sync(definitions, samba, dry_run=False, log=print):
                 result["errors"].append(f"{g['name']}: {e}")
                 log(f"FEHLER {g['name']}: {e}")
     return result
+
+
+def sync_security(definition, gpo, samba, existed, dry_run, log):
+    """GptTmpl.inf der GPO an die Definition angleichen; True, wenn etwas geändert wurde."""
+    name, guid, dn = definition["name"], gpo["guid"], gpo["dn"]
+    security = definition.get("security")
+    wanted = render_security(security, samba.sid) if security else None
+    current = samba.read_file(guid, SECEDIT) if existed else None
+    changed = False
+    if wanted is not None and current != wanted:
+        if not dry_run:
+            samba.put_file(guid, SECEDIT, wanted)
+        changed = True
+        log(f"{name}: Sicherheitseinstellungen {'würden ' if dry_run else ''}geschrieben")
+    elif wanted is None and current is not None:
+        if not dry_run:
+            samba.delete_file(guid, SECEDIT)
+        changed = True
+        log(f"{name}: Sicherheitseinstellungen {'würden ' if dry_run else ''}entfernt")
+    if dry_run:
+        return changed
+    _, ext = samba.gpo_attrs(dn)
+    if security or SECURITY_CSE in (ext or "").upper():
+        want = wanted_extensions(definition)
+        if want != (ext or "").upper():
+            samba.set_attr(dn, "gPCMachineExtensionNames", want)
+            log(f"{name}: Client-Side-Extensions {want or '(keine)'}")
+            changed = True
+    if changed:
+        version = samba.bump_machine_version(guid, dn)
+        log(f"{name}: Version {version}")
+    return changed
 
 
 def read_conf(path=CONF):
