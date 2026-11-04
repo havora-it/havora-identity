@@ -601,3 +601,24 @@ def test_policy_error_mapping(monkeypatch):
         monkeypatch.setattr(d, "connect", lambda e=err: Db(e), raising=False)
         with pytest.raises(expected):
             d.set_password("CN=x,DC=y", "pw")
+
+
+def test_server_ends_on_sigterm(tmp_path):
+    # Im Container PID 1: ohne Handler bliebe SIGTERM wirkungslos und
+    # podman stop tötete nach 10 s mit SIGKILL (Exit 137, Unit „Failed“)
+    import signal
+    import subprocess
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps({"listen": "127.0.0.1:0", "start_url": "https://start.muster.de",
+                               "customer": "Muster", "locale": "de_DE", "links": [],
+                               "authelia": {"digits": 6, "period": 30}}))
+    env = dict(os.environ, HAVORA_INVITE_CONFIG=str(cfg), PYTHONPATH=str(LIB))
+    proc = subprocess.Popen([sys.executable, str(INVITE / "invite_server.py")], env=env,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        assert "started" in proc.stdout.readline()
+        proc.send_signal(signal.SIGTERM)
+        assert proc.wait(timeout=5) == 0
+    finally:
+        proc.kill()
+        proc.wait()

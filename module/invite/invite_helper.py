@@ -29,6 +29,7 @@ import datetime
 import json
 import os
 import secrets
+import signal
 import socket
 import socketserver
 import sqlite3
@@ -356,6 +357,11 @@ def housekeeping(helper):
             log("cleanup_failed", error=type(e).__name__)
 
 
+def stop(signum, frame):
+    """SIGTERM: serve_forever verlassen und mit 0 enden."""
+    raise SystemExit(0)
+
+
 def main():
     cfg = json.loads(CONFIG.read_text())
     helper = Helper(cfg)
@@ -367,7 +373,13 @@ def main():
     os.umask(old)
     threading.Thread(target=housekeeping, args=(helper,), daemon=True).start()
     log("helper_started", socket=str(SOCKET))
-    server.serve_forever()
+    # Läuft als PID 1 im Container: Ohne eigenen Handler ignoriert der Kernel
+    # SIGTERM, podman stop wartet 10 s und tötet mit SIGKILL (Exit 137)
+    signal.signal(signal.SIGTERM, stop)
+    try:
+        server.serve_forever()
+    finally:
+        server.server_close()
 
 
 if __name__ == "__main__":

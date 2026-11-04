@@ -1,3 +1,15 @@
+havora-identity (0.29.3) unstable; urgency=medium
+
+  * Einladungsseite und Helfer (invite_server.py, invite_helper.py) enden auf
+    SIGTERM sauber mit 0. Als PID 1 im Container ignorierten sie SIGTERM,
+    podman stop tötete nach 10 s mit SIGKILL (Exit 137, Unit „Failed“ bei
+    jedem Herunterfahren).
+  * havora-identity-samba: SuccessExitStatus=127. samba beendet sich auf
+    SIGTERM regulär mit exit(127) (source4/samba/server.c), die Unit stand
+    bei jedem Stopp auf „Failed“.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Wed, 04 Nov 2026 22:30:00 +0100
+
 havora-identity (0.29.2) unstable; urgency=medium
 
   * Erste Prüfung der ADMX-Vorlagen per havora apply (hooks.apply,
