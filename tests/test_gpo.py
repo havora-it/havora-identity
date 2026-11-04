@@ -5,8 +5,10 @@ import importlib.machinery
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 
+import jinja2
 import jsonschema
 import pytest
 
@@ -645,3 +647,21 @@ def test_sysvol_traversable():
     text = (ROOT / "module" / "quadlet" / "havora-identity-samba.container").read_text()
     service = text[text.index("[Service]"):]
     assert "ExecStartPre=chmod o+x %h/lib" in service
+
+
+def test_admx_erste_pruefung_per_apply(tmp_path):
+    """hooks.apply stößt die erste ADMX-Prüfung an, solange es kein Ergebnis gibt (sonst UNKNOWN bis zum Timer)."""
+    hook = META["hooks"]["apply"]
+    script = ROOT / "module" / hook["run"]
+    assert script.is_file() and os.access(script, os.X_OK)
+    assert "systemctl start --no-block havora-identity-admx.service" in script.read_text()
+    # Bedingung zeigt auf die Ergebnisdatei von scripts/admx
+    assert f"'{str(admx.STATE).removeprefix('/srv/hv/identity')}'" in hook["when"]
+    e = jinja2.Environment(undefined=jinja2.StrictUndefined)
+    e.globals.update(home=str(tmp_path), exists=lambda p: Path(p).exists())
+    when = e.compile_expression(hook["when"])
+    assert when()
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "lib" / "havora-admx.json").write_text("{}")
+    assert not when()
+    assert admx.status(tmp_path / "fehlt.json").startswith("3 ")

@@ -78,6 +78,13 @@ notices:
       (https://www.microsoft.com/download/details.aspx?id=108847). Erst dann
       kommen auch die Vorlagen für Firefox, Thunderbird und Brave dazu. Mit
       false verschwindet dieser Hinweis
+# Erste Prüfung der ADMX-Vorlagen gleich nach dem ersten apply anstoßen
+# (Dienst im Hintergrund), damit Identity_ADMX nicht bis zum Timer UNKNOWN
+# bleibt; danach Timer und Pfad-Unit (havora-core >= 0.44.0)
+hooks:
+  apply:
+    run: scripts/admx-first
+    when: "not exists(home ~ '/lib/havora-admx.json')"
 # Domain, Realm und NetBIOS-Name stehen mit der Provisionierung fest
 # (sam.ldb); eine Änderung in der Antwortdatei weisen validate und apply ab
 checks:
