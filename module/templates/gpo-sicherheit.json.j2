@@ -1,0 +1,30 @@
+{#- GPO „Havora Sicherheit“ (freehold-docs betrieb/dc-haertung.md Abschnitte
+    3 und 4, Entscheidung Thorsten 2026-11-04), Sicherheitsoptionen und
+    Benutzerrechte als GptTmpl.inf (scripts/gpo):
+    - Kerberos nur AES128/AES256 und künftige Typen (0x7FFFFFF8), passend zu
+      kdc supported enctypes des DC; kein RC4, kein DES
+    - LAN-Manager-Authentifizierungsebene 5: nur NTLMv2 senden, LM und NTLM
+      verweigern (Samba: ntlm auth = ntlmv2-only)
+    - NTLM nur überwachen, nicht blockieren: eingehend für alle Konten
+      (AuditReceivingNTLMTraffic 2), ausgehend alle (RestrictSendingNTLMTraffic 1);
+      Ereignisanzeige: Anwendungs- und Dienstprotokolle/Microsoft/Windows/NTLM
+    - Lokal anmelden verweigern für havora-service-accounts (Dienstkonten,
+      scripts/accounts)
+    Abschaltbar mit identity.gpo.security -#}
+{{ {
+  "name": "Havora Sicherheit",
+  "module": "identity",
+  "description": "Kerberos nur AES, nur NTLMv2, NTLM-Überwachung, keine lokale Anmeldung für Dienstkonten",
+  "policies": [],
+  "security": {
+    "registry_values": {
+      "MACHINE\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\Kerberos\\Parameters\\SupportedEncryptionTypes": "4,2147483640",
+      "MACHINE\\System\\CurrentControlSet\\Control\\Lsa\\LmCompatibilityLevel": "4,5",
+      "MACHINE\\System\\CurrentControlSet\\Control\\Lsa\\MSV1_0\\AuditReceivingNTLMTraffic": "4,2",
+      "MACHINE\\System\\CurrentControlSet\\Control\\Lsa\\MSV1_0\\RestrictSendingNTLMTraffic": "4,1",
+    },
+    "privilege_rights": {
+      "SeDenyInteractiveLogonRight": ["havora-service-accounts"],
+    },
+  },
+} | tojson(indent=1) }}

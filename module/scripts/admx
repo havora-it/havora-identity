@@ -1,24 +1,35 @@
 #!/usr/bin/python3
-"""havora-identity: ADMX-Vorlagen von Microsoft im Central Store (SYSVOL).
+"""havora-identity: ADMX-Vorlagen im Central Store (SYSVOL).
 
-Entscheidung Thorsten 2026-11-04: Die Administrativen Vorlagen für
-Windows 11 (ADMX/ADML) liegen aktuell in
+Die Administrativen Vorlagen (ADMX/ADML) liegen in
 <sysvol>/<realm>/Policies/PolicyDefinitions, damit die Gruppenrichtlinien-
 verwaltung (GPMC) auf jedem Admin-PC dieselben, aktuellen Vorlagen zeigt.
 
-Die Dateien von Microsoft sind weder im Repo noch im Paket (ob wir sie
-weitergeben dürfen, ist ungeklärt). Das Paket enthält nur Daten: je Version
-die offizielle Download-Adresse und die SHA-256-Prüfsumme
-(admx/sources.json). Der Server lädt die Datei selbst von Microsoft,
-prüft die Summe, entpackt sie mit msiextract (msitools aus Debian) und
-spielt die ADMX-Dateien und die Sprachen aus identity.admx.languages
-(Standard de-DE, en-US) per samba-tool gpo admxload über SMB in den
-Central Store (Rechte wie bei einer Installation von Hand).
+Quellen (admx/sources.json, Entscheidungen Thorsten 2026-11-04):
+- windows: Windows 11 von Microsoft (MSI). Nur mit Zustimmung zu den
+  Lizenzbedingungen von Microsoft (identity.admx.enabled: true); nicht
+  gesetzt oder false: aus.
+- firefox, thunderbird, brave: MPL-2.0 (Brave: Teile BSD-3-Clause aus
+  Chromium), ohne Zustimmungsfrage, Standard an. Sie kommen erst dazu, wenn
+  windows.admx im Central Store liegt (von hier oder von Hand): Gibt es den
+  Central Store, zeigt die GPMC nur noch dessen Vorlagen; ohne die von
+  Windows fehlten dem Admin alle Windows-Einstellungen.
 
-Ist die gewünschte Version schon installiert (Ergebnisdatei im Dataset
-identity/lib neben SYSVOL, plus Windows.admx im Central Store), tut es
-nichts. Läuft als root (havora-identity-admx.service: Timer täglich,
-nach jedem apply mit geänderter Einstellung).
+Die Dateien sind weder im Repo noch im Paket. Das Paket enthält nur Daten:
+je Version die offizielle Download-Adresse und die SHA-256-Prüfsumme. Der
+Server lädt selbst, prüft die Summe, entpackt (msi: msiextract aus msitools;
+zip: Python; files: einzelne Dateien) und spielt die ADMX-Dateien und die
+Sprachen aus identity.admx.languages (Standard de-DE, en-US) per
+samba-tool gpo admxload über SMB in den Central Store (Rechte wie bei einer
+Installation von Hand). Fehlt eine Sprache im Archiv (Thunderbird: nur
+en-US), kommt en-US in ihren Ordner, sonst meldete die GPMC fehlende
+Ressourcen.
+
+Ist der gewünschte Stand einer Quelle schon installiert (Ergebnisdatei im
+Dataset identity/lib neben SYSVOL, plus ihre ADMX-Datei im Central Store),
+tut es für sie nichts. Abgeschaltete Quellen bleiben im Central Store
+liegen. Läuft als root (havora-identity-admx.service: Timer täglich, nach
+jedem apply mit geänderter Einstellung).
 
 Aufruf: admx [sync|status] [--dry-run]
 """
@@ -31,6 +42,7 @@ import sys
 import tempfile
 import time
 import urllib.request
+import zipfile
 from pathlib import Path
 
 CONF = Path(os.environ.get("HAVORA_IDENTITY_GPO_CONF", "/etc/havora/identity-gpo.json"))
@@ -46,6 +58,10 @@ SAMBA_EXEC = os.environ.get("HAVORA_SAMBA_EXEC", "/usr/sbin/havora-samba-exec")
 MSIEXTRACT = os.environ.get("HAVORA_MSIEXTRACT", "msiextract")
 MAX_SIZE = 512 * 1024 * 1024
 USER_AGENT = "havora-identity (ADMX-Vorlagen)"
+# Reihenfolge: windows zuerst, die übrigen setzen windows.admx im Central Store voraus
+SOURCE_ORDER = ("windows", "firefox", "thunderbird", "brave")
+NAMES = {"windows": "Windows", "firefox": "Firefox", "thunderbird": "Thunderbird", "brave": "Brave"}
+FALLBACK_LANGUAGE = "en-US"
 
 
 class AdmxError(Exception):
@@ -60,27 +76,49 @@ def read_json(path, default=None):
 
 
 def wanted(conf, sources):
-    """(Quelle "windows", Version, Eintrag, Sprachen) laut Einstellung; None, wenn abgeschaltet."""
+    """({Quelle: (Version, Eintrag)} laut Einstellung, Sprachen, {Quelle: Grund, warum aus})."""
     admx = conf.get("admx") or {}
-    if not admx.get("enabled", True):
-        return None
-    windows = sources["windows"]
-    version = admx.get("windows") or "auto"
-    if version == "auto":
-        version = windows["default"]
-    if version not in windows["versions"]:
-        raise AdmxError(f"identity.admx.windows: Version {version} unbekannt (bekannt: "
-                        + ", ".join(sorted(windows["versions"])) + ")")
     languages = admx.get("languages") or ["de-DE", "en-US"]
-    return "windows", version, windows["versions"][version], languages
+    targets, off = {}, {}
+    for source in SOURCE_ORDER:
+        if source not in sources:
+            continue
+        if source == "windows":
+            consent = admx.get("enabled")
+            if consent is not True:
+                off[source] = ("Zustimmung fehlt (identity.admx.enabled nicht gesetzt)" if consent is None
+                               else "abgelehnt (identity.admx.enabled: false)")
+                continue
+            version = admx.get("windows") or "auto"
+        else:
+            if not admx.get(source, True):
+                off[source] = f"abgeschaltet (identity.admx.{source}: false)"
+                continue
+            version = "auto"
+        known = sources[source]["versions"]
+        if version == "auto":
+            version = sources[source]["default"]
+        if version not in known:
+            raise AdmxError(f"identity.admx.{source}: Version {version} unbekannt (bekannt: "
+                            + ", ".join(sorted(known)) + ")")
+        targets[source] = (version, known[version])
+    return targets, languages, off
 
 
-def installed(state, source, version, entry, languages, central):
+def entry_sha256(entry):
+    """Kennung eines Eintrags: SHA-256 der Datei bzw. aus den Summen aller Dateien (format files)."""
+    if entry.get("format") == "files":
+        joined = "".join(f"{f['path']}:{f['sha256']}\n" for f in entry["files"])
+        return hashlib.sha256(joined.encode()).hexdigest()
+    return entry["sha256"]
+
+
+def installed(state, source, version, entry, languages, central, admx_file):
     """Gewünschter Stand schon im Central Store?"""
     done = (state or {}).get(source) or {}
-    return (done.get("version") == version and done.get("sha256") == entry["sha256"]
-            and sorted(done.get("languages", [])) == sorted(languages)
-            and has_file(central, "windows.admx"))
+    return (done.get("version") == version and done.get("sha256") == entry_sha256(entry)
+            and sorted(done.get("languages", []) + done.get("missing_languages", [])) == sorted(languages)
+            and has_file(central, admx_file))
 
 
 def has_file(directory, name):
@@ -102,7 +140,8 @@ def sha256(path):
 def download(entry, target_dir, opener=urllib.request.urlopen):
     """Datei laden (nur die Adresse aus sources.json), Prüfsumme vergleichen; Pfad der Datei."""
     target_dir.mkdir(parents=True, exist_ok=True)
-    name = entry["sha256"] + "." + entry.get("format", "msi")
+    suffix = entry.get("format", "msi")
+    name = entry["sha256"] + "." + (suffix if suffix in ("msi", "zip") else "bin")
     final = target_dir / name
     if final.exists() and sha256(final) == entry["sha256"]:
         return final
@@ -127,8 +166,21 @@ def download(entry, target_dir, opener=urllib.request.urlopen):
 
 
 def extract(archive, fmt, dest, run=subprocess.run):
-    """Archiv entpacken (msi: msiextract aus msitools)."""
+    """Archiv entpacken (msi: msiextract aus msitools, zip: Python)."""
     dest.mkdir(parents=True, exist_ok=True)
+    if fmt == "zip":
+        try:
+            with zipfile.ZipFile(archive) as z:
+                if sum(i.file_size for i in z.infolist()) > MAX_SIZE:
+                    raise AdmxError(f"{archive.name}: entpackt größer als {MAX_SIZE >> 20} MiB")
+                for info in z.infolist():
+                    target = (dest / info.filename).resolve()
+                    if dest.resolve() not in target.parents and target != dest.resolve():
+                        raise AdmxError(f"{archive.name}: Pfad {info.filename} außerhalb des Archivs")
+                z.extractall(dest)
+        except zipfile.BadZipFile as e:
+            raise AdmxError(f"{archive.name}: kein ZIP ({e})")
+        return
     if fmt != "msi":
         raise AdmxError(f"Format {fmt} wird nicht unterstützt")
     out = run([MSIEXTRACT, "-C", str(dest), str(archive)], capture_output=True, text=True, timeout=600)
@@ -136,21 +188,39 @@ def extract(archive, fmt, dest, run=subprocess.run):
         raise AdmxError(f"msiextract: {(out.stderr or out.stdout).strip()[-300:]}")
 
 
+def fetch_files(entry, dest, opener=urllib.request.urlopen):
+    """Format files: jede Datei laden und prüfen, unter ihrem Pfad nach dest."""
+    for item in entry["files"]:
+        rel = Path(item["path"])
+        if rel.is_absolute() or ".." in rel.parts:
+            raise AdmxError(f"sources.json: Pfad {item['path']} nicht erlaubt")
+        got = download({"url": item["url"], "sha256": item["sha256"], "format": "bin"}, dest / "download",
+                       opener=opener)
+        (dest / rel).parent.mkdir(parents=True, exist_ok=True)
+        got.replace(dest / rel)
+    shutil.rmtree(dest / "download", ignore_errors=True)
+
+
 def find_policy_definitions(root):
-    """Verzeichnis PolicyDefinitions mit den meisten *.admx unterhalb von root."""
-    best, count = None, 0
-    for path in Path(root).rglob("*"):
-        if path.is_dir() and path.name.lower() == "policydefinitions":
-            n = len([p for p in path.iterdir() if p.suffix.lower() == ".admx"])
-            if n > count:
-                best, count = path, n
+    """Verzeichnis mit den ADMX-Dateien: PolicyDefinitions (Microsoft), sonst das mit den meisten *.admx."""
+    best, rank = None, (False, 0)
+    for path in [Path(root), *Path(root).rglob("*")]:
+        if path.is_dir():
+            n = len([p for p in path.iterdir() if p.is_file() and p.suffix.lower() == ".admx"])
+            candidate = (path.name.lower() == "policydefinitions" and n > 0, n)
+            if n and candidate > rank:
+                best, rank = path, candidate
     if best is None:
-        raise AdmxError("kein Verzeichnis PolicyDefinitions mit ADMX-Dateien im Archiv")
+        raise AdmxError("keine ADMX-Dateien im Archiv")
     return best
 
 
-def stage(policy_definitions, languages, dest):
-    """ADMX-Dateien und die gewünschten Sprachen nach dest; (Anzahl ADMX, vorhandene Sprachen, fehlende)."""
+def stage(policy_definitions, languages, dest, central=None):
+    """ADMX-Dateien und die gewünschten Sprachen nach dest; (Anzahl ADMX, vorhandene Sprachen, fehlende).
+
+    Fehlt eine Sprache, kommt en-US in ihren Ordner (zählt als fehlend), aber
+    keine Datei, die es dort im Central Store schon gibt (z. B. die deutsche
+    mozilla.adml von Firefox, wenn Thunderbird nur en-US liefert)."""
     if dest.exists():
         shutil.rmtree(dest)
     dest.mkdir(parents=True)
@@ -161,17 +231,23 @@ def stage(policy_definitions, languages, dest):
     found, missing = [], []
     for lang in languages:
         src = dirs.get(lang.lower())
+        keep = set()
         if src is None:
             missing.append(lang)
-            continue
+            src = dirs.get(FALLBACK_LANGUAGE.lower())
+            if src is None:
+                continue
+            if central is not None and (Path(central) / lang).is_dir():
+                keep = {p.name.lower() for p in (Path(central) / lang).iterdir()}
         # Microsoft liefert die Ordner klein geschrieben (de-de, nur en-US
         # nicht); SYSVOL ist auf Linux groß/klein-sensitiv: übliche
         # Schreibweise wie in der Einstellung (de-DE)
         (dest / lang).mkdir()
         for p in src.iterdir():
-            if p.is_file() and p.suffix.lower() == ".adml":
+            if p.is_file() and p.suffix.lower() == ".adml" and p.name.lower() not in keep:
                 shutil.copyfile(p, dest / lang / p.name)
-        found.append(lang)
+        if lang not in missing:
+            found.append(lang)
     # Der Container des DC (anderer Nutzer) muss lesen können
     for p in [dest, *dest.rglob("*")]:
         p.chmod(0o755 if p.is_dir() else 0o644)
@@ -195,52 +271,69 @@ def save_state(state, path=STATE):
     tmp.replace(path)
 
 
+def install(conf, source, version, entry, languages, work, run, opener, log, central=None):
+    """Eine Quelle laden, prüfen, entpacken und in den Central Store spielen; Zustand der Quelle."""
+    fmt = entry.get("format", "msi")
+    log(f"{NAMES[source]} {version}: lade " + (entry["url"] if fmt != "files" else
+                                               f"{len(entry['files'])} Dateien ({entry['files'][0]['url']} …)"))
+    archive = None
+    with tempfile.TemporaryDirectory(dir=work, prefix="extract-") as tmp:
+        if fmt == "files":
+            fetch_files(entry, Path(tmp), opener=opener)
+        else:
+            archive = download(entry, work / "download", opener=opener)
+            extract(archive, fmt, Path(tmp), run=run)
+        pd = find_policy_definitions(tmp)
+        n, found, missing = stage(pd, languages, work / "stage", central)
+    if missing:
+        log(f"{NAMES[source]}: Sprachen nicht im Archiv: {', '.join(missing)} (dafür {FALLBACK_LANGUAGE})")
+    log(f"{NAMES[source]}: {n} ADMX-Dateien, Sprachen {', '.join(found) or 'keine'}: samba-tool gpo admxload")
+    admxload(conf, f"{WORK_IN_CONTAINER}/stage", run=run)
+    shutil.rmtree(work / "stage", ignore_errors=True)
+    if archive is not None:
+        archive.unlink(missing_ok=True)
+    return {"version": version, "sha256": entry_sha256(entry), "languages": found, "admx": n,
+            "missing_languages": missing, "time": int(time.time())}
+
+
 def sync(conf, sources, dry_run=False, run=subprocess.run, opener=urllib.request.urlopen, log=print,
          state_path=STATE, work=WORK, sysvol=SYSVOL):
-    target = wanted(conf, sources)
+    targets, languages, off = wanted(conf, sources)
     state = read_json(state_path, {}) or {}
-    if target is None:
-        log("ADMX-Vorlagen abgeschaltet (identity.admx.enabled: false), Central Store bleibt unverändert")
-        state["wanted"] = None
-        if not dry_run:
-            save_state(state, state_path)
-        return 0
-    source, version, entry, languages = target
     central = Path(sysvol) / conf["realm"].lower() / "Policies" / "PolicyDefinitions"
-    state["wanted"] = {"source": source, "version": version, "sha256": entry["sha256"], "languages": languages}
-    if installed(state, source, version, entry, languages, central):
-        log(f"ADMX-Vorlagen Windows {version} ({', '.join(languages)}) schon im Central Store")
-        state.pop("error", None)
-        if not dry_run:
-            save_state(state, state_path)
-        return 0
-    if dry_run:
-        log(f"würde ADMX-Vorlagen Windows {version} von {entry['url']} installieren")
-        return 0
-    try:
-        log(f"lade {entry['url']}")
-        archive = download(entry, work / "download", opener=opener)
-        with tempfile.TemporaryDirectory(dir=work, prefix="extract-") as tmp:
-            extract(archive, entry.get("format", "msi"), Path(tmp), run=run)
-            pd = find_policy_definitions(tmp)
-            n, found, missing = stage(pd, languages, work / "stage")
-        if missing:
-            log(f"Sprachen nicht im Archiv: {', '.join(missing)}")
-        log(f"{n} ADMX-Dateien, Sprachen {', '.join(found) or 'keine'}: samba-tool gpo admxload")
-        admxload(conf, f"{WORK_IN_CONTAINER}/stage", run=run)
-        shutil.rmtree(work / "stage", ignore_errors=True)
-        archive.unlink(missing_ok=True)
-        state[source] = {"version": version, "sha256": entry["sha256"], "languages": found, "admx": n,
-                         "missing_languages": missing, "time": int(time.time())}
-        state.pop("error", None)
+    state["wanted"] = {source: {"version": version, "sha256": entry_sha256(entry), "languages": languages}
+                       for source, (version, entry) in targets.items()}
+    state["off"] = off
+    errors = {}
+    waiting = []
+    for source, (version, entry) in targets.items():
+        admx_file = sources[source].get("admx", f"{source}.admx")
+        if installed(state, source, version, entry, languages, central, admx_file):
+            log(f"{NAMES[source]} {version} ({', '.join(languages)}) schon im Central Store")
+            continue
+        if source != "windows" and not has_file(central, "windows.admx"):
+            waiting.append(source)
+            log(f"{NAMES[source]}: wartet auf die Windows-Vorlagen im Central Store")
+            continue
+        if dry_run:
+            log(f"würde {NAMES[source]} {version} installieren")
+            continue
+        try:
+            state[source] = install(conf, source, version, entry, languages, work, run, opener, log, central)
+            log(f"{NAMES[source]} {version} im Central Store installiert")
+        except (AdmxError, OSError, subprocess.TimeoutExpired) as e:
+            errors[source] = {"text": str(e), "time": int(time.time())}
+            log(f"FEHLER {NAMES[source]}: {e}")
+        finally:
+            shutil.rmtree(work / "stage", ignore_errors=True)
+    if not targets:
+        log("keine ADMX-Vorlagen gewünscht, Central Store bleibt unverändert")
+    state["waiting"] = waiting
+    state["errors"] = errors
+    state.pop("error", None)
+    if not dry_run:
         save_state(state, state_path)
-        log(f"ADMX-Vorlagen Windows {version} im Central Store installiert")
-        return 0
-    except (AdmxError, OSError, subprocess.TimeoutExpired) as e:
-        state["error"] = {"text": str(e), "time": int(time.time())}
-        save_state(state, state_path)
-        log(f"FEHLER ADMX-Vorlagen: {e}")
-        return 1
+    return 1 if errors else 0
 
 
 def status(path=STATE):
@@ -248,19 +341,35 @@ def status(path=STATE):
     state = read_json(path)
     if state is None:
         return f"3 {service} - noch nicht geprüft (havora-identity-admx.service)"
-    want = state.get("wanted")
-    if want is None:
-        return f"0 {service} - abgeschaltet (identity.admx.enabled: false)"
-    done = state.get(want["source"]) or {}
-    current = done.get("version") == want["version"] and done.get("sha256") == want["sha256"]
-    have = f"installiert: Windows {done['version']}" if done else "noch keine installiert"
-    if state.get("error"):
-        return f"1 {service} - Fehler beim Installieren von Windows {want['version']}: {state['error']['text']} ({have})"
-    if not current:
-        return f"1 {service} - Windows {want['version']} noch nicht installiert ({have}, havora-identity-admx.service)"
-    extra = f"; Sprachen fehlen im Archiv: {', '.join(done['missing_languages'])}" if done.get("missing_languages") else ""
-    return (f"0 {service} - ADMX-Vorlagen Windows {done['version']} im Central Store "
-            f"({done.get('admx', '?')} Dateien, {', '.join(done.get('languages', []))}){extra}")
+    want = state.get("wanted") or {}
+    if isinstance(want.get("source"), str):
+        # Ergebnis von havora-identity 0.28 (nur Windows)
+        want = {want["source"]: want}
+    problems, done_text, notes = [], [], []
+    for source in SOURCE_ORDER:
+        if source not in want:
+            continue
+        w, done = want[source], state.get(source) or {}
+        name = NAMES.get(source, source)
+        current = done.get("version") == w["version"] and done.get("sha256") == w["sha256"]
+        error = (state.get("errors") or {}).get(source)
+        if error:
+            problems.append(f"{name} {w['version']}: {error['text']}")
+        elif source in (state.get("waiting") or []):
+            notes.append(f"{name} wartet auf die Windows-Vorlagen")
+        elif not current:
+            problems.append(f"{name} {w['version']} noch nicht installiert (havora-identity-admx.service)")
+        else:
+            missing = done.get("missing_languages") or []
+            done_text.append(f"{name} {done['version']}" + (f" (ohne {', '.join(missing)})" if missing else ""))
+    windows_off = (state.get("off") or {}).get("windows")
+    if windows_off:
+        notes.append(f"Windows: {windows_off}")
+    text = "; ".join(([f"im Central Store: {', '.join(done_text)}"] if done_text else []) + notes) or \
+        "keine ADMX-Vorlagen gewünscht"
+    if problems:
+        return f"1 {service} - " + "; ".join(problems) + f" ({text})"
+    return f"0 {service} - {text}"
 
 
 def main(argv):

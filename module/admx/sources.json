@@ -1,5 +1,5 @@
 {
- "_comment": "Nur Daten: offizielle Download-Adressen von Microsoft und SHA-256 je Version. Die Dateien selbst liefert havora nicht aus (Weitergabe ungeklärt); der Server lädt sie selbst (scripts/admx). Neue Version: Seite und Direkt-URL aus dem HTML der Detailseite, Datei laden, sha256sum, Eintrag ergänzen, default anheben.",
+ "_comment": "Nur Daten: offizielle Download-Adressen und SHA-256 je Version. Die Dateien selbst liefert havora nicht aus; der Server lädt sie selbst (scripts/admx). Neue Version: Datei laden, sha256sum, Eintrag ergänzen, default anheben (README, Abschnitt ADMX-Vorlagen).",
  "windows": {
   "description": "Administrative Templates (.admx) for Windows 11",
   "default": "26H2",
@@ -28,13 +28,101 @@
     "format": "msi",
     "date": "2024-09-30"
    }
+  },
+  "consent": true,
+  "license": "Microsoft-Lizenzbedingungen (EULA im MSI), Zustimmung: identity.admx.enabled",
+  "admx": "windows.admx"
+ },
+ "firefox": {
+  "description": "Mozilla Firefox policy templates",
+  "license": "MPL-2.0",
+  "page": "https://github.com/mozilla/policy-templates/releases",
+  "admx": "firefox.admx",
+  "default": "8.4",
+  "versions": {
+   "8.4": {
+    "url": "https://github.com/mozilla/policy-templates/releases/download/v8.4/policy_templates_v8.4.zip",
+    "sha256": "287fb7d5ae5100f0a24c0ec8e025b3dd80a24c001ad7b5c3a91cc2c4616d58ea",
+    "size": 188498,
+    "format": "zip",
+    "date": "2026-10-13"
+   }
+  }
+ },
+ "thunderbird": {
+  "description": "Mozilla Thunderbird policy templates (Release-Zweig; mozilla.admx unverändert von Mozilla)",
+  "license": "MPL-2.0",
+  "page": "https://github.com/thunderbird/policy-templates/tree/master/docs/policies/release/admx",
+  "admx": "thunderbird.admx",
+  "default": "159",
+  "versions": {
+   "159": {
+    "format": "files",
+    "commit": "3a2d2f7c263ea9b7f158d8d9bc4cb72356a4502a",
+    "date": "2026-10-28",
+    "files": [
+     {
+      "path": "thunderbird.admx",
+      "url": "https://raw.githubusercontent.com/thunderbird/policy-templates/3a2d2f7c263ea9b7f158d8d9bc4cb72356a4502a/docs/policies/release/admx/thunderbird.admx",
+      "sha256": "fcc6ba7becfe7427b7c380a47fba69e6808e5a8995b7c5d9a86ae40bfd0b1916",
+      "size": 72557
+     },
+     {
+      "path": "mozilla.admx",
+      "url": "https://raw.githubusercontent.com/thunderbird/policy-templates/3a2d2f7c263ea9b7f158d8d9bc4cb72356a4502a/docs/policies/release/admx/mozilla.admx",
+      "sha256": "c1a07a146e6373deb42ddcd6958a8a178f1f748f3fe0474677546c562cf554e2",
+      "size": 417
+     },
+     {
+      "path": "en-US/thunderbird.adml",
+      "url": "https://raw.githubusercontent.com/thunderbird/policy-templates/3a2d2f7c263ea9b7f158d8d9bc4cb72356a4502a/docs/policies/release/admx/en-US/thunderbird.adml",
+      "sha256": "82731943f2ced1ddb4c96972e170abde13e7bacae8305028330b0bab0ec92bf8",
+      "size": 79917
+     },
+     {
+      "path": "en-US/mozilla.adml",
+      "url": "https://raw.githubusercontent.com/thunderbird/policy-templates/3a2d2f7c263ea9b7f158d8d9bc4cb72356a4502a/docs/policies/release/admx/en-US/mozilla.adml",
+      "sha256": "cf5dd71f00b574aa99937eec9e72819344f4280550ce17923f88f1820be78ac6",
+      "size": 334
+     }
+    ]
+   }
+  }
+ },
+ "brave": {
+  "description": "Brave Browser policy templates (policy_templates.zip der Release-Version)",
+  "license": "MPL-2.0 (Brave), BSD-3-Clause (Chromium)",
+  "page": "https://github.com/brave/brave-browser/releases",
+  "admx": "brave.admx",
+  "default": "1.98.63",
+  "versions": {
+   "1.98.63": {
+    "url": "https://github.com/brave/brave-browser/releases/download/v1.98.63/policy_templates.zip",
+    "sha256": "72fb8d23457d4c6012bcb70f2c3a7dd1405e20395ad55841807d1db70ac4b037",
+    "size": 6493535,
+    "format": "zip",
+    "date": "2026-10-30"
+   }
   }
  },
  "prepared": {
-  "_comment": "Vorbereitet, nicht aktiv (scripts/admx nutzt nur windows). Gleiches Muster: offizielle Quelle, Prüfung, Entpacken mit Debian-Werkzeugen.",
-  "office": {"page": "https://www.microsoft.com/download/details.aspx?id=49030", "format": "exe (CAB, cabextract/7z, flach, Sprachen nur über Dateiendung .adml0…)", "url": "https://download.microsoft.com/download/cd208613-5ca8-445f-9855-5081666d124e/admintemplates_x64_5568_1000_en-us.exe", "sha256": "a775828c86808bed55343c4738bed9458825d6fb7fa1948c2726e0b38dc45cfa"},
-  "edge": {"page": "https://www.microsoft.com/edge/business/download", "api": "https://edgeupdates.microsoft.com/api/products?view=enterprise", "format": "cab (cabextract) mit zip (unzip), windows/admx, de-DE enthalten", "note": "API liefert Location und SHA-256 je Version (Produkt Policy); Version passend zur Stable-Major wählen"},
-  "chrome": {"url": "https://dl.google.com/dl/edgedl/chrome/policy/policy_templates.zip", "format": "zip (unzip), windows/admx, de-DE enthalten", "note": "nur latest-URL ohne Version, SHA-256 ändert sich laufend"},
-  "firefox": {"page": "https://github.com/mozilla/policy-templates/releases", "format": "zip (unzip)", "license": "MPL-2.0", "note": "Version im Dateinamen (policy_templates_v<x>.zip), latest über die GitHub-API"}
+  "_comment": "Vorbereitet, nicht aktiv (scripts/admx nutzt nur die Quellen oben). Gleiches Muster: offizielle Quelle, Prüfung, Entpacken mit Debian-Werkzeugen.",
+  "office": {
+   "page": "https://www.microsoft.com/download/details.aspx?id=49030",
+   "format": "exe (CAB, cabextract/7z, flach, Sprachen nur über Dateiendung .adml0…)",
+   "url": "https://download.microsoft.com/download/cd208613-5ca8-445f-9855-5081666d124e/admintemplates_x64_5568_1000_en-us.exe",
+   "sha256": "a775828c86808bed55343c4738bed9458825d6fb7fa1948c2726e0b38dc45cfa"
+  },
+  "edge": {
+   "page": "https://www.microsoft.com/edge/business/download",
+   "api": "https://edgeupdates.microsoft.com/api/products?view=enterprise",
+   "format": "cab (cabextract) mit zip (unzip), windows/admx, de-DE enthalten",
+   "note": "API liefert Location und SHA-256 je Version (Produkt Policy); Version passend zur Stable-Major wählen"
+  },
+  "chrome": {
+   "url": "https://dl.google.com/dl/edgedl/chrome/policy/policy_templates.zip",
+   "format": "zip (unzip), windows/admx, de-DE enthalten",
+   "note": "nur latest-URL ohne Version, SHA-256 ändert sich laufend"
+  }
  }
 }
