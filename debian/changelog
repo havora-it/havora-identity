@@ -1,3 +1,15 @@
+havora-identity (0.30.0) unstable; urgency=medium
+
+  * Für havora secret rotate und havora module purge (havora-core 0.50.0,
+    Entscheidung Thorsten 2026-11-04): Secrets eingestuft (Dienstkonten,
+    Sitzungs- und JWT-Schlüssel rotate: restart; samba_admin rotate: hook;
+    authelia_storage, authelia_oidc_hmac und authelia_oidc_jwk nie, mit
+    Begründung). bin/hooks: rotate setzt das Passwort von Administrator,
+    release löscht die AD-Konten eines entfernten Moduls (havora-ldap-*,
+    ad_accounts, Platzhalter). Braucht havora-core >= 0.50.0.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Thu, 05 Nov 2026 04:00:00 +0100
+
 havora-identity (0.29.3) unstable; urgency=medium
 
   * Einladungsseite und Helfer (invite_server.py, invite_helper.py) enden auf

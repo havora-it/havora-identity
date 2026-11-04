@@ -83,7 +83,7 @@ def test_gpo_conf_and_auth():
     assert entry["mode"] == "0600" and entry["dest"] == "{{ home }}/etc/havora-gpo.auth"
     assert "GPO_PASSWORD=geheim-gpo_admin" in render("accounts.env.j2", config())
     assert "havora-gpo" in META["ad_accounts"]
-    assert {"name": "gpo_admin", "type": "password"} in META["secrets"]
+    assert {"name": "gpo_admin", "type": "password", "rotate": "restart"} in META["secrets"]
 
 
 def test_sicherheit_definition():
