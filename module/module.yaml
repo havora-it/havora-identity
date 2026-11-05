@@ -31,21 +31,25 @@ requires: [host, proxy]
 # übersteuerbar mit domain.hostnames
 hostnames: [sso, admin, start]
 secrets:
-  - {name: samba_admin, type: password}
+  # Administrator im AD; havora secret rotate setzt es per bin/hooks um
+  - {name: samba_admin, type: password, rotate: hook}
   # Dienstkonto havora-authelia im AD (LDAP: lesen, Kennwort normaler Nutzer
   # zurücksetzen, scripts/reset-acl)
-  - {name: authelia_ldap, type: password}
+  - {name: authelia_ldap, type: password, rotate: restart}
   # Dienstkonto havora-invite (nur Einladungen: Kennwort normaler Nutzer
   # zurücksetzen, scripts/reset-acl), nur im Helfer der Willkommensseite
-  - {name: invite_ldap, type: password}
+  - {name: invite_ldap, type: password, rotate: restart}
   # Dienstkonto havora-gpo (Domain Admins): verwaltete GPOs und ADMX-Vorlagen
   # im Central Store (scripts/gpo, scripts/admx über samba-tool im Container)
-  - {name: gpo_admin, type: password}
-  - {name: authelia_jwt, type: token}
-  - {name: authelia_session, type: token}
-  - {name: authelia_storage, type: token}
-  - {name: authelia_oidc_hmac, type: token}
-  - {name: authelia_oidc_jwk, type: rsa, bits: 2048}
+  - {name: gpo_admin, type: password, rotate: restart}
+  # rotate (havora-core >= 0.49.0): Dienstkonten setzt scripts/accounts beim
+  # Start von Authelia neu; Sitzungs- und JWT-Schlüssel: alle Nutzer bzw.
+  # offene Links zum Zurücksetzen werden ungültig
+  - {name: authelia_jwt, type: token, rotate: restart}
+  - {name: authelia_session, type: token, rotate: restart}
+  - {name: authelia_storage, type: token, rotate_note: "verschlüsselt die Authelia-Datenbank (TOTP, WebAuthn): Wechsel nur mit authelia storage encryption change-key"}
+  - {name: authelia_oidc_hmac, type: token, rotate_note: "signiert ausgegebene OIDC-Token: Wechsel meldet alle Apps ab"}
+  - {name: authelia_oidc_jwk, type: rsa, bits: 2048, rotate_note: "Signierschlüssel der ID-Token (JWKS): Wechsel nur mit Übergang"}
 # Legt die Nutzer der Antwortdatei (users) im AD an; havora erzeugt je
 # Nutzer das Secret user_<name> mit dem Erstpasswort (havora-core >= 0.15.0)
 user_passwords: true
@@ -81,7 +85,11 @@ notices:
 # Erste Prüfung der ADMX-Vorlagen gleich nach dem ersten apply anstoßen
 # (Dienst im Hintergrund), damit Identity_ADMX nicht bis zum Timer UNKNOWN
 # bleibt; danach Timer und Pfad-Unit (havora-core >= 0.44.0)
+# rotate (samba_admin) und release (Konten eines mit havora module purge
+# entfernten Moduls löschen): havora-core >= 0.50.0
 hooks:
+  rotate: bin/hooks
+  release: bin/hooks
   apply:
     run: scripts/admx-first
     when: "not exists(home ~ '/lib/havora-admx.json')"

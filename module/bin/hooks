@@ -1,0 +1,87 @@
+#!/usr/bin/python3
+"""Hooks von havora-identity (havora-core >= 0.50.0).
+
+rotate (havora secret rotate, Secret samba_admin, rotate: hook): setzt das
+  Passwort von Administrator im AD (prepare: neu, rollback: alt; commit:
+  nichts). samba-tool läuft im Container (havora-samba-exec), das Passwort
+  geht über stdin. Die Dienstkonten havora-authelia, havora-invite,
+  havora-gpo und havora-ldap-* brauchen keinen Hook (rotate: restart bzw.
+  Verbindungs-Secret): scripts/accounts setzt ihr Passwort beim Start von
+  Authelia, sobald es sich ändert.
+release (havora module purge eines anderen Moduls): löscht dessen Konten
+  im AD: LDAP-Lesekonten (havora-ldap-*), Dienstkonten (ad_accounts) und die
+  Platzhalter für seine lokalen Konten (reserved_accounts, SMTP-Konto,
+  Chat-Bot), nur Namen mit Präfix havora-. samba-tool auf sam.ldb (im
+  Container, Systemkontext) prüft den Löschschutz der Platzhalter nicht.
+  Den OIDC-Client entfernt havora apply aus der Konfiguration von Authelia.
+  Läuft der DC nicht: Exit 75 (havora-core holt es nach).
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+
+EXEC = os.environ.get("HAVORA_SAMBA_EXEC", "/usr/sbin/havora-samba-exec")
+LATER = 75
+NAME = re.compile(r"havora-[a-z0-9][a-z0-9.-]{0,40}")
+
+
+def samba(*args, data=None):
+    return subprocess.run([EXEC, *args], input=data, capture_output=True, text=True, cwd="/")
+
+
+def running():
+    return samba("samba-tool", "user", "show", "Administrator").returncode == 0
+
+
+def rotate(data):
+    phase = os.environ.get("HAVORA_PHASE")
+    if data["secret"] != "samba_admin" or phase == "commit":
+        return
+    if phase not in ("prepare", "rollback"):
+        raise SystemExit(f"unbekannte Phase {phase}")
+    target = data["new"] if phase == "prepare" else data["old"]
+    run = samba("samba-tool", "user", "setpassword", "Administrator", data=f"{target}\n{target}\n")
+    if run.returncode != 0:
+        raise SystemExit(f"Passwort von Administrator nicht gesetzt: {(run.stderr or run.stdout).strip()}")
+    print(f"Passwort von Administrator gesetzt ({phase})")
+
+
+def accounts(data):
+    names = list(data.get("ldap_accounts", [])) + list(data.get("ad_accounts", []))
+    names += list(data.get("reserved_accounts", []))
+    names += [n for n in (data.get("smtp"), data.get("chat_bot")) if n]
+    return [n for n in dict.fromkeys(names) if NAME.fullmatch(n)]
+
+
+def release(data):
+    names = accounts(data)
+    if not names:
+        return
+    if not running():
+        print("Samba AD DC läuft nicht, später erneut")
+        sys.exit(LATER)
+    for name in names:
+        found = samba("samba-tool", "user", "show", name)
+        if found.returncode != 0:
+            continue
+        run = samba("samba-tool", "user", "delete", name)
+        if run.returncode != 0:
+            raise SystemExit(f"Konto {name} nicht gelöscht: {(run.stderr or run.stdout).strip()}")
+        print(f"Konto {name} gelöscht (Modul {data['module']})")
+
+
+def main():
+    hook = os.environ.get("HAVORA_HOOK")
+    data = json.loads(sys.stdin.readline())
+    if hook == "rotate":
+        rotate(data)
+    elif hook == "release":
+        release(data)
+    else:
+        raise SystemExit(f"unbekannter Hook {hook}")
+
+
+if __name__ == "__main__":
+    main()

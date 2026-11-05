@@ -790,7 +790,7 @@ def test_invite_quadlet_and_config():
     for name in ("havora-identity-invite.container", "havora-identity-invite-helper.container"):
         q = next(e for e in META["quadlets"] if e["file"] == name)
         assert condition(q["when"], CONFIG) and not condition(q["when"], off)
-    assert "start" in META["hostnames"] and {"name": "invite_ldap", "type": "password"} in META["secrets"]
+    assert "start" in META["hostnames"] and {"name": "invite_ldap", "type": "password", "rotate": "restart"} in META["secrets"]
 
 
 def test_invite_route_without_token_in_log():

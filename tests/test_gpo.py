@@ -83,7 +83,7 @@ def test_gpo_conf_and_auth():
     assert entry["mode"] == "0600" and entry["dest"] == "{{ home }}/etc/havora-gpo.auth"
     assert "GPO_PASSWORD=geheim-gpo_admin" in render("accounts.env.j2", config())
     assert "havora-gpo" in META["ad_accounts"]
-    assert {"name": "gpo_admin", "type": "password"} in META["secrets"]
+    assert {"name": "gpo_admin", "type": "password", "rotate": "restart"} in META["secrets"]
 
 
 def test_sicherheit_definition():
@@ -665,3 +665,22 @@ def test_admx_erste_pruefung_per_apply(tmp_path):
     (tmp_path / "lib" / "havora-admx.json").write_text("{}")
     assert not when()
     assert admx.status(tmp_path / "fehlt.json").startswith("3 ")
+
+
+def test_admx_main_waits_for_samba_cache(tmp_path, monkeypatch, capsys):
+    """VM-Test 2026-11-05: admx lief vor dem Provisioning und legte cache/ als root an;
+    smbd scheiterte danach (failed to setup profiling). Ohne cache/ nichts anlegen."""
+    conf = tmp_path / "gpo.json"
+    conf.write_text("{}")
+    sources = tmp_path / "sources.json"
+    sources.write_text("{}")
+    monkeypatch.setattr(admx, "CONF", conf)
+    monkeypatch.setattr(admx, "SOURCES", sources)
+    monkeypatch.setattr(admx, "WORK", tmp_path / "cache" / "havora-admx")
+    monkeypatch.setattr(admx, "sync", lambda *a, **kw: 0)
+    assert admx.main(["admx", "sync"]) == 0
+    assert not (tmp_path / "cache").exists()
+    assert "Samba noch nicht eingerichtet" in capsys.readouterr().out
+    (tmp_path / "cache").mkdir()
+    assert admx.main(["admx", "sync"]) == 0
+    assert (tmp_path / "cache" / "havora-admx").is_dir()
