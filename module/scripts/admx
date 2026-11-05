@@ -389,7 +389,12 @@ def main(argv):
         sources = read_json(SOURCES)
         if sources is None:
             raise AdmxError(f"{SOURCES} fehlt")
-        WORK.mkdir(parents=True, exist_ok=True)
+        if not WORK.parent.is_dir():
+            # Vor der ersten Einrichtung von Samba: cache/ legt das Provisioning als
+            # hv-identity an. Als root angelegt, scheitert smbd daran (VM-Test 2026-11-05)
+            print(f"{WORK.parent} fehlt (Samba noch nicht eingerichtet), nichts zu tun")
+            return 0
+        WORK.mkdir(exist_ok=True)
         return sync(conf, sources, dry_run="--dry-run" in argv)
     except AdmxError as e:
         print(f"FEHLER {e}", file=sys.stderr)

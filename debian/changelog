@@ -7,6 +7,9 @@ havora-identity (0.30.0) unstable; urgency=medium
     Begründung). bin/hooks: rotate setzt das Passwort von Administrator,
     release löscht die AD-Konten eines entfernten Moduls (havora-ldap-*,
     ad_accounts, Platzhalter). Braucht havora-core >= 0.50.0.
+  * scripts/admx: vor dem Samba-Provisioning nichts anlegen. Lief der
+    Dienst zuerst, gehörte cache/ root und smbd scheiterte beim Start
+    (failed to setup profiling; Gesamt-E2E 2026-11-05).
 
  -- Thorsten Spille <thorsten.spille@gmail.com>  Thu, 05 Nov 2026 04:00:00 +0100
 
