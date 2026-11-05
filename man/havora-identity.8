@@ -1,4 +1,4 @@
-.TH HAVORA-IDENTITY 8 2026-11-01 "havora-identity" "Havora Workspace"
+.TH HAVORA-IDENTITY 8 2026-11-05 "havora-identity" "Havora Workspace"
 .SH NAME
 havora-identity \- Werkzeuge des Verzeichnisdienstes von Havora Workspace
 .SH ÜBERSICHT
@@ -26,6 +26,7 @@ havora-identity \- Werkzeuge des Verzeichnisdienstes von Havora Workspace
 .IR datei ]
 .RB [ \-\-regenerate " [" \-\-yes ]]
 .RB [ \-\-allow\-zfs ]
+.RB [ \-\-offer | \-\-no\-offer ]
 .RB [ \-\-logo
 .IR png ]
 .IR name ...
@@ -102,7 +103,13 @@ Das PDF geht nach stdout (nicht ins Terminal) oder mit
 .B \-o
 in eine neue Datei (0600), nicht auf ZFS (außer mit \fB\-\-allow\-zfs\fR).
 .B \-\-all
-nimmt alle Nutzer der Antwortdatei. Beispiel vom Arbeitsplatz:
+nimmt alle Nutzer der Antwortdatei. Liegt die Datei direkt in
+\fI/dev/shm\fR, fragt der Befehl im Terminal, ob er sie zum Herunterladen
+ohne SSH anbieten soll: \fBhavora-proxy download offer\fR (havora-proxy ab
+0.16.0) zeigt einen Einmal-Link unter admin.<domain> mit Code und QR-Code;
+\fB\-\-offer\fR bzw. \fB\-\-no\-offer\fR entscheidet ohne Frage. Sonst
+nennt er den scp-Befehl mit dem echten Nutzer und der Adresse des Servers.
+Beispiel vom Arbeitsplatz:
 .B ssh root@server havora-identity user sheet anna.muster > anna.pdf
 .PP
 Nur root. Passwörter und TOTP-Schlüssel stehen nur auf der Standardausgabe bzw. im PDF, nie im Journal.
