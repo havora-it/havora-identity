@@ -638,7 +638,7 @@ def scp_hint(path, env=None, run=subprocess.run):
     else:
         try:
             address = (run(["hostname", "-I"], capture_output=True, text=True).stdout.split() or ["<server>"])[0]
-        except OSError:
+        except (OSError, subprocess.SubprocessError):
             address = "<server>"
     if ":" in address:
         address = f"[{address}]"
@@ -757,7 +757,8 @@ def sheet(names, all_users=False, output=None, regenerate=False, yes=False, allo
         lines.append(f"Ohne Erstpasswort (schon geändert bzw. Konto nicht von havora): {', '.join(without)}.")
     print("\n".join(lines), file=sys.stderr)
     if output and output != "-":
-        deliver(output, offer, run)
+        # Eigene Prozesse (havora-proxy, hostname), nicht run (samba-tool bzw. Tests)
+        deliver(output, offer)
     return 1 if failed else 0
 
 
