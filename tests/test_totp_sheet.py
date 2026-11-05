@@ -480,3 +480,67 @@ def test_sheet_certificate_fits_page():
         body = max(y for y, t in texts if not t.startswith("Havora Workspace"))
         assert max(boxes) < footer - 8 and body < footer - 8, (locale, max(boxes), body, footer)
 
+
+
+# --- PDF holen: Einmal-Link (havora-proxy download offer) bzw. scp ----------
+
+class Tty(io.StringIO):
+    def isatty(self):
+        return True
+
+
+def test_scp_hint_echter_nutzer_und_adresse():
+    env = {"SUDO_USER": "thorsten", "SSH_CONNECTION": "192.0.2.5 50000 198.51.100.7 22"}
+    assert tool.scp_hint("/dev/shm/einrichtung.pdf", env) == [
+        "am Server: sudo chown thorsten /dev/shm/einrichtung.pdf",
+        "am eigenen Rechner: scp thorsten@198.51.100.7:/dev/shm/einrichtung.pdf .",
+        "danach am Server: sudo rm /dev/shm/einrichtung.pdf"]
+    run = lambda argv, **kw: subprocess.CompletedProcess(argv, 0, "2001:db8::7 10.0.0.5\n", "")  # noqa: E731
+    assert tool.scp_hint("/dev/shm/x.pdf", {}, run)[0] == "am eigenen Rechner: scp root@[2001:db8::7]:/dev/shm/x.pdf ."
+
+
+def test_deliver_fragt_im_terminal_und_bietet_an(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(tool, "SHM", str(tmp_path))
+    calls = []
+
+    def run(argv, **kw):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0, "", "")
+    path = str(tmp_path / "einrichtung.pdf")
+    which = lambda name: "/usr/sbin/" + name  # noqa: E731
+    assert tool.deliver(path, None, run, Tty("\n"), which, env={}) == 0
+    assert calls == [["havora-proxy", "download", "offer", path]]
+    assert "Einmal-Link" in capsys.readouterr().err
+    # Abgelehnt: Befehl zum Nachholen und scp
+    calls.clear()
+    tool.deliver(path, None, run, Tty("n\n"), which, env={"SSH_CONNECTION": "a b 192.0.2.1 22"})
+    err = capsys.readouterr().err
+    assert calls == [] and f"havora-proxy download offer {path}" in err and f"scp root@192.0.2.1:{path} ." in err
+    # Ohne Terminal: nicht fragen, nur Hinweise; --offer ohne Frage
+    tool.deliver(path, None, run, io.StringIO(""), which, env={"SSH_CONNECTION": "a b 192.0.2.1 22"})
+    assert calls == []
+    tool.deliver(path, True, run, io.StringIO(""), which, env={})
+    assert calls == [["havora-proxy", "download", "offer", path]]
+
+
+def test_deliver_ohne_proxy_oder_ausserhalb_shm(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(tool, "SHM", str(tmp_path / "shm"))
+    env = {"SSH_CONNECTION": "a b 192.0.2.1 22"}
+
+    def run(argv, **kw):
+        raise AssertionError(argv)
+    # Datei nicht in /dev/shm: nur scp
+    tool.deliver(str(tmp_path / "x.pdf"), True, run, Tty(""), lambda n: "/usr/sbin/" + n, env=env)
+    err = capsys.readouterr().err
+    assert "nur für Dateien direkt in" in err and "scp root@192.0.2.1:" in err
+    # havora-proxy fehlt: keine Frage, nur scp
+    tool.deliver(str(tmp_path / "shm" / "x.pdf"), None, run, Tty(""), lambda n: None, env=env)
+    err = capsys.readouterr().err
+    assert "download offer" not in err and "scp root@192.0.2.1:" in err
+    # älteres havora-proxy (unbekannter Befehl): Hinweis und scp
+
+    def old(argv, **kw):
+        return subprocess.CompletedProcess(argv, 2, "", "")
+    tool.deliver(str(tmp_path / "shm" / "x.pdf"), True, old, Tty(""), lambda n: "/usr/sbin/" + n, env=env)
+    err = capsys.readouterr().err
+    assert "havora-proxy >= 0.16.0" in err and "scp root@192.0.2.1:" in err

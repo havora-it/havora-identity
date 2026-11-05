@@ -12,7 +12,7 @@
                                             Erstpasswort gültig, TOTP, deaktiviert
   havora-identity user totp NAME…|--all     TOTP-Schlüssel vorab in Authelia
                                             erzeugen (nur ohne zweiten Faktor)
-  havora-identity user sheet NAME…|--all [-o DATEI]
+  havora-identity user sheet NAME…|--all [-o DATEI] [--offer|--no-offer]
                                             Einrichtungsblatt (PDF): Zugang,
                                             Erstpasswort, TOTP als QR-Code
   havora-identity user invite NAME… [--valid 7d] [-o DATEI] [--force]
@@ -32,7 +32,9 @@ neuer Nutzer selbst in Authelia (Nutzer der Antwortdatei automatisch über
 user totp --provision im Timer havora-identity-mfa-guard, alle anderen per
 user totp bzw. user sheet). Das Einrichtungsblatt (lib/havora_sheet.py, PDF
 mit havora.pdf aus havora-core) ist der einzige Ort, an dem der Schlüssel
-erscheint.
+erscheint. Mit -o in /dev/shm bietet user sheet am Ende einen Einmal-Link
+unter admin.<domain> an (havora-proxy download offer, ab havora-proxy
+0.16.0), sonst den scp-Befehl mit echtem Nutzer und Adresse.
 
 Einladungslinks (invite/invite_store.py, Dienst havora-identity-invite):
 Statt des Blatts bekommt der Nutzer einen Link auf die Willkommensseite
@@ -48,6 +50,8 @@ import importlib.util
 import json
 import os
 import re
+import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -62,6 +66,7 @@ CORE = os.environ.get("HAVORA_CORE_LIB", "/usr/share/havora-core")
 # sie da, nennt das Einrichtungsblatt sie
 PKI_DOWNLOAD = Path(os.environ.get("HAVORA_IDENTITY_PKI_DOWNLOAD", "/etc/havora/pki/download.json"))
 SAM = "/var/lib/samba/private/sam.ldb"
+SHM = os.environ.get("HAVORA_IDENTITY_SHM", "/dev/shm")
 SERVICE_GROUP = "havora-service-accounts"
 NORMAL_USER = "(sAMAccountType=805306368)"
 UF_ACCOUNTDISABLE = 0x2
@@ -623,8 +628,57 @@ SHEET_WARNING = ("WARNUNG: Das PDF enthält Erstpasswort und TOTP-Schlüssel im 
                  "löschen; nicht mailen, nicht in die Cloud legen. Das Blatt dem Nutzer persönlich übergeben.")
 
 
+def scp_hint(path, env=None, run=subprocess.run):
+    """scp-Rückfall mit echtem Nutzer (SUDO_USER, vorher chown) und Adresse der SSH-Verbindung."""
+    env = os.environ if env is None else env
+    user = env.get("SUDO_USER") or "root"
+    conn = env.get("SSH_CONNECTION", "").split()
+    if len(conn) == 4:
+        address = conn[2]
+    else:
+        try:
+            address = (run(["hostname", "-I"], capture_output=True, text=True).stdout.split() or ["<server>"])[0]
+        except OSError:
+            address = "<server>"
+    if ":" in address:
+        address = f"[{address}]"
+    quoted = shlex.quote(str(path))
+    lines = [f"am Server: sudo chown {shlex.quote(user)} {quoted}"] if user != "root" else []
+    lines.append(f"am eigenen Rechner: scp {user}@{address}:{quoted} .")
+    lines.append(f"danach am Server: {'sudo ' if user != 'root' else ''}rm {quoted}")
+    return lines
+
+
+def deliver(path, offer=None, run=subprocess.run, stdin=None, which=shutil.which, env=None):
+    """PDF aus /dev/shm holen lassen: Einmal-Link unter admin.<domain> (havora-proxy >= 0.16.0, havora-proxy
+    download offer; zeigt Link, Code, QR-Code und scp-Rückfall). offer None: im Terminal fragen, True: ohne
+    Frage, False: nur Hinweise. Gibt 0 zurück, auch wenn es keinen Link gibt (das PDF liegt ja da)."""
+    stdin = stdin or sys.stdin
+    in_shm = os.path.dirname(os.path.abspath(path)) == os.path.abspath(SHM)
+    possible = in_shm and which("havora-proxy") is not None
+    if offer is None and possible and stdin.isatty():
+        print("Ohne SSH herunterladen (Einmal-Link mit Code unter admin.<domain>, nur über WireGuard bzw. "
+              "Firmennetz)? [J/n] ", end="", file=sys.stderr, flush=True)
+        offer = stdin.readline().strip().lower() in ("", "j", "ja", "y", "yes")
+    if offer and possible:
+        try:
+            if run(["havora-proxy", "download", "offer", str(path)]).returncode == 0:
+                return 0
+        except OSError:
+            pass
+        print("havora-identity: kein Einmal-Link (havora-proxy >= 0.16.0 nötig)", file=sys.stderr)
+    elif offer and not in_shm:
+        print(f"havora-identity: Einmal-Link nur für Dateien direkt in {SHM}", file=sys.stderr)
+    lines = []
+    if possible and not offer:
+        lines.append(f"Ohne SSH herunterladen: havora-proxy download offer {shlex.quote(str(path))}")
+    lines += ["Per scp:"] + ["  " + line for line in scp_hint(path, env, run)]
+    print("\n".join(lines), file=sys.stderr)
+    return 0
+
+
 def sheet(names, all_users=False, output=None, regenerate=False, yes=False, allow_zfs=False, logo=None,
-          run=subprocess.run, today=None):
+          run=subprocess.run, today=None, offer=None):
     """user sheet: Einrichtungsblatt als PDF nach stdout bzw. in eine neue Datei (0600)."""
     if CORE not in sys.path:
         sys.path.insert(1, CORE)
@@ -702,6 +756,8 @@ def sheet(names, all_users=False, output=None, regenerate=False, yes=False, allo
     if without:
         lines.append(f"Ohne Erstpasswort (schon geändert bzw. Konto nicht von havora): {', '.join(without)}.")
     print("\n".join(lines), file=sys.stderr)
+    if output and output != "-":
+        deliver(output, offer, run)
     return 1 if failed else 0
 
 
@@ -919,6 +975,9 @@ def main(argv=None):
     sh.add_argument("--yes", action="store_true", help="Rückfrage bei --regenerate mit ja beantworten")
     sh.add_argument("--allow-zfs", action="store_true", help="-o auf ZFS trotzdem erlauben")
     sh.add_argument("--logo", help="PNG statt /usr/share/havora/branding/logo-druck.png")
+    sh.add_argument("--offer", action=argparse.BooleanOptionalAction, default=None,
+                    help="mit -o in /dev/shm: Einmal-Link unter admin.<domain> zeigen (havora-proxy download offer); "
+                         "Standard: im Terminal fragen")
     iv = usub.add_parser("invite", help="Einladungslink: Nutzer legt Passwort und TOTP auf start.<domain> selbst fest",
                          description="Erzeugt je Nutzer einen einmal nutzbaren Link auf die Willkommensseite "
                                      "(start.<domain>). Ohne -o: Link und QR-Code im Terminal; mit -o ein PDF "
@@ -953,7 +1012,7 @@ def main(argv=None):
                       revoke=args.revoke, allow_zfs=args.allow_zfs, logo=args.logo)
     if args.action == "sheet":
         return sheet(args.names, all_users=args.all, output=args.output, regenerate=args.regenerate, yes=args.yes,
-                     allow_zfs=args.allow_zfs, logo=args.logo)
+                     allow_zfs=args.allow_zfs, logo=args.logo, offer=args.offer)
     return status(args.name, as_json=args.json)
 
 
