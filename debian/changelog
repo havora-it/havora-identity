@@ -9,6 +9,17 @@ havora-identity (0.34.0) unstable; urgency=medium
 
  -- Thorsten Spille <thorsten.spille@gmail.com>  Fri, 06 Nov 2026 23:00:00 +0100
 
+havora-identity (0.33.0) unstable; urgency=medium
+
+  * Authelia wartet vor dem Start bis zu 60 s, bis chrony synchron ist
+    (chronyc waitsync aus der Nutzerinstanz). Nach Einfrieren oder Resume
+    einer VM ging die Uhr um Stunden falsch, Authelia brach an seiner
+    NTP-Prüfung ab und SSO fiel aus. Ohne Synchronisation startet es
+    trotzdem; Restart=on-failure versucht es alle 10 s erneut, bis
+    havora-host (makestep) die Uhr korrigiert hat.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Fri, 06 Nov 2026 22:00:00 +0100
+
 havora-identity (0.32.0) unstable; urgency=medium
 
   * Einladungen nicht mehr an der Wurzel von start.<domain>: Dort zeigt
