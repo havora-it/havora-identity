@@ -42,6 +42,14 @@ HealthOnFailure=kill
 AutoUpdate=registry
 
 [Service]
+# Erst starten, wenn chrony synchron ist: Authelia vergleicht beim Start die
+# Uhr per NTP (time.cloudflare.com, max. 3 s) und beendet sich sonst. Die
+# Nutzerinstanz kann nicht auf time-sync.target des Systems warten, deshalb
+# fragt chronyc (Monitoring über 127.0.0.1:323, ohne root) bis zu 60 s.
+# Scheitert das ("-"), startet Authelia trotzdem; bricht es wegen der Uhr ab,
+# holt Restart=on-failure es alle 10 s erneut, bis chrony korrigiert hat
+# (makestep in havora-host, nach Einfrieren/Resume der VM).
+ExecStartPre=-chronyc waitsync 30 1 0 2
 ExecStartPre=sh -c 'rm -rf %h/assets && mkdir -p %h/assets && if [ -r /usr/share/havora/branding/web/app-icon.png ] && [ -r /usr/share/havora/branding/web/favicon.ico ]; then cp /usr/share/havora/branding/web/app-icon.png %h/assets/logo.png && cp /usr/share/havora/branding/web/favicon.ico %h/assets/favicon.ico; fi'
 Restart=on-failure
 RestartSec=10s
