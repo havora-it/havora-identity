@@ -336,6 +336,8 @@ def test_smtp(encryption, address):
     assert smtp["subject"] == "[Muster & Söhne] Ihr Benutzerkonto"
     assert ("tls" in smtp) == (encryption != "none")
     assert smtp.get("disable_require_tls", False) == (encryption == "none")
+    # Virenscan beim Neuladen von clamd blockiert bis ~40 s (Standard wäre 5 s)
+    assert smtp["timeout"] == "60s"
 
 
 def test_smtp_port_and_without_login():
