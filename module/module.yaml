@@ -31,7 +31,7 @@ requires: [host, proxy]
 # übersteuerbar mit domain.hostnames
 hostnames: [sso, admin, start]
 # Kacheln des Dashboards unter start.<domain> (havora-proxy >= 0.17.0,
-# Modulvertrag portal ab havora-core 0.66.0): eigene Anmeldung (2FA,
+# Modulvertrag portal ab havora-core 0.67.0): eigene Anmeldung (2FA,
 # Geräte, Passwort) in Authelia, Verwaltung (SAMADCON unter admin.<domain>,
 # nur intern und nur für die Admin-Gruppen) nur für Admins
 portal:

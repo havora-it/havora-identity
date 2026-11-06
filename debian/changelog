@@ -4,7 +4,7 @@ havora-identity (0.32.0) unstable; urgency=medium
     havora-proxy (>= 0.17.0) die Startseite bzw. das Dashboard. An den
     Dienst gehen nur /i/…, /password, /totp, /static/invite.css und / mit
     dem Sitzungs-Cookie __Host-havora_invite (Schritte nach dem Link).
-  * Kacheln für das Dashboard (Modulvertrag portal, havora-core 0.66.0):
+  * Kacheln für das Dashboard (Modulvertrag portal, havora-core 0.67.0):
     „Anmeldung und Sicherheit“ (Authelia, Mein Konto) und „Nutzer und
     Gruppen“ (admin.<domain>, nur für Admins).
 
