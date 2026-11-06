@@ -1,9 +1,17 @@
 # Von havora verwaltet (Modul identity) – nicht von Hand ändern.
 {% if config.identity.samadcon.enabled -%}
-# SAMADCON an der Wurzel von {{ hostname('admin') }} (nur intern, die Site
-# schützt havora-proxy), Anmeldung über Authelia davor; in SAMADCON selbst
-# meldet man sich mit dem AD-Konto an.
-handle {
+# SAMADCON unter {{ hostname('admin') }}/ad/ (nur intern, die Site schützt
+# havora-proxy), Anmeldung über Authelia davor; in SAMADCON selbst meldet man
+# sich mit dem AD-Konto an. Die Wurzel gehört havora-admin (ADR 0033).
+#
+# SAMADCON kennt keinen Basispfad: Die Oberfläche lädt /assets/…, spricht
+# /api/v1/… und /favicon.svg absolut an. Deshalb liefert /ad/ die Seite (das
+# nginx im Image antwortet auf jeden Pfad mit index.html), und /api/*,
+# /assets/*, /favicon.svg gehen unverändert an SAMADCON; havora-admin benutzt
+# diese Pfade nicht.
+@havora_samadcon path /ad/* /api/* /assets/* /favicon.svg
+redir /ad /ad/ 308
+handle @havora_samadcon {
 	import havora-auth
 	# SAMADCON spricht nur HTTPS mit selbst signiertem Zertifikat; der Weg
 	# führt ausschließlich über 127.0.0.1
@@ -13,6 +21,13 @@ handle {
 		}
 	}
 }
+{% if not module_active("admin") -%}
+# Ohne havora-admin: alte Lesezeichen auf die Wurzel führen zu SAMADCON
+# (die Anmeldung folgt dort)
+handle {
+	redir * /ad/ 302
+}
+{% endif -%}
 {% else -%}
 # SAMADCON abgeschaltet (identity.samadcon.enabled: false)
 {% endif -%}

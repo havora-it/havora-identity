@@ -120,10 +120,13 @@ def env(directory, config, clients, accounts=ACCOUNTS):
     return e
 
 
-def render(name, config=None, clients=CLIENTS, quadlet=False, accounts=ACCOUNTS):
+def render(name, config=None, clients=CLIENTS, quadlet=False, accounts=ACCOUNTS, active=None):
     config = config or CONFIG
     directory = MODULE / ("quadlet" if quadlet else "templates")
-    return env(directory, config, clients, accounts).get_template(name).render()
+    e = env(directory, config, clients, accounts)
+    # Wie havora-core: module_active nur mit bekannten aktiven Modulen
+    e.globals["module_active"] = lambda name: name in (active if active is not None else {"identity", "proxy"})
+    return e.get_template(name).render()
 
 
 def condition(text, config):
@@ -606,11 +609,22 @@ def test_proxy_routes():
         assert condition(entry["when"], with_proxy) and not condition(entry["when"], CONFIG)
         assert entry["reload"] == ["havora-proxy-reload.service"]
     assert "import havora-route sso.muster.de public 127.0.0.1:9091\n" in render("proxy.caddy.j2")
-    admin = render("proxy-admin.caddy.j2")
+    admin = render("proxy-admin.caddy.j2", active={"identity", "proxy", "admin"})
     assert "import havora-auth" in admin and "reverse_proxy https://127.0.0.1:9443" in admin
     off = copy.deepcopy(CONFIG)
     off["identity"]["samadcon"]["enabled"] = False
     assert "handle" not in render("proxy-admin.caddy.j2", off)
+
+
+def test_proxy_samadcon_under_ad():
+    """SAMADCON unter /ad/ (ab 0.34.0): die Wurzel gehört havora-admin, ohne admin Weiterleitung."""
+    admin = render("proxy-admin.caddy.j2", active={"identity", "proxy", "admin"})
+    assert "@havora_samadcon path /ad/* /api/* /assets/* /favicon.svg\n" in admin
+    assert "redir /ad /ad/ 308\n" in admin and "handle @havora_samadcon {" in admin
+    # Kein handle ohne Pfad: das wäre die Wurzel von havora-admin
+    assert "\nhandle {" not in admin
+    alone = render("proxy-admin.caddy.j2", active={"identity", "proxy"})
+    assert "\nhandle {\n\tredir * /ad/ 302\n}" in alone
 
 
 def test_firewall_dnat_to_service_ip():
