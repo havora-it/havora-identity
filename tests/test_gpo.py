@@ -684,3 +684,12 @@ def test_admx_main_waits_for_samba_cache(tmp_path, monkeypatch, capsys):
     (tmp_path / "cache").mkdir()
     assert admx.main(["admx", "sync"]) == 0
     assert (tmp_path / "cache" / "havora-admx").is_dir()
+
+
+def test_authelia_wartet_auf_uhr():
+    """Authelia bricht bei falscher Uhr ab: vorher auf chrony warten (ohne Abbruch), danach Restart=on-failure."""
+    text = (ROOT / "module" / "quadlet" / "havora-identity-authelia.container").read_text()
+    service = text[text.index("[Service]"):]
+    first = [line for line in service.splitlines() if line.startswith("ExecStartPre=")][0]
+    assert first.startswith("ExecStartPre=-chronyc waitsync ")
+    assert "Restart=on-failure" in service and "RestartSec=10s" in service
