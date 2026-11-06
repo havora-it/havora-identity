@@ -8,7 +8,18 @@ havora-identity (0.32.0) unstable; urgency=medium
     „Anmeldung und Sicherheit“ (Authelia, Mein Konto) und „Nutzer und
     Gruppen“ (admin.<domain>, nur für Admins).
 
- -- Thorsten Spille <thorsten.spille@gmail.com>  Fri, 06 Nov 2026 12:00:00 +0100
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Thu, 05 Nov 2026 23:00:00 +0100
+
+havora-identity (0.31.0) unstable; urgency=medium
+
+  * user sheet -o /dev/shm/…: bietet das PDF am Ende per Einmal-Link
+    unter admin.<domain> an (havora-proxy download offer, ab havora-proxy
+    0.16.0; Link, Code, QR-Code), im Terminal mit Rückfrage, sonst mit
+    --offer bzw. --no-offer. Für Admin-Konten (keine Einladung) der Weg zu
+    Erstpasswort und TOTP ohne SSH. Rückfall: scp mit echtem Nutzer
+    (SUDO_USER, vorher chown) und Adresse der SSH-Verbindung.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Thu, 05 Nov 2026 22:00:00 +0100
 
 havora-identity (0.30.0) unstable; urgency=medium
 
