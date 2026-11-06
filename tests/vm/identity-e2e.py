@@ -64,7 +64,9 @@ class Session:
         self.cookies = {}
 
     def request(self, method, path, body=None, headers=None, host=None, port=AUTHELIA):
-        conn = http.client.HTTPConnection(*port, timeout=30)
+        # 75 s: Authelia wartet bis 60 s auf das Mail-Relay (clamd lädt
+        # Signaturen neu und scannt solange nicht)
+        conn = http.client.HTTPConnection(*port, timeout=75)
         h = {"X-Forwarded-Proto": "https", "X-Forwarded-Host": host or self.host, "Host": host or self.host,
              "X-Forwarded-For": "10.77.0.10", "Accept": "application/json"}
         if self.cookies:

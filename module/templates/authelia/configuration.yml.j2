@@ -159,6 +159,12 @@ notifier:
 {%- endif %}
     sender: {{ relay.sender | tojson }}
     identifier: {{ sso }}
+    # Standard 5 s ist zu knapp: Stalwart prüft jede Mail per clamav-milter,
+    # und clamd scannt während des Neuladens der Signaturen nicht
+    # (ConcurrentDatabaseReload no, havora-antivirus) – bis etwa 40 s nach
+    # jedem Update. Mit 5 s brach Authelia ab, der Code per Mail schlug
+    # mit 403 „Operation failed.“ fehl (E2E havora-mail 0.21.0).
+    timeout: 60s
 {%- if (config.customer.locale | default('de_DE'))[:2] == 'de' %}
     # Den Titel ({title}) setzt Authelia englisch ein, deshalb ein fester
     # Betreff; worum es geht, steht in der Mail

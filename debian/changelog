@@ -1,3 +1,16 @@
+havora-identity (0.34.1) unstable; urgency=medium
+
+  * Authelia wartet bis zu 60 s auf das Mail-Relay (notifier.smtp.timeout,
+    vorher Standard 5 s). Mit havora-mail prüft Stalwart jede Mail per
+    clamav-milter; clamd scannt beim Neuladen der Signaturen nicht
+    (ConcurrentDatabaseReload no, havora-antivirus), bis etwa 40 s nach
+    jedem Update von freshclam bzw. fangfrisch. Fiel der Code per Mail in
+    dieses Fenster, brach Authelia ab: POST /api/user/session/elevation
+    mit 403 „Operation failed.“, 2FA-Einrichtung und Passwort-Reset
+    scheiterten (E2E havora-mail 0.21.0, nicht reproduzierbar je Lauf).
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Fri, 06 Nov 2026 23:30:00 +0100
+
 havora-identity (0.34.0) unstable; urgency=medium
 
   * SAMADCON unter admin.<domain>/ad/ statt an der Wurzel: Die Wurzel
