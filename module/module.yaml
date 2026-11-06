@@ -26,13 +26,14 @@ datasets:
 # havora-ratelimit); apply richtet proxy deshalb vorher ein, sonst scheitert
 # die Prüfung der Route bei einem gemeinsamen Update
 requires: [host, proxy]
-# sso.<domain> (Authelia, öffentlich), admin.<domain> (SAMADCON, intern),
+# sso.<domain> (Authelia, öffentlich), admin.<domain> (intern: SAMADCON unter
+# /ad/, die Wurzel gehört havora-admin),
 # start.<domain> (Willkommensseite für Einladungslinks, öffentlich);
 # übersteuerbar mit domain.hostnames
 hostnames: [sso, admin, start]
 # Kacheln des Dashboards unter start.<domain> (havora-proxy >= 0.17.0,
 # Modulvertrag portal ab havora-core 0.67.0): eigene Anmeldung (2FA,
-# Geräte, Passwort) in Authelia, Verwaltung (SAMADCON unter admin.<domain>,
+# Geräte, Passwort) in Authelia, Verwaltung (SAMADCON unter admin.<domain>/ad/,
 # nur intern und nur für die Admin-Gruppen) nur für Admins
 portal:
   - id: anmeldung
@@ -52,6 +53,7 @@ portal:
       de: Verzeichnis verwalten (SAMADCON), nur im VPN bzw. Firmennetz
       en: Manage the directory (SAMADCON), VPN or company network only
     host: admin
+    path: /ad/
     icon: admin
     order: 10
 secrets:

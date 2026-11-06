@@ -1,3 +1,14 @@
+havora-identity (0.34.0) unstable; urgency=medium
+
+  * SAMADCON unter admin.<domain>/ad/ statt an der Wurzel: Die Wurzel
+    gehört der Verwaltungsoberfläche havora-admin (ADR 0033, Entscheidung
+    2026-11-06). SAMADCON kennt keinen Basispfad; /ad/ liefert die Seite,
+    /api/*, /assets/* und /favicon.svg gehen unter admin.<domain> weiter an
+    SAMADCON. Ohne havora-admin leitet die Wurzel auf /ad/ weiter (alte
+    Lesezeichen). Kachel „Nutzer und Gruppen“ zeigt auf /ad/.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Fri, 06 Nov 2026 23:00:00 +0100
+
 havora-identity (0.32.0) unstable; urgency=medium
 
   * Einladungen nicht mehr an der Wurzel von start.<domain>: Dort zeigt
