@@ -160,7 +160,8 @@ def step_service():
     # Ab 0.27.0 legt havora-proxy die Site start.<domain> an, identity hängt
     # seinen Teil unter proxy.d/start/ ein
     caddy = Path("/etc/havora/proxy.d/start/identity.caddy").read_text()
-    if "reverse_proxy 127.0.0.1:9092" not in caddy or "log_skip /i/*" not in caddy or "havora-ratelimit" not in caddy:
+    if ("reverse_proxy 127.0.0.1:9092" not in caddy or "log_skip /i/*" not in caddy or "havora-ratelimit" not in caddy
+            or "__Host-havora_invite" not in caddy):
         fail("Route start.<domain> fehlt")
     acct = run("samba-tool", "user", "show", "havora-invite").stdout
     if "havora-service-accounts" not in acct:
@@ -505,13 +506,15 @@ def step_ratelimit(source="192.0.2.10", count=80):
     other = run("ip", "netns", "exec", "extern", "env", "E2E_SOURCE=192.0.2.8", "python3", __file__, "burst", "1")
     if codes.get("429", 0) == 0 or codes.get("200", 0) == 0 or json.loads(other.stdout.splitlines()[-1]) != {"200": 1}:
         fail(f"Rate-Limit: {codes}, andere Adresse {other.stdout.strip()}")
-    ok(f"{count} Anfragen von {source} an /: {codes} (Caddy rate_limit), 192.0.2.8 weiter 200")
+    ok(f"{count} Anfragen von {source} an /static/invite.css: {codes} (Caddy rate_limit), 192.0.2.8 weiter 200")
 
 
 def step_burst(count):
     codes = {}
     for _ in range(int(count)):
-        status, _, _ = Browser().request("GET", "/")
+        # Ab 0.32.0 gehört / ohne Sitzung der Startseite von havora-proxy;
+        # die Stile gehen wie der Link an den Dienst (Rate-Limit invite)
+        status, _, _ = Browser().request("GET", "/static/invite.css")
         codes[str(status)] = codes.get(str(status), 0) + 1
     print(json.dumps(codes))
 

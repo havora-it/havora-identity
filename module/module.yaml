@@ -30,6 +30,30 @@ requires: [host, proxy]
 # start.<domain> (Willkommensseite für Einladungslinks, öffentlich);
 # übersteuerbar mit domain.hostnames
 hostnames: [sso, admin, start]
+# Kacheln des Dashboards unter start.<domain> (havora-proxy >= 0.17.0,
+# Modulvertrag portal ab havora-core 0.61.0): eigene Anmeldung (2FA,
+# Geräte, Passwort) in Authelia, Verwaltung (SAMADCON unter admin.<domain>,
+# nur intern und nur für die Admin-Gruppen) nur für Admins
+portal:
+  - id: anmeldung
+    section: account
+    title: {de: Anmeldung und Sicherheit, en: Sign-in and security}
+    description:
+      de: Zweiten Faktor (App, Sicherheitsschlüssel) und Passwort verwalten
+      en: Manage your second factor (app, security key) and password
+    host: sso
+    path: /settings
+    icon: security
+    order: 10
+  - id: verwaltung
+    section: admin
+    title: {de: Nutzer und Gruppen, en: Users and groups}
+    description:
+      de: Verzeichnis verwalten (SAMADCON), nur im VPN bzw. Firmennetz
+      en: Manage the directory (SAMADCON), VPN or company network only
+    host: admin
+    icon: admin
+    order: 10
 secrets:
   # Administrator im AD; havora secret rotate setzt es per bin/hooks um
   - {name: samba_admin, type: password, rotate: hook}

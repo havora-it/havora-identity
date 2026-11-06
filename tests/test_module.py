@@ -794,10 +794,14 @@ def test_invite_quadlet_and_config():
 
 
 def test_invite_route_without_token_in_log():
-    # Pfad in der Site start.<domain> von havora-proxy (ab 0.14.0): handle ohne Pfad, kein Site-Block
+    # Pfade in der Site start.<domain> von havora-proxy: ab 0.32.0 nicht mehr die Wurzel (Startseite
+    # von havora-proxy >= 0.17.0), sondern nur die Pfade des Dienstes und / mit Sitzungs-Cookie
     block = render("proxy-start.caddy.j2")
-    assert not re.search(r"^(?!handle)\S+\s*\{", block, re.M) and block.count("{") == block.count("}")
-    assert "handle {" in block and "log_skip /i/*" in block
+    assert not re.search(r"^(?!handle|@)\S+\s*\{", block, re.M) and block.count("{") == block.count("}")
+    assert "handle {" not in block and "log_skip /i/*" in block
+    assert "@havora_invite path /i/* /password /totp /static/invite.css" in block
+    assert "\theader Cookie *__Host-havora_invite=*" in block
+    assert block.count("handle @havora_invite") == 2
     assert "import havora-ratelimit invite 60 1m" in block
     # Baustein kommt aus dem Caddyfile von havora-proxy: proxy vor identity einrichten
     assert "proxy" in META["requires"]

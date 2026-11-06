@@ -1,17 +1,28 @@
 # Von havora verwaltet (Modul identity) – nicht von Hand ändern.
 {%- if config.identity.invite.enabled %}
-# Willkommensseite für Einladungslinks an der Wurzel von {{ hostname('start') }}
-# (öffentlich; die Site legt havora-proxy >= 0.14.0 an, andere Module hängen
-# dort Pfade an, z. B. /zertifikat/ von havora-pki). Rate-Limit von
-# havora-proxy (60 Anfragen je Adresse und Minute, Baustein
-# havora-ratelimit), dahinter die Begrenzung des Dienstes. Links tragen das
-# Token im Pfad (/i/…): nicht ins Zugriffsprotokoll von Caddy; Fehlversuche
-# protokolliert der Dienst selbst (ohne Token) für CrowdSec. Die
-# Referrer-Policy des Dienstes (no-referrer) bleibt (havora-proxy setzt
-# seine nur als Vorgabe).
-handle {
+# Einladungslinks unter {{ hostname('start') }} (öffentlich; die Site und die
+# Startseite an der Wurzel gehören havora-proxy >= 0.17.0, andere Module
+# hängen dort Pfade an, z. B. /zertifikat/ von havora-pki). An den Dienst
+# gehen nur seine Pfade: der Link (/i/…), die Formulare, die Stile und die
+# Wurzel nur mit Sitzungs-Cookie (Schritte nach dem Link, 303 auf /). Ohne
+# Cookie zeigt / die Startseite. Rate-Limit von havora-proxy (60 Anfragen je
+# Adresse und Minute, Baustein havora-ratelimit), dahinter die Begrenzung
+# des Dienstes. Links tragen das Token im Pfad (/i/…): nicht ins
+# Zugriffsprotokoll von Caddy; Fehlversuche protokolliert der Dienst selbst
+# (ohne Token) für CrowdSec. Die Referrer-Policy des Dienstes (no-referrer)
+# bleibt (havora-proxy setzt seine nur als Vorgabe).
+@havora_invite path /i/* /password /totp /static/invite.css
+@havora_invite_session {
+	path /
+	header Cookie *__Host-havora_invite=*
+}
+handle @havora_invite {
 	import havora-ratelimit invite 60 1m
 	log_skip /i/*
+	reverse_proxy 127.0.0.1:9092
+}
+handle @havora_invite_session {
+	import havora-ratelimit invite 60 1m
 	reverse_proxy 127.0.0.1:9092
 }
 {%- else %}
