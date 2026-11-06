@@ -1,3 +1,15 @@
+havora-identity (0.32.0) unstable; urgency=medium
+
+  * Einladungen nicht mehr an der Wurzel von start.<domain>: Dort zeigt
+    havora-proxy (>= 0.17.0) die Startseite bzw. das Dashboard. An den
+    Dienst gehen nur /i/…, /password, /totp, /static/invite.css und / mit
+    dem Sitzungs-Cookie __Host-havora_invite (Schritte nach dem Link).
+  * Kacheln für das Dashboard (Modulvertrag portal, havora-core 0.67.0):
+    „Anmeldung und Sicherheit“ (Authelia, Mein Konto) und „Nutzer und
+    Gruppen“ (admin.<domain>, nur für Admins).
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Thu, 05 Nov 2026 23:00:00 +0100
+
 havora-identity (0.31.0) unstable; urgency=medium
 
   * user sheet -o /dev/shm/…: bietet das PDF am Ende per Einmal-Link
