@@ -1,0 +1,112 @@
+#!/usr/bin/python3 -I
+"""OIDC-Tokens gesperrter AD-Konten in Authelia widerrufen (als root, ADR 0034 A7/A8).
+
+Authelia lässt ein im AD gesperrtes Konto nicht mehr an und beendet seine
+Sitzung, gibt aber auf Refresh-Tokens weiter neue Tokens aus (Authelia 4.39,
+geprüft): Apps mit offline_access (OpenCloud-Apps, Webmailer, Matrix …)
+blieben angemeldet. Dieser Abgleich liest alle Nutzerkonten aus dem AD und
+setzt für jedes gesperrte Konto alle Refresh- und Access-Tokens in der
+Datenbank von Authelia (/srv/hv/identity/authelia/db.sqlite3) auf
+widerrufen; danach weist Authelia Refresh (invalid_grant) und userinfo (401)
+ab. Authelia bietet dafür keinen Befehl; geschrieben wird als Eigentümer der
+Datei (wie der Container), damit Journal-Dateien von SQLite nicht root
+gehören. Widerrufene Tokens kommen bei einer Freigabe nicht zurück, die Apps
+melden sich neu an. Ist das AD nicht lesbar, ändert der Lauf nichts.
+
+Läuft mit havora-identity-mfa-guard.service (alle 5 Minuten).
+
+Aufruf: token-guard [--dry-run]
+Umgebung für Tests: HAVORA_SAMBA_EXEC, HAVORA_AUTHELIA_DB.
+"""
+import argparse
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+SAMBA_EXEC = os.environ.get("HAVORA_SAMBA_EXEC", "/usr/sbin/havora-samba-exec")
+SAM = "/var/lib/samba/private/sam.ldb"
+DB = Path(os.environ.get("HAVORA_AUTHELIA_DB", "/srv/hv/identity/authelia/db.sqlite3"))
+UF_ACCOUNTDISABLE = 0x2
+
+# Läuft als Eigentümer der Datenbank: Namen als JSON in argv, Ergebnis als JSON
+REVOKE = r"""
+import json, sqlite3, sys
+db, names, dry = sys.argv[1], json.loads(sys.argv[2]), sys.argv[3] == "1"
+con = sqlite3.connect(db, timeout=30)
+counts = {}
+marks = ",".join("?" * len(names))
+subjects = "SELECT identifier FROM user_opaque_identifier WHERE lower(username) IN (" + marks + ")"
+for table in ("oauth2_refresh_token_session", "oauth2_access_token_session"):
+    rows = con.execute("SELECT u.username, count(*) FROM " + table + " t JOIN user_opaque_identifier u"
+                       " ON t.subject = u.identifier WHERE lower(u.username) IN (" + marks + ")"
+                       " AND t.active GROUP BY u.username", names).fetchall()
+    for name, n in rows:
+        counts.setdefault(name.lower(), {})[table] = n
+    if not dry and rows:
+        con.execute("UPDATE " + table + " SET active = 0, revoked = 1 WHERE subject IN (" + subjects + ")"
+                    " AND active", names)
+con.commit()
+con.close()
+print(json.dumps(counts))
+"""
+
+
+def disabled_accounts(run=subprocess.run):
+    """Namen (klein) gesperrter Nutzerkonten im AD."""
+    out = run([SAMBA_EXEC, "ldbsearch", "-H", SAM, "(sAMAccountType=805306368)", "sAMAccountName",
+               "userAccountControl"], capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+    if out.returncode != 0:
+        raise RuntimeError(f"ldbsearch: {(out.stderr or out.stdout).strip()[:200]}")
+    found, entry = [], {}
+    for line in out.stdout.splitlines() + ["dn: ENDE"]:
+        if line.startswith("dn: "):
+            try:
+                uac = int(entry.get("useraccountcontrol", "0"))
+            except ValueError:
+                uac = 0
+            if entry.get("samaccountname") and uac & UF_ACCOUNTDISABLE:
+                found.append(entry["samaccountname"].lower())
+            entry = {}
+        elif ": " in line and not line.startswith("#"):
+            key, _, value = line.partition(": ")
+            entry[key.lower()] = value.strip()
+    return sorted(set(found))
+
+
+def revoke(names, dry=False, run=subprocess.run):
+    """{name: {tabelle: anzahl}} der (noch) gültigen Tokens; widerrufen, außer im Probelauf."""
+    if not names or not DB.exists():
+        return {}
+    st = DB.stat()
+    kwargs = {} if os.geteuid() != 0 else {"user": st.st_uid, "group": st.st_gid, "extra_groups": []}
+    out = run([sys.executable, "-I", "-c", REVOKE, str(DB), json.dumps(names), "1" if dry else "0"],
+              capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL, cwd="/", **kwargs)
+    if out.returncode != 0:
+        raise RuntimeError(f"Authelia-Datenbank: {(out.stderr or out.stdout).strip().splitlines()[-1][:200]}")
+    return json.loads(out.stdout)
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--dry-run", action="store_true")
+    args = p.parse_args(argv)
+    try:
+        names = disabled_accounts()
+        counts = revoke(names, dry=args.dry_run)
+    except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as e:
+        print(f"FEHLER {e}", file=sys.stderr)
+        return 1
+    for name, tables in sorted(counts.items()):
+        refresh = tables.get("oauth2_refresh_token_session", 0)
+        access = tables.get("oauth2_access_token_session", 0)
+        print(f"{'(Probelauf) ' if args.dry_run else ''}{name}: AD-Konto gesperrt; {refresh} Refresh- und "
+              f"{access} Access-Tokens in Authelia widerrufen", flush=True)
+    print(f"OIDC-Tokens gesperrter AD-Konten geprüft: {len(names)} gesperrt, {len(counts)} mit gültigen Tokens",
+          flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -31,6 +31,7 @@ test -f /usr/share/havora/modules/identity/quadlet/havora-identity-samba.contain
 test -f /usr/share/havora/modules/identity/quadlet/havora-identity-authelia.container
 test -x /usr/share/havora/modules/identity/scripts/accounts
 test -x /usr/share/havora/modules/identity/scripts/mfa-guard
+test -x /usr/share/havora/modules/identity/scripts/token-guard
 test -x /usr/share/havora/modules/identity/scripts/users
 test -x /usr/share/havora/modules/identity/scripts/reset-acl
 test -x /usr/share/havora/modules/identity/scripts/password-policy

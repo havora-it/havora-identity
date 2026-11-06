@@ -1,11 +1,14 @@
 [Unit]
-Description=Havora Workspace: zweiter Faktor (nie an ein neues AD-Konto vererben, TOTP-Erstausstattung)
+Description=Havora Workspace: zweiter Faktor (nie an ein neues AD-Konto vererben, TOTP-Erstausstattung, OIDC-Tokens gesperrter Konten)
 After=havora-unlock.service
 ConditionPathIsMountPoint=/srv/hv/identity
 
 [Service]
 Type=oneshot
 ExecStart=/usr/share/havora/modules/identity/scripts/mfa-guard
+# Refresh- und Access-Tokens gesperrter AD-Konten in Authelia widerrufen
+# (ADR 0034, A7/A8); scheitert es, laufen die übrigen Schritte trotzdem
+ExecStart=-/usr/share/havora/modules/identity/scripts/token-guard
 # TOTP für neue Nutzer der Antwortdatei vorab erzeugen (Einrichtungsblatt);
 # der Schlüssel erscheint dabei nie im Journal
 ExecStart=/usr/sbin/havora-identity user totp --provision

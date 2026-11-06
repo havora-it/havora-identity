@@ -1,3 +1,14 @@
+havora-identity (0.35.0) unstable; urgency=medium
+
+  * OIDC-Tokens gesperrter AD-Konten widerrufen (ADR 0034, A7/A8): Authelia
+    4.39 gibt auf Refresh-Tokens gesperrter Konten weiter neue Tokens aus.
+    scripts/token-guard (mit havora-identity-mfa-guard.service, alle
+    5 min) setzt für jedes gesperrte AD-Konto alle aktiven Refresh- und
+    Access-Tokens in der Datenbank von Authelia auf widerrufen, als
+    Eigentümer der Datei; danach weist Authelia Refresh und userinfo ab.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Sat, 07 Nov 2026 02:00:00 +0100
+
 havora-identity (0.34.1) unstable; urgency=medium
 
   * Authelia wartet bis zu 60 s auf das Mail-Relay (notifier.smtp.timeout,
