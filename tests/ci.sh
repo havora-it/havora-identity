@@ -12,6 +12,9 @@ cp -a "$src" /build && cd /build
 sh tests/lint.sh
 dpkg-buildpackage -us -uc -b >/dev/null
 lintian --fail-on error,warning ../havora-identity_*.deb
+# havora.safefs (havora-core >= 0.79.0) aus dem Klon von freehold-core: für den
+# Installationstest (havora-core ist ein Platzhalter) und die Tests
+export HAVORA_CORE_LIB="${HAVORA_CORE_SRC:?HAVORA_CORE_SRC fehlt: Klon von freehold-core (havora.safefs)}"
 # Platzhalter für havora-core und havora-host (eigene Repos). Version ist
 # die Mindestversion aus debian/control, damit eine angehobene Abhängigkeit
 # den Installationstest nicht bricht
@@ -63,4 +66,4 @@ echo "Installationstest OK"
 # legt Dienstnutzer und /run/user an, deshalb nach dem Installationstest.
 # Einrichtungsblatt (havora.pdf aus havora-core): Quellbaum von
 # freehold-core in HAVORA_CORE_SRC (Workflow), sonst übersprungen
-HAVORA_TEST_CONTAINER=1 python3 -m pytest -q -rs tests
+PYTHONPATH="$HAVORA_CORE_SRC" HAVORA_TEST_CONTAINER=1 python3 -m pytest -q -rs tests

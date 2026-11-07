@@ -1,3 +1,22 @@
+havora-identity (0.39.1) unstable; urgency=medium
+
+  * certsync (Timer, root): LDAPS-Zertifikat, Schlüssel und CA im
+    TLS-Verzeichnis von Samba (Home von hv-identity) über havora.safefs
+    (havora-core >= 0.79.0) und Deskriptoren: O_NOFOLLOW, Inode bleibt
+    (Datei-Mounts), Eigentümer und Rechte per Deskriptor, keine Datei mit
+    mehreren harten Links. Bisher folgten open(O_TRUNC), chmod und chown
+    einem Symlink, den hv-identity anlegen kann. Das Zertifikat aus dem
+    Speicher von hv-proxy und die Root werden ohne Symlink-Folge gelesen;
+    die Sicherung samba-selbstsigniert ebenso über havora.safefs.
+  * gpo und admx (Timer/Path-Units, root): Zustand (gpo-status.json,
+    lib/havora-admx.json) atomar über havora.safefs statt der Temp-Datei
+    <datei>.tmp mit festem Namen; gpo legt die Datei für smbclient in
+    cache/havora-gpo ohne Symlink-Folge ab.
+  * Tests: Angriffstests mit Symlinks (als root im CI-Container); die CI
+    braucht dafür freehold-core (HAVORA_CORE_SRC, jetzt Pflicht).
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Sat, 07 Nov 2026 20:50:00 +0100
+
 havora-identity (0.39.0) unstable; urgency=medium
 
   * admin.<domain> ohne havora-admin: Die Wurzel (und jeder Pfad außer

@@ -102,6 +102,11 @@ import sys
 import time
 from pathlib import Path
 
+# havora.safefs aus havora-core (>= 0.79.0): /srv/hv/identity gehört
+# hv-identity, der dort Einträge durch Symlinks ersetzen kann
+sys.path.insert(0, os.environ.get("HAVORA_CORE_LIB", "/usr/share/havora-core"))
+from havora import safefs  # noqa: E402
+
 CONF = Path(os.environ.get("HAVORA_IDENTITY_GPO_CONF", "/etc/havora/identity-gpo.json"))
 GPO_DIR = Path(os.environ.get("HAVORA_GPO_DIR", "/etc/havora/gpo.d"))
 STATE = Path(os.environ.get("HAVORA_IDENTITY_GPO_STATE", "/srv/hv/identity/gpo-status.json"))
@@ -632,11 +637,9 @@ class Samba:
 
     def put_file(self, guid, parts, data):
         """Datei per smbclient in den Ordner der GPO (Verzeichnisse anlegen)."""
-        self.work.mkdir(parents=True, exist_ok=True)
-        self.work.chmod(0o755)
+        safefs.ensure_dir(str(self.work), 0o755, parents=True)
         local = self.work / parts[-1]
-        local.write_bytes(data)
-        local.chmod(0o644)
+        safefs.write_file(str(local), data, 0o644)
         base = "\\".join([self.conf["realm"].lower(), "Policies", guid])
         commands = []
         for i in range(1, len(parts)):
@@ -645,7 +648,7 @@ class Samba:
         try:
             self.smb("; ".join(commands), f"{parts[-1]} nach {guid}")
         finally:
-            local.unlink(missing_ok=True)
+            safefs.unlink(str(local), missing_ok=True)
 
     def delete_file(self, guid, parts):
         base = "\\".join([self.conf["realm"].lower(), "Policies", guid])
@@ -884,10 +887,8 @@ def read_conf(path=CONF):
 
 def save_state(result, path=STATE):
     data = dict(result, time=int(time.time()))
-    tmp = Path(str(path) + ".tmp")
-    tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False) + "\n")
-    tmp.chmod(0o644)
-    tmp.replace(path)
+    # atomar über havora.safefs (Zufallsname statt <datei>.tmp, keine Symlink-Folge)
+    safefs.write_file(str(path), json.dumps(data, indent=1, ensure_ascii=False) + "\n", 0o644)
 
 
 def status(path=STATE, now=time.time):
@@ -947,7 +948,7 @@ def main(argv):
     try:
         broken = {path.stem for path in GPO_DIR.glob("*.json")} - set(definitions)
         result = sync(definitions, Samba(conf), dry_run=dry_run, keep=broken)
-    except (GpoError, subprocess.TimeoutExpired) as e:
+    except (GpoError, subprocess.TimeoutExpired, safefs.SafeFsError) as e:
         result = {"gpos": [], "conflicts": [], "errors": [str(e)], "disabled_links": [], "deleted": [],
                   "warnings": []}
         print(f"FEHLER {e}", file=sys.stderr)
