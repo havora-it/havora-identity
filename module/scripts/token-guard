@@ -5,7 +5,7 @@ Authelia lässt ein im AD gesperrtes Konto nicht mehr an und beendet seine
 Sitzung, gibt aber auf Refresh-Tokens weiter neue Tokens aus (Authelia 4.39,
 geprüft): Apps mit offline_access (OpenCloud-Apps, Webmailer, Matrix …)
 blieben angemeldet. Dieser Abgleich liest alle Nutzerkonten aus dem AD und
-setzt für jedes gesperrte Konto alle Refresh- und Access-Tokens in der
+setzt für jedes gesperrte bzw. abgelaufene (accountExpires) Konto alle Refresh- und Access-Tokens in der
 Datenbank von Authelia (/srv/hv/identity/authelia/db.sqlite3) auf
 widerrufen; danach weist Authelia Refresh (invalid_grant) und userinfo (401)
 ab. Authelia bietet dafür keinen Befehl; geschrieben wird als Eigentümer der
@@ -23,6 +23,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 SAMBA_EXEC = os.environ.get("HAVORA_SAMBA_EXEC", "/usr/sbin/havora-samba-exec")
@@ -53,10 +54,22 @@ print(json.dumps(counts))
 """
 
 
+def account_expired(value, now=None):
+    """accountExpires (FILETIME, 100 ns seit 1601) erreicht? 0 und 2^63-1: läuft nie ab."""
+    try:
+        ticks = int(value or 0)
+    except ValueError:
+        return False
+    if ticks <= 0 or ticks >= 0x7FFFFFFFFFFFFFFF:
+        return False
+    return ticks / 10_000_000 - 11644473600 <= (now or time.time())
+
+
 def disabled_accounts(run=subprocess.run):
-    """Namen (klein) gesperrter Nutzerkonten im AD."""
+    """Namen (klein) gesperrter bzw. abgelaufener (accountExpires) Nutzerkonten im AD."""
     out = run([SAMBA_EXEC, "ldbsearch", "-H", SAM, "(sAMAccountType=805306368)", "sAMAccountName",
-               "userAccountControl"], capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+               "userAccountControl", "accountExpires"], capture_output=True, text=True, timeout=120,
+              stdin=subprocess.DEVNULL)
     if out.returncode != 0:
         raise RuntimeError(f"ldbsearch: {(out.stderr or out.stdout).strip()[:200]}")
     found, entry = [], {}
@@ -66,7 +79,8 @@ def disabled_accounts(run=subprocess.run):
                 uac = int(entry.get("useraccountcontrol", "0"))
             except ValueError:
                 uac = 0
-            if entry.get("samaccountname") and uac & UF_ACCOUNTDISABLE:
+            if entry.get("samaccountname") and (uac & UF_ACCOUNTDISABLE
+                                                or account_expired(entry.get("accountexpires"))):
                 found.append(entry["samaccountname"].lower())
             entry = {}
         elif ": " in line and not line.startswith("#"):

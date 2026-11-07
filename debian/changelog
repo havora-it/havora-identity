@@ -1,3 +1,12 @@
+havora-identity (0.38.0) unstable; urgency=medium
+
+  * token-guard: abgelaufene AD-Konten (accountExpires in der
+    Vergangenheit) wie gesperrte behandeln und ihre OIDC-Tokens widerrufen.
+    Bisher zählte nur das Sperr-Bit (Sicherheitsaudit havora-mail 0.24.1,
+    expired-ad-account-keeps-device-passwords; dieselbe Lücke).
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Sat, 07 Nov 2026 18:00:00 +0100
+
 havora-identity (0.37.0) unstable; urgency=medium
 
   * Netzlaufwerke: Drives.xml beginnt mit „Alle Laufwerke entfernen“
