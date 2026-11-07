@@ -626,7 +626,32 @@ def test_proxy_samadcon_under_ad():
     # Kein handle ohne Pfad: das wäre die Wurzel von havora-admin
     assert "\nhandle {" not in admin
     alone = render("proxy-admin.caddy.j2", active={"identity", "proxy"})
-    assert "\nhandle {\n\tredir * /ad/ 302\n}" in alone
+    assert "\nhandle {\n\troute {\n\t\timport havora-auth\n\t\tredir * /ad/ 302\n\t}\n}" in alone
+
+
+@pytest.mark.parametrize("active", [{"identity", "proxy", "admin"}, {"identity", "proxy"}])
+def test_proxy_admin_handles_auth_first(active):
+    """Jedes handle in proxy-admin.caddy beginnt mit der Anmeldung (havora-auth),
+    auch die Weiterleitung der Wurzel ohne havora-admin (bis 0.38.0 ohne
+    Anmeldung: 302 auf /ad/ vor Authelia, E2E Gesamt 2026-11-07). Außerhalb
+    eines handle nur die Slash-Weiterleitung /ad -> /ad/."""
+    text = render("proxy-admin.caddy.j2", active=active)
+    lines = [line for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+    handles = [i for i, line in enumerate(lines) if line.startswith("handle")]
+    assert handles
+    for i in handles:
+        # Caddy sortiert Direktiven: redir, respond u. a. liefen vor
+        # forward_auth. Deshalb nur reverse_proxy (nach forward_auth) direkt
+        # im handle, alles andere in route mit der Anmeldung zuerst
+        body = lines[i + 1:lines.index("}", i)]
+        if body[0] == "\troute {":
+            assert body[1] == "\t\timport havora-auth", body
+        else:
+            assert body[0] == "\timport havora-auth", body
+            assert {line.split()[0] for line in body if line.startswith("\t") and not line.startswith("\t\t")} \
+                <= {"import", "reverse_proxy", "}"}, body
+    top = [line for line in lines if not line.startswith(("\t", "}", "handle"))]
+    assert top == ["@havora_samadcon path /ad/* /api/* /assets/* /favicon.svg", "redir /ad /ad/ 308"]
 
 
 def test_firewall_dnat_to_service_ip():
