@@ -68,6 +68,23 @@ def test_disabled_accounts():
     assert guard.disabled_accounts(run=ldbsearch) == ["anna", "carl"]
 
 
+def test_expired_accounts_count_as_disabled():
+    """accountExpires in der Vergangenheit wie gesperrt (Audit havora-mail 0.24.1:
+    expired-ad-account-keeps-device-passwords); 0 und 2^63-1: läuft nie ab."""
+    ldif = "".join(f"# record\ndn: CN={n},DC=ad\nsAMAccountName: {n}\nuserAccountControl: 512\n{v}\n"
+                   for n, v in (("alt", "accountExpires: 130000000000000000"),
+                                ("neu", "accountExpires: 200000000000000000"),
+                                ("nie", "accountExpires: 9223372036854775807"),
+                                ("null", "accountExpires: 0"), ("ohne", "")))
+    calls = []
+
+    def run(cmd, **kw):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, ldif, "")
+    assert guard.disabled_accounts(run=run) == ["alt"]
+    assert "accountExpires" in calls[0]
+
+
 def test_ad_error():
     def broken(cmd, **kw):
         return subprocess.CompletedProcess(cmd, 1, "", "kein DC")
