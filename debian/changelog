@@ -1,4 +1,4 @@
-havora-identity (0.38.1) unstable; urgency=medium
+havora-identity (0.39.1) unstable; urgency=medium
 
   * certsync (Timer, root): LDAPS-Zertifikat, Schlüssel und CA im
     TLS-Verzeichnis von Samba (Home von hv-identity) über havora.safefs
@@ -15,7 +15,23 @@ havora-identity (0.38.1) unstable; urgency=medium
   * Tests: Angriffstests mit Symlinks (als root im CI-Container); die CI
     braucht dafür freehold-core (HAVORA_CORE_SRC, jetzt Pflicht).
 
- -- Thorsten Spille <thorsten.spille@gmail.com>  Sat, 07 Nov 2026 20:24:11 +0100
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Sat, 07 Nov 2026 20:50:00 +0100
+
+havora-identity (0.39.0) unstable; urgency=medium
+
+  * admin.<domain> ohne havora-admin: Die Wurzel (und jeder Pfad außer
+    SAMADCON) leitet erst nach der Anmeldung bei Authelia auf /ad/ weiter.
+    Bisher kam ohne Sitzung zuerst 302 auf /ad/ und die Anmeldung erst
+    dort (seit 0.34.0; E2E Gesamt 2026-11-07, Prüfung „admin aus
+    internal_networks“). SAMADCON selbst war nie ohne Anmeldung
+    erreichbar. Die Weiterleitung steht in route nach havora-auth, weil
+    Caddy redir sonst vor forward_auth sortiert.
+  * Regressionstests: jedes handle in proxy-admin.caddy beginnt mit der
+    Anmeldung (test_module.py), und tests/test_caddy.py spielt alle Pfade
+    mit echtem Caddy durch (HAVORA_TEST_CADDY_IMAGE, mit podman; ohne
+    übersprungen).
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Sat, 07 Nov 2026 20:00:00 +0100
 
 havora-identity (0.38.0) unstable; urgency=medium
 
