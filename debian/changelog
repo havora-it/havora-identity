@@ -1,3 +1,18 @@
+havora-identity (0.37.0) unstable; urgency=medium
+
+  * Netzlaufwerke: Drives.xml beginnt mit „Alle Laufwerke entfernen“
+    (Entscheidung Thorsten 2026-11-07). Hat eine Definition mindestens
+    ein Laufwerk, schreibt scripts/gpo als erstes Element „Löschen, alle
+    ab A:“ ([MS-GPPREF] 2.2.1.4.1: action D, useLetter 0) ohne
+    Zielgruppe mit fester uid, danach die Laufwerke mit ihren Gruppen.
+    Wer eine Gruppe verlässt oder dessen Freigabe wegfällt, verliert das
+    Laufwerk bei der nächsten Anwendung sicher. Nebenwirkung: trennt auch
+    von Hand verbundene Laufwerke und solche aus vorher verarbeiteten
+    GPOs (README). Abschaltbar mit "remove_all_first": false.
+    Bestehende Drives.xml gleicht der nächste Abgleich an.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Sat, 07 Nov 2026 14:00:00 +0100
+
 havora-identity (0.36.0) unstable; urgency=medium
 
   * Verwaltete GPOs: Netzlaufwerke (Entscheidung Thorsten 2026-11-07,
