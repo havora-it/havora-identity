@@ -14,15 +14,12 @@ jobs:
     steps:
       - uses: https://code.bashclub.org/bashclub/ci-tools/setup-distro@v1
       - uses: actions/checkout@v4
-      - name: freehold-core holen (havora.pdf für die Tests des Einrichtungsblatts)
+      - name: freehold-core holen (havora.safefs, havora.pdf für die Tests)
         env:
           TOKEN: ${{ secrets.FREEHOLD_CI_TOKEN }}
           BRANCH: ${{ github.head_ref || github.ref_name }}
         run: |
-          if [ -z "$TOKEN" ]; then
-            echo "::warning::Tests des Einrichtungsblatts übersprungen: Org-Secret FREEHOLD_CI_TOKEN fehlt"
-            exit 0
-          fi
+          if [ -z "$TOKEN" ]; then echo "::error::Org-Secret FREEHOLD_CI_TOKEN fehlt (Lesezugriff auf freehold-core)"; exit 1; fi
           auth=$(printf 'ci:%s' "$TOKEN" | base64 -w0)
           url=https://code.bashclub.org/freehold-office/freehold-core.git
           # Gleichnamiger Branch (Änderung über beide Repos), sonst main

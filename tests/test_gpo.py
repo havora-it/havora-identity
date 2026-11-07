@@ -946,3 +946,47 @@ def test_authelia_wartet_auf_uhr():
     first = [line for line in service.splitlines() if line.startswith("ExecStartPre=")][0]
     assert first.startswith("ExecStartPre=-chronyc waitsync ")
     assert "Restart=on-failure" in service and "RestartSec=10s" in service
+
+
+# --- Angriffe über Symlinks (havora.safefs): gpo und admx laufen als root
+# (Timer/Path-Units) und schreiben in /srv/hv/identity (hv-identity). Nur als
+# root aussagekräftig (CI-Container).
+ATTACKER = 65534  # nobody
+needs_root = pytest.mark.skipif(os.geteuid() != 0, reason="Angriffstest braucht root (Container)")
+
+
+def identity_home(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    os.chown(home, ATTACKER, ATTACKER)
+    victim = tmp_path / "victim"
+    victim.write_text("GEHEIM")
+    return home, victim
+
+
+def intact(v):
+    st = v.stat()
+    return v.read_text() == "GEHEIM" and (st.st_uid, st.st_mode & 0o777) == (0, 0o644)
+
+
+@needs_root
+@pytest.mark.parametrize("module", ["gpo", "admx"])
+def test_save_state_symlink_tmp(tmp_path, module):
+    home, victim = identity_home(tmp_path)
+    state = home / "state.json"
+    (home / "state.json.tmp").symlink_to(victim)
+    mod = gpo if module == "gpo" else admx
+    mod.save_state({"gpos": [], "errors": []} if module == "gpo" else {"sources": {}}, state)
+    assert intact(victim)
+    assert json.loads(state.read_text())
+
+
+@needs_root
+def test_put_file_symlink_work(tmp_path):
+    home, victim = identity_home(tmp_path)
+    (home / "work").symlink_to(tmp_path)
+    samba = gpo.Samba({"realm": "ad.muster.de", "domain_dn": "DC=x", "auth_file": "a"},
+                      run=lambda *a, **k: None, exec_path="exec", sysvol=tmp_path / "sysvol", work=home / "work")
+    with pytest.raises(Exception, match="Symlink"):
+        samba.put_file("{1}", ("victim",), b"x")
+    assert intact(victim)

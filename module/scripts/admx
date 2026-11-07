@@ -45,6 +45,11 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+# havora.safefs aus havora-core (>= 0.79.0): /srv/hv/identity gehört
+# hv-identity, der dort Einträge durch Symlinks ersetzen kann
+sys.path.insert(0, os.environ.get("HAVORA_CORE_LIB", "/usr/share/havora-core"))
+from havora import safefs  # noqa: E402
+
 CONF = Path(os.environ.get("HAVORA_IDENTITY_GPO_CONF", "/etc/havora/identity-gpo.json"))
 SOURCES = Path(os.environ.get("HAVORA_IDENTITY_ADMX_SOURCES",
                               "/usr/share/havora/modules/identity/admx/sources.json"))
@@ -265,10 +270,8 @@ def admxload(conf, container_dir, run=subprocess.run):
 
 
 def save_state(state, path=STATE):
-    tmp = Path(str(path) + ".tmp")
-    tmp.write_text(json.dumps(state, indent=1, ensure_ascii=False) + "\n")
-    tmp.chmod(0o644)
-    tmp.replace(path)
+    # atomar über havora.safefs (Zufallsname statt <datei>.tmp, keine Symlink-Folge)
+    safefs.write_file(str(path), json.dumps(state, indent=1, ensure_ascii=False) + "\n", 0o644)
 
 
 def install(conf, source, version, entry, languages, work, run, opener, log, central=None):
@@ -396,7 +399,7 @@ def main(argv):
             return 0
         WORK.mkdir(exist_ok=True)
         return sync(conf, sources, dry_run="--dry-run" in argv)
-    except AdmxError as e:
+    except (AdmxError, safefs.SafeFsError) as e:
         print(f"FEHLER {e}", file=sys.stderr)
         return 1
 

@@ -80,3 +80,68 @@ def test_without_certificate(tmp_path, capsys):
         p.unlink()
     assert cs.certsync(conf, lambda *a, **k: None) == []
     assert "noch kein Zertifikat" in capsys.readouterr().out
+
+
+# --- Angriffe über Symlinks (havora.safefs): certsync läuft als root
+# (Timer); TLS-Verzeichnis gehört hv-identity, der Caddy-Speicher hv-proxy.
+# Nur als root aussagekräftig (CI-Container).
+import pytest  # noqa: E402
+
+ATTACKER = 65534  # nobody
+needs_root = pytest.mark.skipif(os.geteuid() != 0, reason="Angriffstest braucht root (Container)")
+
+
+def hostile(tmp_path):
+    conf = setup(tmp_path)
+    for p in [tmp_path / "tls", *(tmp_path / "caddy").rglob("*"), tmp_path / "caddy"]:
+        if p.is_dir():
+            os.chown(p, ATTACKER, ATTACKER)
+    victim = tmp_path / "victim"
+    victim.write_text("GEHEIM")
+    return conf, victim
+
+
+def intact(v):
+    st = v.stat()
+    return v.read_text() == "GEHEIM" and (st.st_uid, st.st_mode & 0o777) == (0, 0o644)
+
+
+def ok(*a, **k):
+    return type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+
+@needs_root
+def test_certsync_symlink_file(tmp_path):
+    cs = load()
+    conf, victim = hostile(tmp_path)
+    (tmp_path / "tls" / "key.pem").unlink()
+    (tmp_path / "tls" / "key.pem").symlink_to(victim)
+    with pytest.raises(Exception, match="Symlink"):
+        cs.certsync(conf, ok)
+    assert intact(victim)
+
+
+@needs_root
+def test_certsync_symlink_dir(tmp_path):
+    cs = load()
+    conf, victim = hostile(tmp_path)
+    home = tmp_path / "home"
+    home.mkdir()
+    os.chown(home, ATTACKER, ATTACKER)
+    (home / "tls").symlink_to(tmp_path)
+    conf["TLS_DIR"] = str(home / "tls")
+    with pytest.raises(Exception, match="Symlink"):
+        cs.certsync(conf, ok)
+    assert intact(victim) and not (tmp_path / "key.pem").exists()
+
+
+@needs_root
+def test_certsync_symlink_in_caddy_storage(tmp_path):
+    cs = load()
+    conf, victim = hostile(tmp_path)
+    key = next((tmp_path / "caddy").rglob("*.key"))
+    key.unlink()
+    key.symlink_to(victim)
+    with pytest.raises(Exception, match="Symlink"):
+        cs.certsync(conf, ok)
+    assert b"GEHEIM" not in (tmp_path / "tls" / "key.pem").read_bytes()
