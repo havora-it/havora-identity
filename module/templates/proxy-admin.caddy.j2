@@ -22,10 +22,15 @@ handle @havora_samadcon {
 	}
 }
 {% if not module_active("admin") -%}
-# Ohne havora-admin: alte Lesezeichen auf die Wurzel führen zu SAMADCON
-# (die Anmeldung folgt dort)
+# Ohne havora-admin: alte Lesezeichen auf die Wurzel führen zu SAMADCON.
+# Anmeldung vor der Weiterleitung wie an jedem anderen Pfad: ohne Sitzung
+# geht es direkt zu Authelia, nicht erst nach /ad/ (bis 0.38.0). route hält
+# die Reihenfolge fest: Caddy sortiert redir sonst vor forward_auth
 handle {
-	redir * /ad/ 302
+	route {
+		import havora-auth
+		redir * /ad/ 302
+	}
 }
 {% endif -%}
 {% else -%}
