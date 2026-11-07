@@ -473,20 +473,26 @@ def xml_tree(data):
 def test_render_drives_reference():
     resolved, warnings = gpo.resolve_drives(DRIVES, lookup(DRIVE_SIDS))
     assert warnings == []
-    data = gpo.render_drives("files-drives", resolved, "MUSTER", "2026-11-07 10:00:00")
+    data = gpo.render_drives("files-drives", resolved, "MUSTER", "2026-11-07 10:00:00", remove_all=True)
     assert data.startswith(b'<?xml version="1.0" encoding="utf-8"?>\r\n<Drives ')
     reference = (ROOT / "tests" / "fixtures-drives.xml").read_bytes()
     assert xml_tree(data) == xml_tree(reference)
     # feste uid je GPO und Laufwerk, im GUID-Format
     import xml.etree.ElementTree as ET
     uids = [d.get("uid") for d in ET.fromstring(data)]
-    assert uids == [gpo.drive_uid("files-drives", "P"), gpo.drive_uid("files-drives", "Z")]
-    assert all(gpo.GUID.fullmatch(u) for u in uids) and uids[0] != uids[1]
+    assert uids == [gpo.remove_all_uid("files-drives"), gpo.drive_uid("files-drives", "P"),
+                    gpo.drive_uid("files-drives", "Z")]
+    assert all(gpo.GUID.fullmatch(u) for u in uids) and len(set(uids)) == 3
+    assert gpo.remove_all_uid("files-drives") == gpo.remove_all_uid("files-drives") != gpo.remove_all_uid("x")
+    # ohne remove_all: nur die Laufwerke (Verhalten 0.36.0)
+    plain = gpo.render_drives("files-drives", resolved, "MUSTER", "2026-11-07 10:00:00")
+    assert xml_tree(plain)[2] == xml_tree(reference)[2][1:]
     assert 'changed="2026-11-07 10:00:00"' in data.decode()
     # nur der Zeitstempel unterscheidet: gleich
-    later = gpo.render_drives("files-drives", resolved, "MUSTER", "2027-01-01 00:00:00")
+    later = gpo.render_drives("files-drives", resolved, "MUSTER", "2027-01-01 00:00:00", remove_all=True)
     assert later != data and gpo.drives_equal(later, data)
-    assert not gpo.drives_equal(gpo.render_drives("files-drives", resolved[:1], "MUSTER"), data)
+    assert not gpo.drives_equal(gpo.render_drives("files-drives", resolved[:1], "MUSTER", remove_all=True), data)
+    assert not gpo.drives_equal(plain, data)
     assert gpo.drives_equal(None, None) and not gpo.drives_equal(None, data)
 
 
@@ -525,6 +531,8 @@ def test_validate_drives():
         assert gpo.validate("files-drives", dict(NETZ, drives=[drive])), drive
     assert gpo.validate("files-drives", dict(NETZ, drives=[DRIVES[0], DRIVES[0]]))
     assert gpo.validate("files-drives", dict(NETZ, drives={}))
+    assert gpo.validate("files-drives", dict(NETZ, remove_all_first=False)) == []
+    assert gpo.validate("files-drives", dict(NETZ, remove_all_first="ja"))
     assert gpo.ldap_escape("Freigabe Daten (lesen)") == "Freigabe Daten \\28lesen\\29"
 
 
@@ -555,6 +563,12 @@ def test_sync_drives():
     assert samba.user_ext[dn] == gpo.wanted_user_extensions(NETZ, True)
     text = samba.files[(guid, gpo.DRIVES_XML)].decode()
     assert 'name="MUSTER\\Freigabe Daten (lesen)" sid="S-1-5-21-1-2-3-1203"' in text
+    # Reihenfolge: Löschelement zuerst (ohne Filter), dann die Laufwerke
+    import xml.etree.ElementTree as ET
+    items = list(ET.fromstring(samba.files[(guid, gpo.DRIVES_XML)]))
+    assert [i.find("Properties").get("action") for i in items] == ["D", "R", "U"]
+    assert items[0].find("Properties").get("useLetter") == "0" and items[0].find("Filters") is None
+    assert items[0].get("uid") == gpo.remove_all_uid("files-drives")
     assert result["gpos"][0]["drives"] == 2 and not result["warnings"] and not result["errors"]
     # zweiter Lauf: nichts zu tun (auch nicht wegen des Zeitstempels)
     samba.calls.clear()
@@ -594,10 +608,42 @@ def test_sync_drives_missing_group_then_later():
     result = gpo.sync({"files-drives": NETZ}, samba, log=log.append)
     assert not result["warnings"] and [c[0] for c in samba.calls] == ["put", "bumpuser"]
     assert 'letter="Z"' in samba.files[(guid, gpo.DRIVES_XML)].decode()
-    # keine Gruppe da: keine Datei, keine Erweiterung, GPO trotzdem angelegt
+    # keine Gruppe da: nur das Löschelement (alte Zuordnungen fallen weg), GPO angelegt
     samba = FakeSamba()
     result = gpo.sync({"files-drives": NETZ}, samba, log=log.append)
+    assert [c[0] for c in samba.calls] == ["create", "set", "put", "set", "bumpuser", "setlink"]
+    assert len(result["warnings"]) == 2
+    import xml.etree.ElementTree as ET
+    guid = result["gpos"][0]["guid"]
+    items = list(ET.fromstring(samba.files[(guid, gpo.DRIVES_XML)]))
+    assert len(items) == 1 and items[0].find("Properties").get("action") == "D"
+    # dasselbe mit remove_all_first false: keine Datei, keine Erweiterung (wie 0.36.0)
+    samba = FakeSamba()
+    result = gpo.sync({"files-drives": dict(NETZ, remove_all_first=False)}, samba, log=log.append)
     assert [c[0] for c in samba.calls] == ["create", "set", "setlink"] and len(result["warnings"]) == 2
+
+
+def test_sync_drives_remove_all_switch():
+    samba = FakeSamba()
+    samba.sids.update(DRIVE_SIDS)
+    log = []
+    result = gpo.sync({"files-drives": dict(NETZ, remove_all_first=False)}, samba, log=log.append)
+    guid = result["gpos"][0]["guid"]
+    text = samba.files[(guid, gpo.DRIVES_XML)].decode()
+    assert 'action="D"' not in text and text.count("<Drive ") == 2
+    # Umschalten auf Standard: Datei neu mit Löschelement vorn, Version erhöht
+    samba.calls.clear()
+    gpo.sync({"files-drives": NETZ}, samba, log=log.append)
+    assert [c[0] for c in samba.calls] == ["put", "bumpuser"]
+    text = samba.files[(guid, gpo.DRIVES_XML)].decode()
+    assert text.index('action="D"') < text.index('letter="P"') < text.index('letter="Z"')
+    # idempotent: nichts mehr zu tun
+    samba.calls.clear()
+    gpo.sync({"files-drives": NETZ}, samba, log=log.append)
+    assert samba.calls == []
+    # keine Laufwerke: auch kein Löschelement, Datei weg
+    gpo.sync({"files-drives": dict(NETZ, drives=[])}, samba, log=log.append)
+    assert (guid, gpo.DRIVES_XML) not in samba.files
 
 
 def test_status_warnings(tmp_path):
