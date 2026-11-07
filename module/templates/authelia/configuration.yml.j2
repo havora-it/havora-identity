@@ -12,7 +12,12 @@ certificates_directory: /etc/havora/certs
 default_2fa_method: totp
 
 server:
-  address: tcp://:9091/
+  # Nur Unix-Socket (ab 0.40.0, Entscheidung Thorsten 2026-11-07): Verzeichnis
+  # /run/havora-proxy/authelia des Hosts (0750 hv-identity:hv-proxy, dazu
+  # ACL für die Gruppe hv-sso: havora-admin, Webmail-SSO); kein anderer
+  # lokaler Prozess erreicht Forward-Auth oder kann X-Forwarded-For fälschen.
+  # umask 0111: Socket 0666, Zugriff regelt das Verzeichnis
+  address: unix:///run/havora-authelia/authelia.sock?umask=0111
   # Logo (Bildmarke von Havora als App-Icon) und Favicon für die
   # Anmeldeseite, auch als Logo in den Mails (/static/media/logo.png);
   # aus havora-branding (/usr/share/havora/branding/web, app-icon.png und

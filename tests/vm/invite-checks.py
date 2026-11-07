@@ -10,6 +10,7 @@ mail-e2e.py in /root/identity-e2e.json.
 
 Aufruf: invite-checks.py <schritt> [args]; Ausgabe ohne Token, Passwörter und Schlüssel.
 """
+import grp
 import html
 import http.client
 import importlib.machinery
@@ -20,6 +21,7 @@ import re
 import secrets
 import socket
 import ssl
+import stat
 import subprocess
 import sys
 import tempfile
@@ -133,7 +135,7 @@ def link_of(output):
 # --- Schritte auf dem Server ----------------------------------------------------
 
 def step_service():
-    """Beide Container healthy, nur 127.0.0.1:9092, öffentlicher Teil ohne Geheimnisse, Route bei Caddy."""
+    """Beide Container healthy, nur Unix-Socket (kein Port 9092), öffentlicher Teil ohne Geheimnisse, Route bei Caddy."""
     st = run("havora", "status", "--json").stdout
     for comp in ("invite", "invite-helper"):
         c = next((c for c in json.loads(st)["containers"] if c["service"] == "identity" and c["component"] == comp),
@@ -154,19 +156,29 @@ def step_service():
         fail(f"invite-helper.json {hmode}")
     listen = run("ss", "-Htlnp").stdout
     lines = [line for line in listen.splitlines() if ":9092 " in line]
-    if not lines or any("127.0.0.1:9092" not in line for line in lines):
-        fail(f"Port 9092: {lines}")
+    if lines:
+        fail(f"Port 9092 offen (ab 0.40.0 nur Unix-Socket): {lines}")
+    rundir = os.stat("/run/havora-proxy/identity")
+    if (oct(rundir.st_mode & 0o7777) != "0o750" or grp.getgrgid(rundir.st_gid).gr_name != "hv-proxy"
+            or not stat.S_ISSOCK(os.stat("/run/havora-proxy/identity/invite.sock").st_mode)):
+        fail("Socket /run/havora-proxy/identity/invite.sock bzw. Verzeichnis (0750 hv-identity:hv-proxy) fehlt")
+    # Andere lokale Nutzer kommen nicht an den Socket (nobody), Caddy schon (über Caddy geprüft unten)
+    probe = run("runuser", "-u", "nobody", "--", "python3", "-c",
+                "import socket; s=socket.socket(socket.AF_UNIX); s.connect('/run/havora-proxy/identity/invite.sock')",
+                check=False)
+    if probe.returncode == 0:
+        fail("nobody erreicht den Socket der Willkommensseite")
     mode = oct(os.stat("/srv/hv/identity/invite.json").st_mode & 0o777)
     # Ab 0.27.0 legt havora-proxy die Site start.<domain> an, identity hängt
     # seinen Teil unter proxy.d/start/ ein
     caddy = Path("/etc/havora/proxy.d/start/identity.caddy").read_text()
-    if ("reverse_proxy 127.0.0.1:9092" not in caddy or "log_skip /i/*" not in caddy or "havora-ratelimit" not in caddy
+    if ("reverse_proxy unix//run/havora-proxy/identity/invite.sock" not in caddy or "log_skip /i/*" not in caddy or "havora-ratelimit" not in caddy
             or "__Host-havora_invite" not in caddy):
         fail("Route start.<domain> fehlt")
     acct = run("samba-tool", "user", "show", "havora-invite").stdout
     if "havora-service-accounts" not in acct:
         fail("Dienstkonto havora-invite fehlt bzw. nicht in havora-service-accounts")
-    ok(f"invite und invite-helper healthy, nur 127.0.0.1:9092; öffentlicher Teil ohne Geheimnisse und ohne "
+    ok(f"invite und invite-helper healthy, nur Unix-Socket (nobody abgewiesen); öffentlicher Teil ohne Geheimnisse und ohne "
        f"Authelia/Ablage ({mounts.strip()}), invite.json {mode}, invite-helper.json {hmode}, Socket {sock}; "
        f"Dienstkonto havora-invite; Route start.{domain()} (Rate-Limit, log_skip /i/*)")
 

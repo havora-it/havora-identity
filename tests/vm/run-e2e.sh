@@ -36,7 +36,9 @@ sut "havora status" >"$out-status.txt" 2>&1
 sed 's/^/       /' "$out-status.txt"
 check "Wiederherstellungsschlüssel ausdrucken und bestätigen (sonst WARN)" mc recovery-ausdruck
 check "Status (Checkmk) nichts WARN/CRIT" sut "! /usr/lib/check_mk_agent/local/havora | grep -E '^[123] '"
-check "Ports: Authelia und SAMADCON nur auf 127.0.0.1" sut "ss -Htlnp | grep -E ':(9091|9443) ' | awk '{print \$4}' | sort | tr '\\n' ' ' | grep -qx '127.0.0.1:9091 127.0.0.1:9443 '"
+check "Ports: SAMADCON nur auf 127.0.0.1, Authelia ohne Port (ab 0.40.0)" sut "ss -Htlnp | grep -E ':(9091|9443) ' | awk '{print \$4}' | sort | tr '\\n' ' ' | grep -qx '127.0.0.1:9443 '"
+check "Authelia nur über den Unix-Socket (0750 hv-identity:hv-proxy, ACL hv-sso)" sut "test -S /run/havora-proxy/authelia/authelia.sock && test \$(stat -c '%a %U %G' /run/havora-proxy/authelia) = '750 hv-identity hv-proxy' && getfacl -p /run/havora-proxy/authelia | grep -qx 'group:hv-sso:--x'"
+check "Authelia-Socket: nobody abgewiesen, Caddy (hv-proxy) erreicht ihn" sut "! runuser -u nobody -- python3 -c \"import socket; socket.socket(socket.AF_UNIX).connect('/run/havora-proxy/authelia/authelia.sock')\" 2>/dev/null && runuser -u hv-proxy -- python3 -c \"import socket; socket.socket(socket.AF_UNIX).connect('/run/havora-proxy/authelia/authelia.sock')\""
 check "Authelia von außen nicht erreichbar" infra "! timeout 5 bash -c '</dev/tcp/$ip/9091'"
 check "OIDC-Client des Moduls oidctest in Authelia, Secret als Hash" sut "grep -q 'client_id: havora-e2e' /srv/hv/identity/authelia/configuration.yml && grep -qF 'client_secret: \"\$pbkdf2-sha512\$' /srv/hv/identity/authelia/configuration.yml && test \$(stat -c %a /srv/hv/identity/authelia/configuration.yml) = 600"
 mc smtp >/dev/null 2>&1

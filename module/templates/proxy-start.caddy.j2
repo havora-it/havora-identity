@@ -7,7 +7,8 @@
 # Wurzel nur mit Sitzungs-Cookie (Schritte nach dem Link, 303 auf /). Ohne
 # Cookie zeigt / die Startseite. Rate-Limit von havora-proxy (60 Anfragen je
 # Adresse und Minute, Baustein havora-ratelimit), dahinter die Begrenzung
-# des Dienstes. Links tragen das Token im Pfad (/i/…): nicht ins
+# des Dienstes. Der Dienst lauscht nur auf einem Unix-Socket, den nur Caddy
+# erreicht (ab 0.40.0); deshalb darf er X-Forwarded-For vertrauen. Links tragen das Token im Pfad (/i/…): nicht ins
 # Zugriffsprotokoll von Caddy; Fehlversuche protokolliert der Dienst selbst
 # (ohne Token) für CrowdSec. Die Referrer-Policy des Dienstes (no-referrer)
 # bleibt (havora-proxy setzt seine nur als Vorgabe).
@@ -19,11 +20,11 @@
 handle @havora_invite {
 	import havora-ratelimit invite 60 1m
 	log_skip /i/*
-	reverse_proxy 127.0.0.1:9092
+	reverse_proxy unix//run/havora-proxy/identity/invite.sock
 }
 handle @havora_invite_session {
 	import havora-ratelimit invite 60 1m
-	reverse_proxy 127.0.0.1:9092
+	reverse_proxy unix//run/havora-proxy/identity/invite.sock
 }
 {%- else %}
 # Einladungen abgeschaltet (identity.invite.enabled: false)
