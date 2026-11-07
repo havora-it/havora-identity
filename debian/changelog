@@ -1,3 +1,26 @@
+havora-identity (0.40.0) unstable; urgency=medium
+
+  * Unix-Sockets statt localhost-TCP (Entscheidung Thorsten 2026-11-07,
+    Entwurf ADR 0037): Authelia und die Willkommensseite haben keinen Port
+    auf 127.0.0.1 mehr (9091 und 9092 entfallen im Pod).
+  * Authelia lauscht auf /run/havora-proxy/authelia/authelia.sock
+    (server.address unix://, umask 0111). Verzeichnis 0750
+    hv-identity:hv-proxy plus ACL für die neue Gruppe hv-sso (postinst):
+    Caddy über seine primäre Gruppe, havora-admin und Webmail-SSO über
+    hv-sso. Route sso.<domain> über den Socket. Healthcheck über
+    /proc/net/unix (lauschender Socket; das Image kann kein HTTP über
+    Unix-Sockets), HTTP-Prüfung in havora status (scripts/authelia-status).
+    Alter Socket wird vor dem Start entfernt.
+  * Willkommensseite lauscht auf /run/havora-proxy/identity/invite.sock
+    (nur Caddy); X-Forwarded-For kann kein anderer lokaler Prozess mehr
+    vorgeben. Healthcheck über den Socket.
+  * Verzeichnisse per systemd-tmpfiles (havora-identity.conf) und
+    havora-identity-rundir.service für das erste apply.
+  * Breaks: havora-proxy (<< 0.21.0), havora-admin (<< 0.7.0),
+    havora-mail (<< 0.26.0): Sie kennen den Socket erst ab diesen Versionen.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Sat, 07 Nov 2026 18:00:00 +0100
+
 havora-identity (0.39.1) unstable; urgency=medium
 
   * certsync (Timer, root): LDAPS-Zertifikat, Schlüssel und CA im
