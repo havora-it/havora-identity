@@ -31,6 +31,8 @@ Dieses Programm gleicht die GPOs im AD damit ab:
   mit ODER), CSE „Drive Maps“ in gPCUserExtensionNames eintragen und den
   Benutzer-Teil der Version erhöhen. Fehlt eine Gruppe noch, wird das
   Laufwerk übersprungen (WARN im Status) und beim nächsten Lauf nachgezogen.
+  Ab 0.37.0 steht als erstes Element „Alle Laufwerke entfernen“ in
+  Drives.xml (remove_all_first, Standard an; siehe unten).
 
 Geändert werden nur gekennzeichnete GPOs. Gibt es eine GPO gleichen Namens
 ohne Kennzeichnung (z. B. von Hand angelegt), bleibt sie unberührt: Status
@@ -59,7 +61,8 @@ Format einer Definition:
       "label": "Daten",                   # optional: Anzeigename im Explorer
       "groups": ["Freigabe Daten", "Freigabe Daten (lesen)"],  # mind. eine
       "action": "U",                      # optional: C|R|U|D, Standard U
-      "persistent": false}]}              # optional: „Verbindung wiederherstellen“
+      "persistent": false}],              # optional: „Verbindung wiederherstellen“
+   "remove_all_first": true}              # optional, ab 0.37.0: zuerst alle trennen
 policies im Format von samba-tool gpo load (class MACHINE|USER|BOTH), darf
 leer sein. registry_values wie in GptTmpl.inf ("<Typ>,<Wert>", Typ 4 =
 REG_DWORD); privilege_rights nennt Konten oder Gruppen (sAMAccountName) oder
@@ -70,6 +73,25 @@ der Gruppen (sAMAccountName, beim Abgleich in SIDs aufgelöst). Aktion U
 ist, bekommt es bei der nächsten Anmeldung nicht mehr (ohne persistent).
 Ein Laufwerk, das aus der Liste verschwindet, verschwindet aus Drives.xml;
 ohne Laufwerke wird Drives.xml gelöscht.
+
+remove_all_first (ab 0.37.0, Standard true; Entscheidung Thorsten
+2026-11-07): Hat die Definition mindestens ein Laufwerk, steht in Drives.xml
+als erstes Element „Löschen, alle ab A:“ (action D, useLetter 0, letter A,
+ohne Zielgruppe, feste uid), danach die Laufwerke mit ihren Gruppen. Der
+Client arbeitet die Elemente der Reihe nach ab: Erst werden alle
+Netzlaufwerke getrennt, dann die passenden neu verbunden. Wer eine Gruppe
+verlässt oder dessen Freigabe wegfällt, verliert das Laufwerk so bei der
+nächsten Anwendung sicher, auch wenn es als „dauerhaft“ verbunden war.
+ACHTUNG, Nebenwirkung: Das trennt bei jeder Anwendung ALLE Netzlaufwerke
+des Benutzers (lokale Laufwerke nicht, [MS-GPPREF] 2.2.1.4.1), also auch
+von Hand verbundene und solche aus anderen GPOs, die vorher verarbeitet
+wurden. Reihenfolge der GPOs: lokal, Standort, Domäne, OU (von oben nach
+unten), auf derselben Ebene die mit der höchsten Verknüpfungsreihenfolge
+zuerst und Nummer 1 zuletzt. Die Havora-GPOs hängen an der Domäne:
+Laufwerke aus Standort-GPOs und aus Domänen-GPOs mit höherer Nummer sind
+danach weg, Laufwerke aus OU-GPOs und aus Domänen-GPOs mit kleinerer Nummer
+bleiben. Nur eine Definition sollte das Element setzen. Abschalten mit
+"remove_all_first": false (dann nur noch „nicht dauerhaft“, wie 0.36.0).
 """
 import json
 import os
@@ -168,6 +190,8 @@ def validate(gpo_id, data):
         errors += validate_security(data["security"])
     if "drives" in data:
         errors += validate_drives(data["drives"])
+    if not isinstance(data.get("remove_all_first", True), bool):
+        errors.append("remove_all_first true|false")
     return errors
 
 
@@ -332,6 +356,21 @@ def drive_uid(gpo_id, letter):
     return "{" + str(uuid.uuid5(uuid.NAMESPACE_URL, f"havora:gpo={gpo_id}:drive={letter}")).upper() + "}"
 
 
+def remove_all_uid(gpo_id):
+    """Feste uid des Elements „Alle Laufwerke entfernen“ einer GPO."""
+    return "{" + str(uuid.uuid5(uuid.NAMESPACE_URL, f"havora:gpo={gpo_id}:drive=remove-all")).upper() + "}"
+
+
+def remove_all_item(gpo_id, changed):
+    """Drive-Element „Löschen, alle ab A:“ ([MS-GPPREF] 2.2.1.4.1: action D mit useLetter 0
+    trennt alle Netzlaufwerke von letter bis Z:, lokale Laufwerke übergeht der Client).
+    Ohne Zielgruppe, gilt also für jeden Benutzer der GPO."""
+    props = ('<Properties action="D" thisDrive="NOCHANGE" allDrives="NOCHANGE" userName="" path="" label="" '
+             'persistent="0" useLetter="0" letter="A"/>')
+    return (f'<Drive clsid="{DRIVE_CLSID}" name="A:" status="A:" image="{DRIVE_ACTIONS["D"]}" '
+            f'changed="{changed}" uid="{remove_all_uid(gpo_id)}" bypassErrors="1">{props}</Drive>')
+
+
 def resolve_drives(drives, resolve):
     """([(Laufwerk, [(Name, SID)])], [Warnungen]): Gruppen in SIDs auflösen.
 
@@ -358,12 +397,14 @@ def resolve_drives(drives, resolve):
     return result, warnings
 
 
-def render_drives(gpo_id, resolved, netbios="", changed="2000-01-01 00:00:00"):
+def render_drives(gpo_id, resolved, netbios="", changed="2000-01-01 00:00:00", remove_all=False):
     """Drives.xml wie von der GPMC ([MS-GPPREF] 2.2.1.3, Zielgruppen 2.2.1.1.4 FilterGroup).
 
     resolved aus resolve_drives. Mehrere Gruppen eines Laufwerks sind mit ODER
-    verknüpft (das erste Element trägt wie bei der GPMC bool="AND")."""
-    items = []
+    verknüpft (das erste Element trägt wie bei der GPMC bool="AND").
+    remove_all: als erstes Element „Alle Laufwerke entfernen“ (der Client
+    verarbeitet die Elemente in der Reihenfolge der Datei)."""
+    items = [remove_all_item(gpo_id, changed)] if remove_all else []
     for drive, targets in resolved:
         letter = drive["letter"]
         action = drive.get("action", "U")
@@ -802,7 +843,11 @@ def sync_drives(gpo_id, definition, gpo, samba, existed, dry_run, log):
     for w in warnings:
         log(f"WARN {name}: {w}")
     netbios = samba.conf.get("netbios_domain", "")
-    wanted = render_drives(gpo_id, resolved, netbios, time.strftime("%Y-%m-%d %H:%M:%S")) if resolved else None
+    # Löschelement nur, wenn die Definition Laufwerke hat; dann auch, wenn alle
+    # wegen fehlender Gruppen übersprungen sind (sonst bliebe ein altes stehen).
+    remove_all = bool(definition.get("drives")) and definition.get("remove_all_first", True)
+    wanted = (render_drives(gpo_id, resolved, netbios, time.strftime("%Y-%m-%d %H:%M:%S"), remove_all)
+              if resolved or remove_all else None)
     current = samba.read_file(guid, DRIVES_XML) if existed else None
     changed = False
     if wanted is not None and not drives_equal(current, wanted):
