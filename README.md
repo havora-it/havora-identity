@@ -220,15 +220,32 @@ Entscheidung Thorsten 2026-11-04: Module liefern GPO-Definitionen, havora-identi
                "privilege_rights": {"SeDenyInteractiveLogonRight": ["havora-service-accounts"]}}
   ```
   `registry_values` wie in GptTmpl.inf (`<Typ>,<Wert>`, 4 = REG_DWORD), `privilege_rights` mit Konten oder Gruppen (sAMAccountName, aufgelöst in SIDs) oder `*S-1-…`.
+
+  Ab 0.36.0 optional `drives` für Netzlaufwerke (Gruppenrichtlinien-Einstellung „Laufwerkszuordnungen“ im Benutzerteil; Entscheidung Thorsten 2026-11-07: havora-files liefert eine GPO „Havora Netzlaufwerke“ in `gpo.d/files-drives.json`):
+  ```json
+  "drives": [{"letter": "Z", "path": "\\\\fs.ad.muster.de\\Daten", "label": "Daten",
+              "groups": ["Freigabe Daten", "Freigabe Daten (lesen)"], "action": "U", "persistent": false}]
+  ```
+  | Feld | Pflicht | Bedeutung |
+  |---|---|---|
+  | `letter` | ja | Laufwerksbuchstabe `A`–`Z` (groß), je Definition einmal |
+  | `path` | ja | UNC-Pfad `\\server\freigabe[\unterordner]` (in JSON jeder `\` doppelt) |
+  | `label` | nein | Anzeigename im Explorer, höchstens 64 Zeichen |
+  | `groups` | ja | mindestens eine AD-Gruppe (sAMAccountName, auch mit Leerzeichen und Klammern) oder `*S-1-…`; das Laufwerk bekommt, wer Mitglied (auch verschachtelt) **einer** der Gruppen ist (ODER) |
+  | `action` | nein | `U` Aktualisieren (Standard), `C` Erstellen, `R` Ersetzen, `D` Löschen |
+  | `persistent` | nein | „Verbindung wiederherstellen“ (Standard `false`: wer aus der Gruppe fällt, hat das Laufwerk nach der nächsten Anmeldung nicht mehr) |
+
+  Weitere Felder sind ein Fehler (die Definition wird übersprungen, `Identity_GPO` meldet es). Eine Definition nur mit Laufwerken hat `"policies": []`.
 - **Abgleich** (`scripts/gpo sync`, `havora-identity-gpo.service`): sofort bei Änderungen in `gpo.d` bzw. an den Einstellungen (`havora-identity-gpo.path`) und alle 15 min (Timer).
   - Gekennzeichnet ist eine GPO durch `adminDescription: havora:gpo=<id>` am groupPolicyContainer. **Nur solche GPOs ändert havora.**
   - Fehlt sie: `gpo create`, Kennzeichnung setzen. Gibt es schon eine GPO gleichen Namens **ohne** Kennzeichnung (z. B. von Hand nach der alten README von havora-pki angelegt), bleibt sie unberührt und die Definition wird übersprungen: Status WARN, die alte GPO umbenennen oder löschen.
   - Inhalt weicht ab (`gpo show`): **vollständig ersetzen** (`gpo load --replace`; Einträge einer Klasse, die die Definition nicht mehr hat, per `gpo remove`). Eine neue Root ersetzt so die alte, statt sie zu ergänzen. Von Hand umbenannt: Name zurück.
   - Verknüpfung mit der Domäne (`gPLink`), falls sie fehlt. Eine vom Admin **deaktivierte** Verknüpfung bleibt deaktiviert (WARN).
-  - Keine Definition mehr zu einer gekennzeichneten GPO: `gpo del`.
+  - Keine Definition mehr zu einer gekennzeichneten GPO: `gpo del`. Liegt die Datei noch da, ist aber fehlerhaft (unlesbar, ungültig), bleibt die GPO unverändert stehen (ab 0.36.0; vorher wurde sie gelöscht und beim nächsten gültigen Stand mit neuer GUID angelegt); `Identity_GPO` meldet den Fehler.
   - `security`: GptTmpl.inf unter `Machine/Microsoft/Windows NT/SecEdit` (UTF-16 mit BOM, CRLF, wie die GPMC) schreiben, wenn sie vom gewünschten Inhalt abweicht, sonst nichts; fällt `security` weg, löschen. samba-tool kann das nicht (`gpo manage security` kennt nur Kennwort- und Kerberos-Richtlinien für Linux-Clients). Die Datei geht per `havora-samba-exec smbclient` über die Freigabe `sysvol` und erbt so die Rechte des Ordners; danach Version erhöhen (GPT.INI und `versionNumber`) und `gPCMachineExtensionNames` selbst schreiben (`[{35378EAC…}][{827D319E…}{803E14A0…}]`, je CSE eine Gruppe): `samba-tool gpo load` hängt eine neue CSE sonst in die letzte Gruppe, und Windows übergeht sie (im Test gesehen).
+  - `drives` (ab 0.36.0): `User/Preferences/Drives/Drives.xml` nach [MS-GPPREF] 2.2.1.3 (UTF-8, Aufbau wie von der GPMC; je Laufwerk ein `Drive` mit fester `uid` aus GPO-ID und Buchstabe). Zielgruppenadressierung (Item-Level-Targeting) je Laufwerk als `<Filters>` mit einem `FilterGroup` je Gruppe (`sid` aufgelöst per sAMAccountName, `name` = `NETBIOS\Gruppe`, `userContext="1"`, ab der zweiten `bool="OR"`). Geschrieben wird nur, wenn der Inhalt ohne den Zeitstempel `changed` abweicht; dann `gPCUserExtensionNames` = `[{00000000…}{2EA1A81B…}][{5794DAFD-BE60-433F-88A2-1A31939AC01F}{2EA1A81B-48E5-45E9-8BB7-A6E3AC170006}]` (Null-CSE mit dem Werkzeug „Laufwerkszuordnungen“ und CSE „Drive Maps“, bei Registry-Einträgen der Klasse USER zusätzlich deren CSE) und Benutzer-Teil der Version (obere 16 Bit) erhöhen. Ein Laufwerk, das aus der Definition verschwindet, verschwindet aus der Datei; ohne Laufwerke wird sie gelöscht und die CSE ausgetragen, ohne Definition die GPO gelöscht (wie oben). **Fehlt eine Gruppe noch** (der Abgleich von havora-files legt sie an), wird das Laufwerk übersprungen, der Rest geschrieben, `Identity_GPO` meldet WARN (kein Fehler); der nächste Lauf (Timer, 15 min) zieht es nach.
 - **Dienstkonto `havora-gpo`** (OU Havora-System, `havora-service-accounts`, Secret `gpo_admin`, angelegt von `scripts/accounts`): Mitglied von **Domain Admins**. `gpo create` setzt per SMB NT-ACLs in SYSVOL; mit „Group Policy Creator Owners“ plus ACEs auf `CN=Policies` und `gPLink` scheitert das (im Test geprüft). samba-tool läuft im Container des DC mit `-A /etc/samba/havora-gpo.auth -H ldap://127.0.0.1` (Datei 0600 aus `{{ home }}/etc`). Nicht `Administrator`: dessen Passwort darf der Kunde ändern.
-- **Status:** Dienst `Identity_GPO` (Konflikte, deaktivierte Verknüpfung, Fehler, Abgleich älter als 3 h: WARN). `scripts/gpo list` zeigt die Definitionen, `scripts/gpo sync --dry-run` die Änderungen.
+- **Status:** Dienst `Identity_GPO` (Konflikte, deaktivierte Verknüpfung, fehlende Gruppen für Laufwerke, Fehler, Abgleich älter als 3 h: WARN). `scripts/gpo list` zeigt die Definitionen, `scripts/gpo sync --dry-run` die Änderungen.
 - **Auch ohne Domain-Join** (VPS, ADR 0014) gibt es die GPOs; sie schaden nicht.
 
 GPOs:
@@ -236,6 +253,7 @@ GPOs:
 | GPO | Herkunft | Inhalt |
 |---|---|---|
 | Havora Root-CA | havora-pki (≥ 0.4.0), `gpo.d/pki-root.json` | Root der eigenen CA in den vertrauenswürdigen Stammzertifizierungsstellen des Computers (`Software\Policies\Microsoft\SystemCertificates\Root\Certificates\<SHA-1>`, `Blob`); bei neuer Root ersetzt |
+| Havora Netzlaufwerke | havora-files, `gpo.d/files-drives.json` (benötigt havora-identity ≥ 0.36.0) | Netzlaufwerke der Dateifreigaben, je Laufwerk nur für die Mitglieder seiner Gruppe(n) |
 | Havora Zeit | havora-identity, `identity.gpo.time` (Standard an) | `dc-haertung.md` Abschnitt 8: `NtpServer = dc.<realm>,0x1`, `Type = AllSync`, NTP-Client an, NTP-Server aus, `SignatureAuthAllowed = 0` (Funktionsebene ≥ 2012, wirksam nach Neustart des Zeitdienstes) |
 | Havora Sicherheit | havora-identity ab 0.29.0, `identity.gpo.security` (Standard an) | `dc-haertung.md` Abschnitte 3 und 4 (Entscheidung Thorsten 2026-11-04), als Sicherheitsoptionen: „Für Kerberos zulässige Verschlüsselungstypen“ AES128, AES256, künftige (`SupportedEncryptionTypes = 0x7FFFFFF8`, kein RC4/DES; passt zu `kdc supported enctypes` des DC); „LAN Manager-Authentifizierungsebene“ = nur NTLMv2 senden, LM und NTLM verweigern (`LmCompatibilityLevel = 5`; Samba: `ntlm auth = ntlmv2-only`); NTLM nur überwachen: eingehend für alle Konten (`AuditReceivingNTLMTraffic = 2`), ausgehend alle (`RestrictSendingNTLMTraffic = 1`), Ereignisse unter Microsoft/Windows/NTLM/Operational; Benutzerrechte „Lokal anmelden verweigern“ (`SeDenyInteractiveLogonRight`) und ab 0.29.1 „Anmelden über Remotedesktopdienste verweigern“ (`SeDenyRemoteInteractiveLogonRight`) für `havora-service-accounts`; eine GPO von 0.29.0 gleicht der nächste Abgleich an (GptTmpl.inf neu, Version erhöht). Mit `false` wird die GPO gelöscht; die Werte bleiben auf den Clients stehen, bis etwas anderes sie setzt (Sicherheitseinstellungen werden nicht zurückgenommen) |
 

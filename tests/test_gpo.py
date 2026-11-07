@@ -73,6 +73,7 @@ def test_gpo_conf_and_auth():
     data = json.loads(render("identity-gpo.json.j2", config()))
     assert data["domain_dn"] == "DC=ad,DC=muster,DC=de"
     assert data["realm"] == "ad.muster.de"
+    assert data["netbios_domain"] == config()["identity"]["netbios_domain"]
     assert data["admx"] == {"enabled": None, "windows": "auto", "languages": ["de-DE", "en-US"],
                             "firefox": True, "thunderbird": True, "brave": True}
     assert json.loads(render("identity-gpo.json.j2", config(admx=dict(
@@ -251,6 +252,7 @@ class FakeSamba:
         self.counter = 0
         self.files = {}
         self.ext = {}
+        self.user_ext = {}
         self.sids = {"havora-service-accounts": "S-1-5-21-1-2-3-1104"}
 
     def gpos(self):
@@ -272,12 +274,18 @@ class FakeSamba:
         if attr == "gPCMachineExtensionNames":
             self.ext[dn] = value
             return
+        if attr == "gPCUserExtensionNames":
+            self.user_ext[dn] = value
+            return
         for g in self.list:
             if g["dn"] == dn or dn.startswith(f"CN={g['guid']},"):
                 g["mark" if attr == "adminDescription" else "name"] = value
 
     def gpo_attrs(self, dn):
         return "0", self.ext.get(dn, "")
+
+    def user_extensions(self, dn):
+        return self.user_ext.get(dn, "")
 
     def sid(self, name):
         if name not in self.sids:
@@ -298,6 +306,10 @@ class FakeSamba:
     def bump_machine_version(self, guid, dn):
         self.calls.append(("bump", guid))
         return 1
+
+    def bump_user_version(self, guid, dn):
+        self.calls.append(("bumpuser", guid))
+        return 65536
 
     def show(self, guid):
         return self.content.get(guid, [])
@@ -363,6 +375,10 @@ def test_sync_conflict_orphan_disabled_link():
     assert ("del", orphan) in samba.calls
     assert result["disabled_links"][0]["guid"] == zeit
     assert not any(c[0] == "create" for c in samba.calls)
+    # Definition da, aber fehlerhaft: GPO bleibt stehen
+    samba.calls.clear()
+    gpo.sync({}, samba, log=lambda *_: None, keep={"alt", "identity-zeit"})
+    assert not any(c[0] == "del" for c in samba.calls)
 
 
 SICHERHEIT = {"name": "Havora Sicherheit", "policies": [], "security": {
@@ -430,6 +446,197 @@ def test_sync_security_upgrade_rdp():
     samba.calls.clear()
     gpo.sync({"identity-sicherheit": current}, samba, log=log.append)
     assert samba.calls == []
+
+
+# --- Netzlaufwerke (Drives.xml) ---------------------------------------------
+
+DRIVES = [
+    {"letter": "Z", "path": "\\\\fs.ad.muster.de\\Daten", "label": "Daten",
+     "groups": ["Freigabe Daten", "Freigabe Daten (lesen)"]},
+    {"letter": "P", "path": "\\\\fs.ad.muster.de\\Projekte & Co", "label": "Projekte", "groups": ["Projekte"],
+     "action": "R", "persistent": True}]
+DRIVE_SIDS = {"Freigabe Daten": "S-1-5-21-1-2-3-1202", "Freigabe Daten (lesen)": "S-1-5-21-1-2-3-1203",
+              "Projekte": "S-1-5-21-1-2-3-1201"}
+NETZ = {"name": "Havora Netzlaufwerke", "module": "files", "policies": [], "drives": DRIVES}
+
+
+def xml_tree(data):
+    """Elemente als (Tag, Attribute ohne changed/uid, Kinder) zum Vergleich ohne Leerraum."""
+    import xml.etree.ElementTree as ET
+
+    def walk(e):
+        attrs = {k: v for k, v in e.attrib.items() if k not in ("changed", "uid")}
+        return (e.tag, attrs, [walk(c) for c in e])
+    return walk(ET.fromstring(data))
+
+
+def test_render_drives_reference():
+    resolved, warnings = gpo.resolve_drives(DRIVES, lookup(DRIVE_SIDS))
+    assert warnings == []
+    data = gpo.render_drives("files-drives", resolved, "MUSTER", "2026-11-07 10:00:00")
+    assert data.startswith(b'<?xml version="1.0" encoding="utf-8"?>\r\n<Drives ')
+    reference = (ROOT / "tests" / "fixtures-drives.xml").read_bytes()
+    assert xml_tree(data) == xml_tree(reference)
+    # feste uid je GPO und Laufwerk, im GUID-Format
+    import xml.etree.ElementTree as ET
+    uids = [d.get("uid") for d in ET.fromstring(data)]
+    assert uids == [gpo.drive_uid("files-drives", "P"), gpo.drive_uid("files-drives", "Z")]
+    assert all(gpo.GUID.fullmatch(u) for u in uids) and uids[0] != uids[1]
+    assert 'changed="2026-11-07 10:00:00"' in data.decode()
+    # nur der Zeitstempel unterscheidet: gleich
+    later = gpo.render_drives("files-drives", resolved, "MUSTER", "2027-01-01 00:00:00")
+    assert later != data and gpo.drives_equal(later, data)
+    assert not gpo.drives_equal(gpo.render_drives("files-drives", resolved[:1], "MUSTER"), data)
+    assert gpo.drives_equal(None, None) and not gpo.drives_equal(None, data)
+
+
+def lookup(sids):
+    """resolve() wie Samba.sid: GpoError, wenn die Gruppe fehlt."""
+    def resolve(name):
+        if name not in sids:
+            raise gpo.GpoError(f"{name} fehlt")
+        return sids[name]
+    return resolve
+
+
+def test_drives_targeting_sid_and_missing_group():
+    drives = [dict(DRIVES[0], groups=["*S-1-5-21-9-9-9-513"]), DRIVES[1]]
+    resolved, warnings = gpo.resolve_drives(drives, lookup({}))
+    # SID direkt, Laufwerk P übersprungen (Gruppe fehlt noch)
+    assert [d["letter"] for d, _ in resolved] == ["Z"]
+    assert resolved[0][1] == [("S-1-5-21-9-9-9-513", "S-1-5-21-9-9-9-513")]
+    assert len(warnings) == 1 and "Laufwerk P" in warnings[0] and "Projekte" in warnings[0]
+    text = gpo.render_drives("x", resolved, "MUSTER").decode()
+    assert 'name="S-1-5-21-9-9-9-513" sid="S-1-5-21-9-9-9-513"' in text
+    # eine von zwei Gruppen fehlt: ganzes Laufwerk übersprungen
+    resolved, warnings = gpo.resolve_drives(DRIVES[:1], lookup({"Freigabe Daten": "S-1-5-21-1"}))
+    assert resolved == [] and "Freigabe Daten (lesen)" in warnings[0]
+
+
+def test_validate_drives():
+    ok = dict(NETZ)
+    assert gpo.validate("files-drives", ok) == []
+    bad = [
+        dict(DRIVES[0], letter="z"), dict(DRIVES[0], letter="ZZ"), dict(DRIVES[0], path="//srv/x"),
+        dict(DRIVES[0], path="\\\\srv"), dict(DRIVES[0], groups=[]), dict(DRIVES[0], groups=["a,b"]),
+        dict(DRIVES[0], groups=[" x"]), dict(DRIVES[0], action="X"), dict(DRIVES[0], persistent="ja"),
+        dict(DRIVES[0], label="a\nb"), dict(DRIVES[0], extra=1)]
+    for drive in bad:
+        assert gpo.validate("files-drives", dict(NETZ, drives=[drive])), drive
+    assert gpo.validate("files-drives", dict(NETZ, drives=[DRIVES[0], DRIVES[0]]))
+    assert gpo.validate("files-drives", dict(NETZ, drives={}))
+    assert gpo.ldap_escape("Freigabe Daten (lesen)") == "Freigabe Daten \\28lesen\\29"
+
+
+def test_user_extensions_and_version():
+    assert gpo.DRIVES_EXT == "[{5794DAFD-BE60-433F-88A2-1A31939AC01F}{2EA1A81B-48E5-45E9-8BB7-A6E3AC170006}]"
+    null = "[{00000000-0000-0000-0000-000000000000}{2EA1A81B-48E5-45E9-8BB7-A6E3AC170006}]"
+    assert gpo.wanted_user_extensions(NETZ, True) == null + gpo.DRIVES_EXT
+    assert gpo.wanted_user_extensions(NETZ, False) == ""
+    user = {"keyname": "K", "valuename": "V", "class": "USER", "type": "REG_DWORD", "data": 1}
+    assert gpo.wanted_user_extensions(dict(NETZ, policies=[user]), True) == \
+        null + "[" + gpo.REGISTRY_CSE + "]" + gpo.DRIVES_EXT
+    # Benutzer-Teil in den oberen 16 Bit
+    assert gpo.next_version("65538", "3", user=True) == 131074
+    assert gpo.next_version("0", "", user=True) == 65536
+
+
+def test_sync_drives():
+    samba = FakeSamba()
+    samba.conf["netbios_domain"] = "MUSTER"
+    samba.sids.update(DRIVE_SIDS)
+    log = []
+    result = gpo.sync({"files-drives": NETZ}, samba, log=log.append)
+    kinds = [c[0] for c in samba.calls]
+    assert kinds == ["create", "set", "put", "set", "bumpuser", "setlink"]
+    assert samba.calls[2][2] == "Drives.xml"
+    guid = result["gpos"][0]["guid"]
+    dn = f"CN={guid},CN=Policies,CN=System,{samba.conf['domain_dn']}"
+    assert samba.user_ext[dn] == gpo.wanted_user_extensions(NETZ, True)
+    text = samba.files[(guid, gpo.DRIVES_XML)].decode()
+    assert 'name="MUSTER\\Freigabe Daten (lesen)" sid="S-1-5-21-1-2-3-1203"' in text
+    assert result["gpos"][0]["drives"] == 2 and not result["warnings"] and not result["errors"]
+    # zweiter Lauf: nichts zu tun (auch nicht wegen des Zeitstempels)
+    samba.calls.clear()
+    result = gpo.sync({"files-drives": NETZ}, samba, log=log.append)
+    assert samba.calls == [] and not result["gpos"][0]["changed"]
+    # Laufwerk entfernt: Datei neu, nur noch Z
+    samba.calls.clear()
+    gpo.sync({"files-drives": dict(NETZ, drives=DRIVES[:1])}, samba, log=log.append)
+    assert [c[0] for c in samba.calls] == ["put", "bumpuser"]
+    assert 'letter="P"' not in samba.files[(guid, gpo.DRIVES_XML)].decode()
+    # keine Laufwerke mehr (Definition bleibt): Datei und Erweiterung weg
+    samba.calls.clear()
+    gpo.sync({"files-drives": dict(NETZ, drives=[])}, samba, log=log.append)
+    assert [c[0] for c in samba.calls] == ["delfile", "set", "bumpuser"]
+    assert samba.user_ext[dn] == ""
+    # Definition weg: GPO gelöscht wie bisher
+    samba.calls.clear()
+    samba.list[0]["mark"] = "havora:gpo=files-drives"
+    result = gpo.sync({}, samba, log=log.append)
+    assert samba.calls == [("del", guid)]
+
+
+def test_sync_drives_missing_group_then_later():
+    samba = FakeSamba()
+    samba.sids.update({"Projekte": "S-1-5-21-1-2-3-1201"})
+    log = []
+    result = gpo.sync({"files-drives": NETZ}, samba, log=log.append)
+    # Z übersprungen, P geschrieben, kein Fehler, aber WARN
+    assert not result["errors"] and len(result["warnings"]) == 1
+    assert "Laufwerk Z" in result["warnings"][0] and result["warnings"][0].startswith("Havora Netzlaufwerke: ")
+    guid = result["gpos"][0]["guid"]
+    text = samba.files[(guid, gpo.DRIVES_XML)].decode()
+    assert 'letter="P"' in text and 'letter="Z"' not in text
+    # nächster Lauf: Gruppen jetzt da, Z kommt dazu
+    samba.sids.update(DRIVE_SIDS)
+    samba.calls.clear()
+    result = gpo.sync({"files-drives": NETZ}, samba, log=log.append)
+    assert not result["warnings"] and [c[0] for c in samba.calls] == ["put", "bumpuser"]
+    assert 'letter="Z"' in samba.files[(guid, gpo.DRIVES_XML)].decode()
+    # keine Gruppe da: keine Datei, keine Erweiterung, GPO trotzdem angelegt
+    samba = FakeSamba()
+    result = gpo.sync({"files-drives": NETZ}, samba, log=log.append)
+    assert [c[0] for c in samba.calls] == ["create", "set", "setlink"] and len(result["warnings"]) == 2
+
+
+def test_status_warnings(tmp_path):
+    state = tmp_path / "s.json"
+    gpo.save_state({"gpos": [{"name": "Havora Netzlaufwerke"}], "errors": [], "conflicts": [],
+                    "disabled_links": [], "deleted": [], "definition_errors": [],
+                    "warnings": ["Havora Netzlaufwerke: Laufwerk Z: fehlt"]}, state)
+    line = gpo.status(state)
+    assert line.startswith("1 ") and "Laufwerk Z" in line
+
+
+def test_samba_user_version_and_sid_escape(tmp_path):
+    guid = "{66666666-0000-0000-0000-000000000000}"
+    gdir = tmp_path / "sysvol" / "ad.muster.de" / "Policies" / guid
+    gdir.mkdir(parents=True)
+    (gdir / "GPT.INI").write_text("[General]\r\nVersion=3\r\n")
+    calls = []
+
+    def run(argv, **kw):
+        calls.append((argv, kw.get("input")))
+
+        class R:
+            returncode, stderr = 0, ""
+            stdout = ""
+        if argv[1] == "ldbsearch":
+            R.stdout = ("versionNumber: 3\n" if "versionNumber" in argv
+                        else "dn: CN=x\nobjectSid: S-1-5-21-1-2-3-1203\n")
+        return R()
+
+    conf = {"realm": "ad.muster.de", "domain_dn": "DC=ad,DC=muster,DC=de", "auth_file": "/a"}
+    samba = gpo.Samba(conf, run=run, exec_path="exec", sysvol=tmp_path / "sysvol", work=tmp_path / "work")
+    assert samba.bump_user_version(guid, f"CN={guid},X") == 65539
+    assert calls[-1][0][1] == "ldbmodify" and "versionNumber: 65539" in calls[-1][1]
+    calls.clear()
+    assert samba.sid("Freigabe Daten (lesen)") == "S-1-5-21-1-2-3-1203"
+    assert "(sAMAccountName=Freigabe Daten \\28lesen\\29)" in calls[0][0]
+    samba.put_file(guid, gpo.DRIVES_XML, b"x")
+    assert calls[-1][0][-1].endswith('\\User\\Preferences\\Drives\\Drives.xml"')
+    assert 'mkdir "ad.muster.de\\Policies\\' + guid + '\\User\\Preferences"' in calls[-1][0][-1]
 
 
 def test_status(tmp_path):

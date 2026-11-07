@@ -2,6 +2,7 @@
 {{ {
   "realm": config.identity.realm | lower,
   "domain_dn": "DC=" ~ (config.identity.realm | lower).split(".") | join(",DC="),
+  "netbios_domain": config.identity.netbios_domain,
   "auth_file": "/etc/samba/havora-gpo.auth",
   "ldap_url": "ldap://127.0.0.1",
   "admx": {

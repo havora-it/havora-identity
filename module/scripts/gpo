@@ -15,7 +15,8 @@ Dieses Programm gleicht die GPOs im AD damit ab:
   deaktivierte Verknüpfung bleibt deaktiviert (WARN im Status);
 - Name zurücksetzen, wenn jemand die GPO umbenannt hat;
 - löschen (gpo del), wenn es zu einer gekennzeichneten GPO keine
-  Definition mehr gibt;
+  Definition mehr gibt (ist die Datei da, aber fehlerhaft, bleibt die GPO
+  unverändert: FEHLER im Status);
 - Sicherheitseinstellungen (security: Registrierungswerte der
   Sicherheitsoptionen, Benutzerrechte) als GptTmpl.inf unter
   Machine/Microsoft/Windows NT/SecEdit schreiben (UTF-16 wie die GPMC),
@@ -23,7 +24,13 @@ Dieses Programm gleicht die GPOs im AD damit ab:
   Client-Side-Extension „Sicherheit“ eintragen. samba-tool kann das nicht
   (gpo manage security kennt nur Kennwort- und Kerberos-Richtlinien); die
   Datei geht per smbclient über die Freigabe sysvol, damit sie die Rechte
-  des Ordners erbt.
+  des Ordners erbt;
+- Netzlaufwerke (drives, ab 0.36.0) als Gruppenrichtlinien-Einstellung
+  User/Preferences/Drives/Drives.xml nach [MS-GPPREF] schreiben, jedes
+  Laufwerk mit Zielgruppenadressierung (FilterGroup mit SID, mehrere Gruppen
+  mit ODER), CSE „Drive Maps“ in gPCUserExtensionNames eintragen und den
+  Benutzer-Teil der Version erhöhen. Fehlt eine Gruppe noch, wird das
+  Laufwerk übersprungen (WARN im Status) und beim nächsten Lauf nachgezogen.
 
 Geändert werden nur gekennzeichnete GPOs. Gibt es eine GPO gleichen Namens
 ohne Kennzeichnung (z. B. von Hand angelegt), bleibt sie unberührt: Status
@@ -45,14 +52,28 @@ Format einer Definition:
    "user_extensions": [],                 # optional
    "security": {                          # optional: GptTmpl.inf
      "registry_values": {"MACHINE\\System\\…\\LmCompatibilityLevel": "4,5"},
-     "privilege_rights": {"SeDenyInteractiveLogonRight": ["havora-service-accounts"]}}}
+     "privilege_rights": {"SeDenyInteractiveLogonRight": ["havora-service-accounts"]}},
+   "drives": [                            # optional: Netzlaufwerke (Benutzer)
+     {"letter": "Z",                      # A-Z, je Definition einmal
+      "path": "\\\\fs.ad.example.de\\Daten", # UNC-Pfad \\server\freigabe[\…]
+      "label": "Daten",                   # optional: Anzeigename im Explorer
+      "groups": ["Freigabe Daten", "Freigabe Daten (lesen)"],  # mind. eine
+      "action": "U",                      # optional: C|R|U|D, Standard U
+      "persistent": false}]}              # optional: „Verbindung wiederherstellen“
 policies im Format von samba-tool gpo load (class MACHINE|USER|BOTH), darf
 leer sein. registry_values wie in GptTmpl.inf ("<Typ>,<Wert>", Typ 4 =
 REG_DWORD); privilege_rights nennt Konten oder Gruppen (sAMAccountName) oder
 SIDs ("*S-1-5-32-544").
+drives: jedes Laufwerk gilt nur für Mitglieder (auch verschachtelt) einer
+der Gruppen (sAMAccountName, beim Abgleich in SIDs aufgelöst). Aktion U
+(Aktualisieren) verbindet bei jeder Anmeldung; wer nicht mehr in der Gruppe
+ist, bekommt es bei der nächsten Anmeldung nicht mehr (ohne persistent).
+Ein Laufwerk, das aus der Liste verschwindet, verschwindet aus Drives.xml;
+ohne Laufwerke wird Drives.xml gelöscht.
 """
 import json
 import os
+import uuid
 import re
 import subprocess
 import sys
@@ -86,6 +107,24 @@ TYPES = ("REG_SZ", "REG_EXPAND_SZ", "REG_BINARY", "REG_DWORD", "REG_DWORD_BIG_EN
 CLASSES = ("MACHINE", "USER", "BOTH")
 ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 GUID = re.compile(r"\{[0-9A-Fa-f-]{36}\}")
+# Gruppenrichtlinien-Einstellung Laufwerke ([MS-GPPREF] 2.2.1.3): CSE „Drive Maps“ mit
+# Werkzeug-GUID, dazu die Gruppe der Null-CSE mit den Werkzeugen (wie die GPMC)
+DRIVES_CSE = "{5794DAFD-BE60-433F-88A2-1A31939AC01F}"
+DRIVES_TOOL = "{2EA1A81B-48E5-45E9-8BB7-A6E3AC170006}"
+NULL_CSE = "{00000000-0000-0000-0000-000000000000}"
+DRIVES_EXT = f"[{DRIVES_CSE}{DRIVES_TOOL}]"
+DRIVES_NULL_EXT = f"[{NULL_CSE}{DRIVES_TOOL}]"
+DRIVES_XML = ("User", "Preferences", "Drives", "Drives.xml")
+DRIVES_CLSID = "{8FDDCC1A-0C3C-43cd-A6B4-71A6DF20DA8C}"
+DRIVE_CLSID = "{935D1B74-9CB8-4e3c-9914-7DD559B7A417}"
+# Aktion -> Symbol (image) in der GPMC
+DRIVE_ACTIONS = {"C": 0, "R": 1, "U": 2, "D": 3}
+DRIVE_KEYS = {"letter", "path", "label", "groups", "action", "persistent"}
+LETTER = re.compile(r"^[A-Z]$")
+UNC = re.compile(r"^\\\\[^\\/:*?\"<>|\x00-\x1f]+(\\[^\\/:*?\"<>|\x00-\x1f]+)+$")
+# Gruppe für Laufwerke: sAMAccountName (ohne die dort verbotenen Zeichen, Klammern erlaubt) oder *SID
+GROUP = re.compile(r"^(\*S-1-[0-9-]+|[^\"/\\\[\]:;|=,+*?<>\x00-\x1f]{1,64})$")
+LABEL = re.compile(r"^[^\x00-\x1f]{0,64}$")
 # Ergebnis älter als das: WARN (Timer alle 15 min)
 MAX_AGE = 3 * 3600
 
@@ -127,6 +166,40 @@ def validate(gpo_id, data):
             errors.append(f"{key}: Liste von GUIDs")
     if "security" in data:
         errors += validate_security(data["security"])
+    if "drives" in data:
+        errors += validate_drives(data["drives"])
+    return errors
+
+
+def validate_drives(drives):
+    if not isinstance(drives, list):
+        return ["drives: Liste"]
+    errors, letters = [], set()
+    for i, drive in enumerate(drives):
+        if not isinstance(drive, dict):
+            errors.append(f"drives[{i}]: kein Objekt")
+            continue
+        if set(drive) - DRIVE_KEYS:
+            errors.append(f"drives[{i}]: unbekannt " + ", ".join(sorted(set(drive) - DRIVE_KEYS)))
+        letter = drive.get("letter")
+        if not isinstance(letter, str) or not LETTER.match(letter):
+            errors.append(f"drives[{i}]: letter {letter!r} (ein Großbuchstabe A-Z)")
+        elif letter in letters:
+            errors.append(f"drives[{i}]: Laufwerk {letter}: doppelt")
+        else:
+            letters.add(letter)
+        if not isinstance(drive.get("path"), str) or not UNC.match(drive["path"]):
+            errors.append(f"drives[{i}]: path {drive.get('path')!r} (UNC-Pfad \\\\server\\freigabe)")
+        if not isinstance(drive.get("label", ""), str) or not LABEL.match(drive.get("label", "")):
+            errors.append(f"drives[{i}]: label höchstens 64 Zeichen ohne Steuerzeichen")
+        groups = drive.get("groups")
+        if not isinstance(groups, list) or not groups or any(
+                not isinstance(g, str) or not GROUP.match(g) or g != g.strip() for g in groups):
+            errors.append(f"drives[{i}]: groups (mindestens eine Gruppe, sAMAccountName oder *SID)")
+        if drive.get("action", "U") not in DRIVE_ACTIONS:
+            errors.append(f"drives[{i}]: action {drive.get('action')!r} (C|R|U|D)")
+        if not isinstance(drive.get("persistent", False), bool):
+            errors.append(f"drives[{i}]: persistent true|false")
     return errors
 
 
@@ -246,6 +319,89 @@ def render_security(security, resolve):
     return ("\ufeff" + "\r\n".join(lines) + "\r\n").encode("utf-16-le")
 
 
+# --- Netzlaufwerke (Drives.xml) ----------------------------------------------
+
+def xml_attr(value):
+    """Attributwert für XML (doppelte Anführungszeichen)."""
+    return (str(value).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            .replace('"', "&quot;"))
+
+
+def drive_uid(gpo_id, letter):
+    """Feste uid je GPO und Laufwerk, damit derselbe Inhalt dieselbe Datei ergibt."""
+    return "{" + str(uuid.uuid5(uuid.NAMESPACE_URL, f"havora:gpo={gpo_id}:drive={letter}")).upper() + "}"
+
+
+def resolve_drives(drives, resolve):
+    """([(Laufwerk, [(Name, SID)])], [Warnungen]): Gruppen in SIDs auflösen.
+
+    Fehlt eine Gruppe, wird das Laufwerk übersprungen (der Abgleich von
+    havora-files legt sie gerade erst an); beim nächsten Lauf kommt es dazu.
+    Ein Laufwerk nur mit den gefundenen Gruppen wäre auch falsch: es fehlte
+    Nutzern, die es haben sollen, ohne dass es auffällt."""
+    result, warnings = [], []
+    for drive in sorted(drives, key=lambda d: d["letter"]):
+        targets, missing = [], []
+        for group in drive["groups"]:
+            if group.startswith("*"):
+                targets.append((group[1:], group[1:]))
+                continue
+            try:
+                targets.append((group, resolve(group)))
+            except GpoError:
+                missing.append(group)
+        if missing:
+            warnings.append(f"Laufwerk {drive['letter']}: ({drive['path']}) Gruppe(n) "
+                            + ", ".join(missing) + " fehlen noch, übersprungen")
+            continue
+        result.append((drive, targets))
+    return result, warnings
+
+
+def render_drives(gpo_id, resolved, netbios="", changed="2000-01-01 00:00:00"):
+    """Drives.xml wie von der GPMC ([MS-GPPREF] 2.2.1.3, Zielgruppen 2.2.1.1.4 FilterGroup).
+
+    resolved aus resolve_drives. Mehrere Gruppen eines Laufwerks sind mit ODER
+    verknüpft (das erste Element trägt wie bei der GPMC bool="AND")."""
+    items = []
+    for drive, targets in resolved:
+        letter = drive["letter"]
+        action = drive.get("action", "U")
+        filters = []
+        for i, (name, sid) in enumerate(targets):
+            shown = f"{netbios}\\{name}" if netbios and not name.startswith("S-1-") else name
+            filters.append(f'<FilterGroup bool="{"AND" if i == 0 else "OR"}" not="0" name="{xml_attr(shown)}" '
+                           f'sid="{xml_attr(sid)}" userContext="1" primaryGroup="0" localGroup="0"/>')
+        props = (f'<Properties action="{action}" thisDrive="NOCHANGE" allDrives="NOCHANGE" userName="" '
+                 f'path="{xml_attr(drive["path"])}" label="{xml_attr(drive.get("label", ""))}" '
+                 f'persistent="{1 if drive.get("persistent") else 0}" useLetter="1" letter="{letter}"/>')
+        items.append(f'<Drive clsid="{DRIVE_CLSID}" name="{letter}:" status="{letter}:" '
+                     f'image="{DRIVE_ACTIONS[action]}" changed="{changed}" uid="{drive_uid(gpo_id, letter)}" '
+                     f'bypassErrors="1">{props}<Filters>{"".join(filters)}</Filters></Drive>')
+    return (f'<?xml version="1.0" encoding="utf-8"?>\r\n<Drives clsid="{DRIVES_CLSID}">'
+            + "".join(items) + "</Drives>\r\n").encode("utf-8")
+
+
+def drives_equal(a, b):
+    """Gleicher Inhalt von Drives.xml ohne den Zeitstempel changed."""
+    if a is None or b is None:
+        return a is b
+    strip = re.compile(rb' changed="[^"]*"')
+    return strip.sub(b"", a) == strip.sub(b"", b)
+
+
+def wanted_user_extensions(definition, drives):
+    """gPCUserExtensionNames einer GPO mit Laufwerken: Null-CSE mit Werkzeugen, je CSE eine Gruppe, sortiert."""
+    groups = set()
+    if split_classes(definition["policies"])["USER"]:
+        for ext in extensions(definition, "USER"):
+            groups.add(ext.upper() if ext.startswith("[") else f"[{ext.upper()}]")
+    if drives:
+        groups.add(DRIVES_NULL_EXT.upper())
+        groups.add(DRIVES_EXT.upper())
+    return "".join(sorted(groups))
+
+
 def wanted_extensions(definition):
     """gPCMachineExtensionNames einer GPO mit Sicherheitseinstellungen: je CSE eine Gruppe, nach GUID sortiert.
 
@@ -261,9 +417,11 @@ def wanted_extensions(definition):
     return "".join(sorted(groups))
 
 
-def next_version(*versions):
-    """Versionsnummer mit erhöhtem Computer-Teil (untere 16 Bit)."""
+def next_version(*versions, user=False):
+    """Versionsnummer mit erhöhtem Computer-Teil (untere 16 Bit) bzw. Benutzer-Teil (obere 16 Bit)."""
     version = max(int(v or 0) for v in versions)
+    if user:
+        return ((((version >> 16) + 1) & 0xFFFF) << 16) + (version & 0xFFFF)
     return ((version >> 16) << 16) + ((version & 0xFFFF) + 1)
 
 
@@ -327,6 +485,11 @@ def parse_ldif(text):
         current = current or {}
         current.setdefault(key.lower(), []).append(value)
     return entries
+
+
+def ldap_escape(value):
+    """Wert für einen LDAP-Filter (RFC 4515), z. B. Gruppen mit Klammern im Namen."""
+    return "".join(f"\\{ord(c):02x}" if c in "\\*()\x00" else c for c in value)
 
 
 def first(entry, attr, default=""):
@@ -394,9 +557,15 @@ class Samba:
             raise GpoError(f"{dn} nicht gefunden")
         return first(e[0], "versionNumber", "0"), first(e[0], "gPCMachineExtensionNames")
 
+    def user_extensions(self, dn):
+        e = self.search(dn, "base", "(objectClass=*)", "gPCUserExtensionNames")
+        if not e:
+            raise GpoError(f"{dn} nicht gefunden")
+        return first(e[0], "gPCUserExtensionNames")
+
     def sid(self, name):
         """objectSid eines Kontos bzw. einer Gruppe (sAMAccountName)."""
-        e = self.search(self.conf["domain_dn"], "sub", f"(sAMAccountName={name})", "objectSid")
+        e = self.search(self.conf["domain_dn"], "sub", f"(sAMAccountName={ldap_escape(name)})", "objectSid")
         sid = first(e[0], "objectSid") if e else ""
         if not sid.startswith("S-1-"):
             raise GpoError(f"Konto bzw. Gruppe {name} nicht gefunden (SID)")
@@ -443,10 +612,16 @@ class Samba:
 
     def bump_machine_version(self, guid, dn):
         """Version der GPO erhöhen (GPT.INI und versionNumber), damit Clients neu anwenden."""
+        return self.bump_version(guid, dn)
+
+    def bump_user_version(self, guid, dn):
+        return self.bump_version(guid, dn, user=True)
+
+    def bump_version(self, guid, dn, user=False):
         version, _ = self.gpo_attrs(dn)
         current = (self.read_file(guid, ("GPT.INI",)) or b"").decode("utf-8", "replace")
         m = re.search(r"^\s*Version\s*=\s*(\d+)", current, re.M | re.I)
-        new = next_version(version, m.group(1) if m else 0)
+        new = next_version(version, m.group(1) if m else 0, user=user)
         self.put_file(guid, ("GPT.INI",), gpt_ini(current, new).encode("utf-8"))
         self.set_attr(dn, "versionNumber", str(new))
         return new
@@ -496,9 +671,12 @@ def extensions(definition, cls):
     return [REGISTRY_CSE] if split_classes(definition["policies"])[cls] else []
 
 
-def sync(definitions, samba, dry_run=False, log=print):
-    """Gleicht die GPOs ab; Ergebnis {gpos: [...], conflicts: [...], errors: [...], disabled_links: [...]}."""
-    result = {"gpos": [], "conflicts": [], "errors": [], "disabled_links": [], "deleted": []}
+def sync(definitions, samba, dry_run=False, log=print, keep=()):
+    """Gleicht die GPOs ab; Ergebnis {gpos: [...], conflicts: [...], errors: [...], disabled_links: [...]}.
+
+    keep: IDs, deren Definition es gibt, aber fehlerhaft ist: deren GPO bleibt
+    unverändert stehen (sonst löschte ein Tippfehler die GPO samt GUID)."""
+    result = {"gpos": [], "conflicts": [], "errors": [], "disabled_links": [], "deleted": [], "warnings": []}
     existing = samba.gpos()
     by_mark = {}
     for g in existing:
@@ -551,6 +729,9 @@ def sync(definitions, samba, dry_run=False, log=print):
                 log(f"{name}: Inhalt {'würde ' if dry_run else ''}ersetzt ({len(definition['policies'])} Einträge)")
             if sync_security(definition, gpo, samba, bool(managed), dry_run, log):
                 changed = True
+            drives_changed, warnings = sync_drives(gpo_id, definition, gpo, samba, bool(managed), dry_run, log)
+            changed = changed or drives_changed
+            result["warnings"] += [f"{name}: {w}" for w in warnings]
             if guid not in links:
                 if not dry_run:
                     samba.setlink(guid)
@@ -558,13 +739,17 @@ def sync(definitions, samba, dry_run=False, log=print):
             elif links[guid] & 1:
                 result["disabled_links"].append({"id": gpo_id, "name": name, "guid": guid})
             result["gpos"].append({"id": gpo_id, "name": name, "guid": guid, "module": definition.get("module", ""),
-                                   "entries": len(definition["policies"]), "changed": changed})
+                                   "entries": len(definition["policies"]),
+                                   "drives": len(definition.get("drives", [])), "changed": changed})
         except GpoError as e:
             result["errors"].append(f"{name}: {e}")
             log(f"FEHLER {name}: {e}")
 
     for gpo_id, gpos in sorted(by_mark.items()):
         if gpo_id in definitions:
+            continue
+        if gpo_id in keep:
+            log(f"{gpos[0]['name']}: Definition fehlerhaft, GPO bleibt unverändert")
             continue
         for g in gpos:
             try:
@@ -610,6 +795,41 @@ def sync_security(definition, gpo, samba, existed, dry_run, log):
     return changed
 
 
+def sync_drives(gpo_id, definition, gpo, samba, existed, dry_run, log):
+    """Drives.xml der GPO an die Definition angleichen; (geändert, [Warnungen])."""
+    name, guid, dn = definition["name"], gpo["guid"], gpo["dn"]
+    resolved, warnings = resolve_drives(definition.get("drives") or [], samba.sid)
+    for w in warnings:
+        log(f"WARN {name}: {w}")
+    netbios = samba.conf.get("netbios_domain", "")
+    wanted = render_drives(gpo_id, resolved, netbios, time.strftime("%Y-%m-%d %H:%M:%S")) if resolved else None
+    current = samba.read_file(guid, DRIVES_XML) if existed else None
+    changed = False
+    if wanted is not None and not drives_equal(current, wanted):
+        if not dry_run:
+            samba.put_file(guid, DRIVES_XML, wanted)
+        changed = True
+        log(f"{name}: Laufwerke {'würden ' if dry_run else ''}geschrieben ({len(resolved)})")
+    elif wanted is None and current is not None:
+        if not dry_run:
+            samba.delete_file(guid, DRIVES_XML)
+        changed = True
+        log(f"{name}: Laufwerke {'würden ' if dry_run else ''}entfernt")
+    if dry_run:
+        return changed, warnings
+    ext = samba.user_extensions(dn) if existed or wanted is not None else ""
+    if wanted is not None or DRIVES_CSE in (ext or "").upper():
+        want = wanted_user_extensions(definition, wanted is not None)
+        if want != (ext or "").upper():
+            samba.set_attr(dn, "gPCUserExtensionNames", want)
+            log(f"{name}: Client-Side-Extensions (Benutzer) {want or '(keine)'}")
+            changed = True
+    if changed:
+        version = samba.bump_user_version(guid, dn)
+        log(f"{name}: Version {version}")
+    return changed, warnings
+
+
 def read_conf(path=CONF):
     try:
         return json.loads(Path(path).read_text())
@@ -645,6 +865,7 @@ def status(path=STATE, now=time.time):
         problems.append(c)
     for d in data.get("disabled_links", []):
         problems.append(f"{d['name']}: Verknüpfung mit der Domäne deaktiviert")
+    problems += data.get("warnings", [])
     age = int(now()) - int(data.get("time", 0))
     if age > MAX_AGE:
         problems.append(f"letzter Abgleich vor {age // 60} min (havora-identity-gpo.timer)")
@@ -664,7 +885,8 @@ def main(argv):
     definitions, def_errors = load_definitions()
     if command == "list":
         for gpo_id, d in definitions.items():
-            print(f"{gpo_id}: {d['name']} ({d.get('module', '?')}, {len(d['policies'])} Einträge)")
+            drives = f", {len(d['drives'])} Laufwerke" if d.get("drives") else ""
+            print(f"{gpo_id}: {d['name']} ({d.get('module', '?')}, {len(d['policies'])} Einträge{drives})")
         for e in def_errors:
             print(f"FEHLER {e}", file=sys.stderr)
         return 1 if def_errors else 0
@@ -678,14 +900,17 @@ def main(argv):
     for e in def_errors:
         print(f"FEHLER {e}", file=sys.stderr)
     try:
-        result = sync(definitions, Samba(conf), dry_run=dry_run)
+        broken = {path.stem for path in GPO_DIR.glob("*.json")} - set(definitions)
+        result = sync(definitions, Samba(conf), dry_run=dry_run, keep=broken)
     except (GpoError, subprocess.TimeoutExpired) as e:
-        result = {"gpos": [], "conflicts": [], "errors": [str(e)], "disabled_links": [], "deleted": []}
+        result = {"gpos": [], "conflicts": [], "errors": [str(e)], "disabled_links": [], "deleted": [],
+                  "warnings": []}
         print(f"FEHLER {e}", file=sys.stderr)
     result["definition_errors"] = def_errors
     if not dry_run:
         save_state(result)
-    print(f"verwaltete GPOs: {len(result['gpos'])}, Fehler: {len(result['errors']) + len(def_errors)}")
+    print(f"verwaltete GPOs: {len(result['gpos'])}, Fehler: {len(result['errors']) + len(def_errors)}, "
+          f"Warnungen: {len(result['warnings'])}")
     return 1 if result["errors"] or def_errors else 0
 
 
