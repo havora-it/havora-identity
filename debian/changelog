@@ -11,6 +11,8 @@ havora-identity (0.36.0) unstable; urgency=medium
     Identity_GPO) und beim nächsten Lauf nachgezogen.
   * Gruppennamen im LDAP-Filter maskiert (Klammern in Gruppennamen);
     identity-gpo.json enthält netbios_domain.
+  * Fehlerhafte Definition (Datei da, aber unlesbar oder ungültig) löscht
+    die GPO nicht mehr, sie bleibt unverändert (im Test auf dem DC gesehen).
 
  -- Thorsten Spille <thorsten.spille@gmail.com>  Sat, 07 Nov 2026 12:00:00 +0100
 

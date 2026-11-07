@@ -15,7 +15,8 @@ Dieses Programm gleicht die GPOs im AD damit ab:
   deaktivierte Verknüpfung bleibt deaktiviert (WARN im Status);
 - Name zurücksetzen, wenn jemand die GPO umbenannt hat;
 - löschen (gpo del), wenn es zu einer gekennzeichneten GPO keine
-  Definition mehr gibt;
+  Definition mehr gibt (ist die Datei da, aber fehlerhaft, bleibt die GPO
+  unverändert: FEHLER im Status);
 - Sicherheitseinstellungen (security: Registrierungswerte der
   Sicherheitsoptionen, Benutzerrechte) als GptTmpl.inf unter
   Machine/Microsoft/Windows NT/SecEdit schreiben (UTF-16 wie die GPMC),
@@ -670,8 +671,11 @@ def extensions(definition, cls):
     return [REGISTRY_CSE] if split_classes(definition["policies"])[cls] else []
 
 
-def sync(definitions, samba, dry_run=False, log=print):
-    """Gleicht die GPOs ab; Ergebnis {gpos: [...], conflicts: [...], errors: [...], disabled_links: [...]}."""
+def sync(definitions, samba, dry_run=False, log=print, keep=()):
+    """Gleicht die GPOs ab; Ergebnis {gpos: [...], conflicts: [...], errors: [...], disabled_links: [...]}.
+
+    keep: IDs, deren Definition es gibt, aber fehlerhaft ist: deren GPO bleibt
+    unverändert stehen (sonst löschte ein Tippfehler die GPO samt GUID)."""
     result = {"gpos": [], "conflicts": [], "errors": [], "disabled_links": [], "deleted": [], "warnings": []}
     existing = samba.gpos()
     by_mark = {}
@@ -743,6 +747,9 @@ def sync(definitions, samba, dry_run=False, log=print):
 
     for gpo_id, gpos in sorted(by_mark.items()):
         if gpo_id in definitions:
+            continue
+        if gpo_id in keep:
+            log(f"{gpos[0]['name']}: Definition fehlerhaft, GPO bleibt unverändert")
             continue
         for g in gpos:
             try:
@@ -893,7 +900,8 @@ def main(argv):
     for e in def_errors:
         print(f"FEHLER {e}", file=sys.stderr)
     try:
-        result = sync(definitions, Samba(conf), dry_run=dry_run)
+        broken = {path.stem for path in GPO_DIR.glob("*.json")} - set(definitions)
+        result = sync(definitions, Samba(conf), dry_run=dry_run, keep=broken)
     except (GpoError, subprocess.TimeoutExpired) as e:
         result = {"gpos": [], "conflicts": [], "errors": [str(e)], "disabled_links": [], "deleted": [],
                   "warnings": []}

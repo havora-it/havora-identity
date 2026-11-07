@@ -375,6 +375,10 @@ def test_sync_conflict_orphan_disabled_link():
     assert ("del", orphan) in samba.calls
     assert result["disabled_links"][0]["guid"] == zeit
     assert not any(c[0] == "create" for c in samba.calls)
+    # Definition da, aber fehlerhaft: GPO bleibt stehen
+    samba.calls.clear()
+    gpo.sync({}, samba, log=lambda *_: None, keep={"alt", "identity-zeit"})
+    assert not any(c[0] == "del" for c in samba.calls)
 
 
 SICHERHEIT = {"name": "Havora Sicherheit", "policies": [], "security": {
