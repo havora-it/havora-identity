@@ -1,3 +1,19 @@
+havora-identity (0.36.0) unstable; urgency=medium
+
+  * Verwaltete GPOs: Netzlaufwerke (Entscheidung Thorsten 2026-11-07,
+    für „Havora Netzlaufwerke“ aus havora-files). Neues Feld drives in
+    /etc/havora/gpo.d/<id>.json; scripts/gpo schreibt daraus
+    User/Preferences/Drives/Drives.xml nach [MS-GPPREF] per smbclient,
+    je Laufwerk Zielgruppenadressierung (FilterGroup mit SID, mehrere
+    Gruppen mit ODER), trägt die CSE „Drive Maps“ in
+    gPCUserExtensionNames ein und erhöht den Benutzer-Teil der Version.
+    Fehlt eine Gruppe noch, wird das Laufwerk übersprungen (WARN in
+    Identity_GPO) und beim nächsten Lauf nachgezogen.
+  * Gruppennamen im LDAP-Filter maskiert (Klammern in Gruppennamen);
+    identity-gpo.json enthält netbios_domain.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Sat, 07 Nov 2026 12:00:00 +0100
+
 havora-identity (0.35.0) unstable; urgency=medium
 
   * OIDC-Tokens gesperrter AD-Konten widerrufen (ADR 0034, A7/A8): Authelia
