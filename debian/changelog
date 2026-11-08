@@ -1,3 +1,25 @@
+havora-identity (0.39.2) unstable; urgency=medium
+
+  * admx (Timer/Path-Unit, root): Laden, Prüfen, Entpacken (msiextract)
+    und Zusammenstellen der ADMX-Vorlagen nur noch im root-eigenen
+    /var/cache/havora-identity/admx (CacheDirectory= der Unit), nicht mehr
+    im Cache von hv-identity. In cache/havora-admx kommt nur das Ergebnis,
+    über havora.safefs in ein neues Verzeichnis stage-<zufall> (root,
+    erst gefüllt lesbar), das nach admxload per Deskriptor wieder
+    verschwindet; Reste älterer Versionen (download/, stage/) werden
+    entfernt, ohne Symlinks zu folgen. Bisher folgten Download, Entpacken,
+    chmod und rmtree Symlinks, die hv-identity anlegen kann. Die
+    Ergebnisdatei lib/havora-admx.json liest admx nur ohne Symlink-Folge
+    und nur, wenn sie root gehört.
+  * user must-change (root): Stand in lib/private/havora-users atomar über
+    havora.safefs statt der Temp-Datei .<name>.json.neu mit festem Namen
+    (folgte beim Schreiben, chmod und chown einem Symlink); Lesen ohne
+    Symlink-Folge.
+  * Tests: Angriffstests mit Symlinks und harten Links (als root im
+    CI-Container, Verzeichnisse an uid 65534).
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Sun, 08 Nov 2026 10:00:00 +0100
+
 havora-identity (0.39.1) unstable; urgency=medium
 
   * certsync (Timer, root): LDAPS-Zertifikat, Schlüssel und CA im
