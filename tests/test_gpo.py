@@ -470,30 +470,72 @@ def xml_tree(data):
     return walk(ET.fromstring(data))
 
 
+def items_of(data):
+    import xml.etree.ElementTree as ET
+    return list(ET.fromstring(data))
+
+
+def summary(data):
+    """[(Aktion, Buchstabe, [(not, SID)])] der Elemente von Drives.xml."""
+    out = []
+    for i in items_of(data):
+        p = i.find("Properties")
+        f = i.find("Filters")
+        groups = [(g.get("not"), g.get("sid")) for g in f] if f is not None else []
+        out.append((p.get("action"), p.get("letter") if p.get("useLetter") == "1" else "*", groups))
+    return out
+
+
+DAY = 86400
+T0 = 1_800_000_000
+
+
 def test_render_drives_reference():
     resolved, warnings = gpo.resolve_drives(DRIVES, lookup(DRIVE_SIDS))
     assert warnings == []
-    data = gpo.render_drives("files-drives", resolved, "MUSTER", "2026-11-07 10:00:00", remove_all=True)
+    data = gpo.render_drives("files-drives", resolved, "MUSTER", "2026-11-08 10:00:00")
     assert data.startswith(b'<?xml version="1.0" encoding="utf-8"?>\r\n<Drives ')
     reference = (ROOT / "tests" / "fixtures-drives.xml").read_bytes()
     assert xml_tree(data) == xml_tree(reference)
-    # feste uid je GPO und Laufwerk, im GUID-Format
-    import xml.etree.ElementTree as ET
-    uids = [d.get("uid") for d in ET.fromstring(data)]
+    # feste uid je GPO, Laufwerk und Element (Löschen bzw. Zuordnung), im GUID-Format
+    uids = [d.get("uid") for d in items_of(data)]
+    assert uids == [gpo.delete_uid("files-drives", "P"), gpo.drive_uid("files-drives", "P"),
+                    gpo.delete_uid("files-drives", "Z"), gpo.drive_uid("files-drives", "Z")]
+    assert all(gpo.GUID.fullmatch(u) for u in uids) and len(set(uids)) == 4
+    assert gpo.delete_uid("files-drives", "P") != gpo.delete_uid("x", "P")
+    assert 'changed="2026-11-08 10:00:00"' in data.decode()
+    # nur der Zeitstempel unterscheidet: gleich
+    later = gpo.render_drives("files-drives", resolved, "MUSTER", "2027-01-01 00:00:00")
+    assert later != data and gpo.drives_equal(later, data)
+    assert not gpo.drives_equal(gpo.render_drives("files-drives", resolved[:1], "MUSTER"), data)
+    assert gpo.drives_equal(None, None) and not gpo.drives_equal(None, data)
+
+
+def test_render_drives_remove_all_legacy():
+    """remove_all_first: true (Altlast 0.37.0–0.39.x): „Löschen, alle ab A:“ vorn, keine Einzel-Löschelemente."""
+    resolved, _ = gpo.resolve_drives(DRIVES, lookup(DRIVE_SIDS))
+    data = gpo.render_drives("files-drives", resolved, "MUSTER", "2026-11-07 10:00:00", remove_all=True)
+    reference = (ROOT / "tests" / "fixtures-drives-remove-all.xml").read_bytes()
+    assert xml_tree(data) == xml_tree(reference)
+    uids = [d.get("uid") for d in items_of(data)]
     assert uids == [gpo.remove_all_uid("files-drives"), gpo.drive_uid("files-drives", "P"),
                     gpo.drive_uid("files-drives", "Z")]
-    assert all(gpo.GUID.fullmatch(u) for u in uids) and len(set(uids)) == 3
-    assert gpo.remove_all_uid("files-drives") == gpo.remove_all_uid("files-drives") != gpo.remove_all_uid("x")
-    # ohne remove_all: nur die Laufwerke (Verhalten 0.36.0)
-    plain = gpo.render_drives("files-drives", resolved, "MUSTER", "2026-11-07 10:00:00")
-    assert xml_tree(plain)[2] == xml_tree(reference)[2][1:]
-    assert 'changed="2026-11-07 10:00:00"' in data.decode()
-    # nur der Zeitstempel unterscheidet: gleich
-    later = gpo.render_drives("files-drives", resolved, "MUSTER", "2027-01-01 00:00:00", remove_all=True)
-    assert later != data and gpo.drives_equal(later, data)
-    assert not gpo.drives_equal(gpo.render_drives("files-drives", resolved[:1], "MUSTER", remove_all=True), data)
-    assert not gpo.drives_equal(plain, data)
-    assert gpo.drives_equal(None, None) and not gpo.drives_equal(None, data)
+    assert not gpo.drives_equal(gpo.render_drives("files-drives", resolved, "MUSTER"), data)
+
+
+def test_render_drives_retired_skipped_and_delete_action():
+    resolved, _ = gpo.resolve_drives([dict(DRIVES[0], action="D")], lookup(DRIVE_SIDS))
+    data = gpo.render_drives("g", resolved, "MUSTER", skipped=["Q"], retired=["X", "B"])
+    # sortiert nach Buchstaben; frühere (X, B) und übersprungene (Q) ohne Zielgruppe;
+    # Laufwerk mit eigener Aktion D bekommt kein zusätzliches Löschelement
+    assert summary(data) == [
+        ("D", "B", []), ("D", "Q", []), ("D", "X", []),
+        ("D", "Z", [("0", "S-1-5-21-1-2-3-1202"), ("0", "S-1-5-21-1-2-3-1203")])]
+    assert [i.get("uid") for i in items_of(data)][:3] == [gpo.delete_uid("g", x) for x in "BQX"]
+    # nur frühere Buchstaben: nur Löschelemente
+    assert summary(gpo.render_drives("g", [], retired=["P"])) == [("D", "P", [])]
+    assert gpo.drive_letters(data) == {"B", "Q", "X", "Z"}
+    assert gpo.drive_letters(None) == set() and gpo.drive_letters(b"<kaputt") == set()
 
 
 def lookup(sids):
@@ -531,7 +573,8 @@ def test_validate_drives():
         assert gpo.validate("files-drives", dict(NETZ, drives=[drive])), drive
     assert gpo.validate("files-drives", dict(NETZ, drives=[DRIVES[0], DRIVES[0]]))
     assert gpo.validate("files-drives", dict(NETZ, drives={}))
-    assert gpo.validate("files-drives", dict(NETZ, remove_all_first=False)) == []
+    assert gpo.validate("files-drives", dict(NETZ, drives=[])) == []
+    assert gpo.validate("files-drives", dict(NETZ, remove_all_first=True)) == []
     assert gpo.validate("files-drives", dict(NETZ, remove_all_first="ja"))
     assert gpo.ldap_escape("Freigabe Daten (lesen)") == "Freigabe Daten \\28lesen\\29"
 
@@ -549,101 +592,175 @@ def test_user_extensions_and_version():
     assert gpo.next_version("0", "", user=True) == 65536
 
 
-def test_sync_drives():
+def netz_samba():
     samba = FakeSamba()
     samba.conf["netbios_domain"] = "MUSTER"
     samba.sids.update(DRIVE_SIDS)
-    log = []
-    result = gpo.sync({"files-drives": NETZ}, samba, log=log.append)
+    return samba
+
+
+def test_sync_drives():
+    samba = netz_samba()
+    log, retired = [], {}
+    result = gpo.sync({"files-drives": NETZ}, samba, log=log.append, retired=retired, now=lambda: T0)
     kinds = [c[0] for c in samba.calls]
     assert kinds == ["create", "set", "put", "set", "bumpuser", "setlink"]
     assert samba.calls[2][2] == "Drives.xml"
     guid = result["gpos"][0]["guid"]
     dn = f"CN={guid},CN=Policies,CN=System,{samba.conf['domain_dn']}"
     assert samba.user_ext[dn] == gpo.wanted_user_extensions(NETZ, True)
-    text = samba.files[(guid, gpo.DRIVES_XML)].decode()
-    assert 'name="MUSTER\\Freigabe Daten (lesen)" sid="S-1-5-21-1-2-3-1203"' in text
-    # Reihenfolge: Löschelement zuerst (ohne Filter), dann die Laufwerke
-    import xml.etree.ElementTree as ET
-    items = list(ET.fromstring(samba.files[(guid, gpo.DRIVES_XML)]))
-    assert [i.find("Properties").get("action") for i in items] == ["D", "R", "U"]
-    assert items[0].find("Properties").get("useLetter") == "0" and items[0].find("Filters") is None
-    assert items[0].get("uid") == gpo.remove_all_uid("files-drives")
+    xml = samba.files[(guid, gpo.DRIVES_XML)]
+    assert 'name="MUSTER\\Freigabe Daten (lesen)" sid="S-1-5-21-1-2-3-1203"' in xml.decode()
+    # je Laufwerk: Löschen genau dieses Buchstabens für Nichtmitglieder, dann die Zuordnung;
+    # kein „alle Netzlaufwerke trennen“ mehr (useLetter 0)
+    assert [a for a, _, _ in summary(xml)] == ["D", "R", "D", "U"]
+    assert "*" not in [x for _, x, _ in summary(xml)]
     assert result["gpos"][0]["drives"] == 2 and not result["warnings"] and not result["errors"]
+    assert retired == {} and result["gpos"][0]["retired_drives"] == []
     # zweiter Lauf: nichts zu tun (auch nicht wegen des Zeitstempels)
     samba.calls.clear()
-    result = gpo.sync({"files-drives": NETZ}, samba, log=log.append)
+    result = gpo.sync({"files-drives": NETZ}, samba, log=log.append, retired=retired, now=lambda: T0 + 60)
     assert samba.calls == [] and not result["gpos"][0]["changed"]
-    # Laufwerk entfernt: Datei neu, nur noch Z
+    # Laufwerk P entfernt: P bleibt als Löschelement für alle (früherer Buchstabe), Frist ab jetzt
     samba.calls.clear()
-    gpo.sync({"files-drives": dict(NETZ, drives=DRIVES[:1])}, samba, log=log.append)
+    result = gpo.sync({"files-drives": dict(NETZ, drives=DRIVES[:1])}, samba, log=log.append, retired=retired,
+                      now=lambda: T0 + DAY)
     assert [c[0] for c in samba.calls] == ["put", "bumpuser"]
-    assert 'letter="P"' not in samba.files[(guid, gpo.DRIVES_XML)].decode()
-    # keine Laufwerke mehr (Definition bleibt): Datei und Erweiterung weg
+    assert [(a, x) for a, x, _ in summary(samba.files[(guid, gpo.DRIVES_XML)])] == \
+        [("D", "P"), ("D", "Z"), ("U", "Z")]
+    assert summary(samba.files[(guid, gpo.DRIVES_XML)])[0][2] == []
+    assert retired == {"files-drives": {"P": T0 + DAY}} and result["gpos"][0]["retired_drives"] == ["P"]
+    # unverändert bis kurz vor Ablauf der Frist
     samba.calls.clear()
-    gpo.sync({"files-drives": dict(NETZ, drives=[])}, samba, log=log.append)
+    gpo.sync({"files-drives": dict(NETZ, drives=DRIVES[:1])}, samba, log=log.append, retired=retired,
+             now=lambda: T0 + DAY + gpo.RETIRE_DAYS * DAY - 1)
+    assert samba.calls == [] and retired == {"files-drives": {"P": T0 + DAY}}
+    # keine Laufwerke mehr (Definition bleibt): nur noch Löschelemente für P und Z
+    samba.calls.clear()
+    gpo.sync({"files-drives": dict(NETZ, drives=[])}, samba, log=log.append, retired=retired,
+             now=lambda: T0 + 2 * DAY)
+    assert [c[0] for c in samba.calls] == ["put", "bumpuser"]
+    assert summary(samba.files[(guid, gpo.DRIVES_XML)]) == [("D", "P", []), ("D", "Z", [])]
+    assert samba.user_ext[dn] == gpo.wanted_user_extensions(NETZ, True)
+    assert retired == {"files-drives": {"P": T0 + DAY, "Z": T0 + 2 * DAY}}
+    # Frist für P abgelaufen: nur noch Z
+    samba.calls.clear()
+    gpo.sync({"files-drives": dict(NETZ, drives=[])}, samba, log=log.append, retired=retired,
+             now=lambda: T0 + DAY + gpo.RETIRE_DAYS * DAY)
+    assert summary(samba.files[(guid, gpo.DRIVES_XML)]) == [("D", "Z", [])]
+    assert retired == {"files-drives": {"Z": T0 + 2 * DAY}}
+    assert any("P: Frist" in line for line in log)
+    # auch Z abgelaufen: Datei und Erweiterung weg, Zustand leer
+    samba.calls.clear()
+    gpo.sync({"files-drives": dict(NETZ, drives=[])}, samba, log=log.append, retired=retired,
+             now=lambda: T0 + 2 * DAY + gpo.RETIRE_DAYS * DAY)
     assert [c[0] for c in samba.calls] == ["delfile", "set", "bumpuser"]
-    assert samba.user_ext[dn] == ""
-    # Definition weg: GPO gelöscht wie bisher
+    assert samba.user_ext[dn] == "" and retired == {}
+    # Definition weg: GPO gelöscht wie bisher, Zustand der GPO verworfen
     samba.calls.clear()
     samba.list[0]["mark"] = "havora:gpo=files-drives"
-    result = gpo.sync({}, samba, log=log.append)
-    assert samba.calls == [("del", guid)]
+    retired["files-drives"] = {"Q": T0}
+    result = gpo.sync({}, samba, log=log.append, retired=retired, now=lambda: T0)
+    assert samba.calls == [("del", guid)] and retired == {}
+
+
+def test_sync_drives_letter_returns():
+    samba = netz_samba()
+    retired = {}
+    result = gpo.sync({"files-drives": NETZ}, samba, log=[].append, retired=retired, now=lambda: T0)
+    guid = result["gpos"][0]["guid"]
+    gpo.sync({"files-drives": dict(NETZ, drives=DRIVES[:1])}, samba, log=[].append, retired=retired,
+             now=lambda: T0)
+    assert retired == {"files-drives": {"P": T0}}
+    # P kommt zurück (andere Freigabe): wieder verwaltet, nicht mehr früher
+    other = dict(DRIVES[1], path="\\\\fs.ad.muster.de\\Neu")
+    gpo.sync({"files-drives": dict(NETZ, drives=[DRIVES[0], other])}, samba, log=[].append, retired=retired,
+             now=lambda: T0)
+    assert retired == {}
+    assert [(a, x) for a, x, _ in summary(samba.files[(guid, gpo.DRIVES_XML)])] == \
+        [("D", "P"), ("R", "P"), ("D", "Z"), ("U", "Z")]
+
+
+def test_sync_drives_migration_from_remove_all():
+    """Erster Lauf nach dem Update: Drives.xml von 0.37.0 (alle trennen, P, Z), Zustand leer;
+    Buchstaben aus der Datei, die nicht mehr in der Definition stehen, gelten ab jetzt als früher."""
+    samba = netz_samba()
+    retired = {}
+    result = gpo.sync({"files-drives": dict(NETZ, remove_all_first=True)}, samba, log=[].append,
+                      retired=retired, now=lambda: T0)
+    guid = result["gpos"][0]["guid"]
+    assert summary(samba.files[(guid, gpo.DRIVES_XML)])[0][:2] == ("D", "*")
+    samba.list[0]["mark"] = "havora:gpo=files-drives"
+    samba.calls.clear()
+    gpo.sync({"files-drives": dict(NETZ, drives=DRIVES[:1])}, samba, log=[].append, retired=retired,
+             now=lambda: T0 + DAY)
+    assert [c[0] for c in samba.calls] == ["put", "bumpuser"]
+    assert [(a, x) for a, x, _ in summary(samba.files[(guid, gpo.DRIVES_XML)])] == \
+        [("D", "P"), ("D", "Z"), ("U", "Z")]
+    assert retired == {"files-drives": {"P": T0 + DAY}}
+    # Trockenlauf ändert den Zustand nicht dauerhaft (main speichert ihn dann nicht)
+    samba.calls.clear()
+    gpo.sync({"files-drives": dict(NETZ, drives=[])}, samba, dry_run=True, log=[].append, retired={},
+             now=lambda: T0)
+    assert samba.calls == []
 
 
 def test_sync_drives_missing_group_then_later():
     samba = FakeSamba()
     samba.sids.update({"Projekte": "S-1-5-21-1-2-3-1201"})
     log = []
-    result = gpo.sync({"files-drives": NETZ}, samba, log=log.append)
-    # Z übersprungen, P geschrieben, kein Fehler, aber WARN
+    result = gpo.sync({"files-drives": NETZ}, samba, log=log.append, retired={}, now=lambda: T0)
+    # Z übersprungen (nur Löschelement ohne Zielgruppe), P geschrieben, kein Fehler, aber WARN
     assert not result["errors"] and len(result["warnings"]) == 1
     assert "Laufwerk Z" in result["warnings"][0] and result["warnings"][0].startswith("Havora Netzlaufwerke: ")
     guid = result["gpos"][0]["guid"]
-    text = samba.files[(guid, gpo.DRIVES_XML)].decode()
-    assert 'letter="P"' in text and 'letter="Z"' not in text
+    assert [(a, x) for a, x, _ in summary(samba.files[(guid, gpo.DRIVES_XML)])] == \
+        [("D", "P"), ("R", "P"), ("D", "Z")]
     # nächster Lauf: Gruppen jetzt da, Z kommt dazu
     samba.sids.update(DRIVE_SIDS)
     samba.calls.clear()
-    result = gpo.sync({"files-drives": NETZ}, samba, log=log.append)
+    result = gpo.sync({"files-drives": NETZ}, samba, log=log.append, retired={}, now=lambda: T0)
     assert not result["warnings"] and [c[0] for c in samba.calls] == ["put", "bumpuser"]
     assert 'letter="Z"' in samba.files[(guid, gpo.DRIVES_XML)].decode()
-    # keine Gruppe da: nur das Löschelement (alte Zuordnungen fallen weg), GPO angelegt
+    # keine Gruppe da: nur die Löschelemente der beiden Buchstaben, GPO angelegt
     samba = FakeSamba()
-    result = gpo.sync({"files-drives": NETZ}, samba, log=log.append)
+    result = gpo.sync({"files-drives": NETZ}, samba, log=log.append, retired={}, now=lambda: T0)
     assert [c[0] for c in samba.calls] == ["create", "set", "put", "set", "bumpuser", "setlink"]
     assert len(result["warnings"]) == 2
-    import xml.etree.ElementTree as ET
     guid = result["gpos"][0]["guid"]
-    items = list(ET.fromstring(samba.files[(guid, gpo.DRIVES_XML)]))
-    assert len(items) == 1 and items[0].find("Properties").get("action") == "D"
-    # dasselbe mit remove_all_first false: keine Datei, keine Erweiterung (wie 0.36.0)
-    samba = FakeSamba()
-    result = gpo.sync({"files-drives": dict(NETZ, remove_all_first=False)}, samba, log=log.append)
-    assert [c[0] for c in samba.calls] == ["create", "set", "setlink"] and len(result["warnings"]) == 2
+    assert summary(samba.files[(guid, gpo.DRIVES_XML)]) == [("D", "P", []), ("D", "Z", [])]
 
 
 def test_sync_drives_remove_all_switch():
-    samba = FakeSamba()
-    samba.sids.update(DRIVE_SIDS)
-    log = []
-    result = gpo.sync({"files-drives": dict(NETZ, remove_all_first=False)}, samba, log=log.append)
+    samba = netz_samba()
+    log, retired = [], {}
+    result = gpo.sync({"files-drives": dict(NETZ, remove_all_first=True)}, samba, log=log.append,
+                      retired=retired, now=lambda: T0)
     guid = result["gpos"][0]["guid"]
-    text = samba.files[(guid, gpo.DRIVES_XML)].decode()
-    assert 'action="D"' not in text and text.count("<Drive ") == 2
-    # Umschalten auf Standard: Datei neu mit Löschelement vorn, Version erhöht
+    assert [(a, x) for a, x, _ in summary(samba.files[(guid, gpo.DRIVES_XML)])] == \
+        [("D", "*"), ("R", "P"), ("U", "Z")]
+    # Umschalten auf den Standard (false): Datei neu mit Einzel-Löschelementen, Version erhöht
     samba.calls.clear()
-    gpo.sync({"files-drives": NETZ}, samba, log=log.append)
+    gpo.sync({"files-drives": NETZ}, samba, log=log.append, retired=retired, now=lambda: T0)
     assert [c[0] for c in samba.calls] == ["put", "bumpuser"]
-    text = samba.files[(guid, gpo.DRIVES_XML)].decode()
-    assert text.index('action="D"') < text.index('letter="P"') < text.index('letter="Z"')
+    assert [a for a, _, _ in summary(samba.files[(guid, gpo.DRIVES_XML)])] == ["D", "R", "D", "U"]
     # idempotent: nichts mehr zu tun
     samba.calls.clear()
-    gpo.sync({"files-drives": NETZ}, samba, log=log.append)
+    gpo.sync({"files-drives": NETZ}, samba, log=log.append, retired=retired, now=lambda: T0)
     assert samba.calls == []
-    # keine Laufwerke: auch kein Löschelement, Datei weg
-    gpo.sync({"files-drives": dict(NETZ, drives=[])}, samba, log=log.append)
-    assert (guid, gpo.DRIVES_XML) not in samba.files
+
+
+def test_drive_state_load_save(tmp_path):
+    path = tmp_path / "gpo-drives.json"
+    assert gpo.load_drive_state(path) == {}
+    gpo.save_drive_state({"files-drives": {"P": T0}, "leer": {}}, path)
+    assert json.loads(path.read_text()) == {"files-drives": {"P": T0}}
+    assert gpo.load_drive_state(path) == {"files-drives": {"P": T0}}
+    # Unsinn wird verworfen statt den Abgleich abzubrechen
+    path.write_text('{"a": {"p": 1, "Q": "x", "R": 5}, "B!": {"S": 1}, "c": [1]}')
+    assert gpo.load_drive_state(path) == {"a": {"R": 5}}
+    path.write_text("kaputt")
+    assert gpo.load_drive_state(path) == {}
 
 
 def test_status_warnings(tmp_path):
@@ -1149,3 +1266,16 @@ def test_admx_service_cache_directory():
     text = (ROOT / "debian" / "havora-identity.havora-identity-admx.service").read_text()
     assert "CacheDirectory=havora-identity" in text and "CacheDirectoryMode=0700" in text
     assert str(admx.ROOT_WORK).startswith("/var/cache/havora-identity/")
+
+
+@needs_root
+def test_drive_state_symlink(tmp_path):
+    """gpo-drives.json liegt unter /srv/hv/identity (hv-identity): ein Symlink dort wird weder
+    gelesen noch beim Schreiben verfolgt."""
+    home, victim = identity_home(tmp_path)
+    state = home / "gpo-drives.json"
+    state.symlink_to(victim)
+    assert gpo.load_drive_state(state) == {}
+    gpo.save_drive_state({"files-drives": {"P": 1}}, state)
+    assert intact(victim)
+    assert not state.is_symlink() and json.loads(state.read_text()) == {"files-drives": {"P": 1}}

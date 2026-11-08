@@ -31,8 +31,9 @@ Dieses Programm gleicht die GPOs im AD damit ab:
   mit ODER), CSE „Drive Maps“ in gPCUserExtensionNames eintragen und den
   Benutzer-Teil der Version erhöhen. Fehlt eine Gruppe noch, wird das
   Laufwerk übersprungen (WARN im Status) und beim nächsten Lauf nachgezogen.
-  Ab 0.37.0 steht als erstes Element „Alle Laufwerke entfernen“ in
-  Drives.xml (remove_all_first, Standard an; siehe unten).
+  Ab 0.40.0 steht vor jeder Zuordnung ein Löschelement für genau diesen
+  Buchstaben, frühere Buchstaben werden noch RETIRE_DAYS lang gelöscht
+  (siehe unten).
 
 Geändert werden nur gekennzeichnete GPOs. Gibt es eine GPO gleichen Namens
 ohne Kennzeichnung (z. B. von Hand angelegt), bleibt sie unberührt: Status
@@ -62,7 +63,7 @@ Format einer Definition:
       "groups": ["Freigabe Daten", "Freigabe Daten (lesen)"],  # mind. eine
       "action": "U",                      # optional: C|R|U|D, Standard U
       "persistent": false}],              # optional: „Verbindung wiederherstellen“
-   "remove_all_first": true}              # optional, ab 0.37.0: zuerst alle trennen
+   "remove_all_first": false}             # optional, Altlast (0.37.0–0.39.x Standard)
 policies im Format von samba-tool gpo load (class MACHINE|USER|BOTH), darf
 leer sein. registry_values wie in GptTmpl.inf ("<Typ>,<Wert>", Typ 4 =
 REG_DWORD); privilege_rights nennt Konten oder Gruppen (sAMAccountName) oder
@@ -71,27 +72,35 @@ drives: jedes Laufwerk gilt nur für Mitglieder (auch verschachtelt) einer
 der Gruppen (sAMAccountName, beim Abgleich in SIDs aufgelöst). Aktion U
 (Aktualisieren) verbindet bei jeder Anmeldung; wer nicht mehr in der Gruppe
 ist, bekommt es bei der nächsten Anmeldung nicht mehr (ohne persistent).
-Ein Laufwerk, das aus der Liste verschwindet, verschwindet aus Drives.xml;
-ohne Laufwerke wird Drives.xml gelöscht.
+Löschelemente (ab 0.40.0, Entscheidung Thorsten 2026-11-08): Vor jeder
+Zuordnung steht in Drives.xml ein Element „Löschen“ für genau diesen
+Buchstaben (action D, useLetter 1), adressiert an alle, die in KEINER der
+Gruppen sind (FilterGroup not="1", mit UND verknüpft). Wer eine Gruppe
+verlässt, verliert das Laufwerk so bei der nächsten Anwendung, auch wenn es
+als „dauerhaft“ verbunden war; Mitglieder werden nicht bei jeder
+Aktualisierung getrennt und neu verbunden. Andere Buchstaben (von Hand
+verbunden, aus anderen GPOs) bleiben unberührt. Ein Laufwerk, dessen Gruppen
+noch fehlen, bekommt nur das Löschelement (ohne Zielgruppe).
 
-remove_all_first (ab 0.37.0, Standard true; Entscheidung Thorsten
-2026-11-07): Hat die Definition mindestens ein Laufwerk, steht in Drives.xml
-als erstes Element „Löschen, alle ab A:“ (action D, useLetter 0, letter A,
-ohne Zielgruppe, feste uid), danach die Laufwerke mit ihren Gruppen. Der
-Client arbeitet die Elemente der Reihe nach ab: Erst werden alle
-Netzlaufwerke getrennt, dann die passenden neu verbunden. Wer eine Gruppe
-verlässt oder dessen Freigabe wegfällt, verliert das Laufwerk so bei der
-nächsten Anwendung sicher, auch wenn es als „dauerhaft“ verbunden war.
-ACHTUNG, Nebenwirkung: Das trennt bei jeder Anwendung ALLE Netzlaufwerke
-des Benutzers (lokale Laufwerke nicht, [MS-GPPREF] 2.2.1.4.1), also auch
-von Hand verbundene und solche aus anderen GPOs, die vorher verarbeitet
-wurden. Reihenfolge der GPOs: lokal, Standort, Domäne, OU (von oben nach
-unten), auf derselben Ebene die mit der höchsten Verknüpfungsreihenfolge
-zuerst und Nummer 1 zuletzt. Die Havora-GPOs hängen an der Domäne:
-Laufwerke aus Standort-GPOs und aus Domänen-GPOs mit höherer Nummer sind
-danach weg, Laufwerke aus OU-GPOs und aus Domänen-GPOs mit kleinerer Nummer
-bleiben. Nur eine Definition sollte das Element setzen. Abschalten mit
-"remove_all_first": false (dann nur noch „nicht dauerhaft“, wie 0.36.0).
+Frühere Buchstaben: Verschwindet ein Laufwerk aus der Definition (Freigabe
+entfernt oder Buchstabe geändert), merkt sich der Abgleich den Buchstaben mit
+Zeitpunkt in DRIVE_STATE und schreibt dafür noch RETIRE_DAYS Tage lang ein
+Löschelement ohne Zielgruppe (gilt für alle Benutzer der GPO, auch für die,
+die die Gruppe schon vorher verlassen hatten), danach nicht mehr. Fehlt der
+Zustand (erster Lauf nach dem Update von 0.37.0–0.39.x, Datei verloren),
+gelten die Buchstaben aus der vorhandenen Drives.xml, die nicht mehr in der
+Definition stehen, ab jetzt als früher. Gibt es keine Laufwerke mehr
+("drives": [], havora-files ab 0.5.0), enthält Drives.xml nur noch die
+Löschelemente der früheren Buchstaben; nach Ablauf der Frist wird sie
+gelöscht. Verschwindet die ganze Definition, wird die GPO wie bisher gelöscht
+(dann ohne Löschelemente).
+
+remove_all_first (Altlast, 0.37.0 bis 0.39.x Standard true, ab 0.40.0
+Standard false): true schreibt wie 0.37.0 als erstes Element „Löschen, alle
+ab A:“ (action D, useLetter 0, ohne Zielgruppe), danach die Zuordnungen ohne
+Einzel-Löschelemente. ACHTUNG: Das trennt bei jeder Anwendung ALLE
+Netzlaufwerke des Benutzers, auch von Hand verbundene und solche aus
+anderen GPOs ([MS-GPPREF] 2.2.1.4.1). Nur für den Übergang gedacht.
 """
 import json
 import os
@@ -110,6 +119,13 @@ from havora import safefs  # noqa: E402
 CONF = Path(os.environ.get("HAVORA_IDENTITY_GPO_CONF", "/etc/havora/identity-gpo.json"))
 GPO_DIR = Path(os.environ.get("HAVORA_GPO_DIR", "/etc/havora/gpo.d"))
 STATE = Path(os.environ.get("HAVORA_IDENTITY_GPO_STATE", "/srv/hv/identity/gpo-status.json"))
+# Frühere Laufwerksbuchstaben je GPO mit Zeitpunkt ({id: {Buchstabe: Unix-Zeit}}).
+# Liegt wie STATE unter /srv/hv/identity (hv-identity): Wer dort schreiben
+# kann, kann auch SYSVOL (Drives.xml) direkt ändern; gelesen und geschrieben
+# wird ohne Symlink-Folge (havora.safefs)
+DRIVE_STATE = Path(os.environ.get("HAVORA_IDENTITY_GPO_DRIVES", "/srv/hv/identity/gpo-drives.json"))
+# so lange bekommt ein früherer Buchstabe noch ein Löschelement
+RETIRE_DAYS = 90
 SAMBA_EXEC = os.environ.get("HAVORA_SAMBA_EXEC", "/usr/sbin/havora-samba-exec")
 SAM = "/var/lib/samba/private/sam.ldb"
 # SYSVOL auf dem Host (nur lesen) und Arbeitsverzeichnis für smbclient, das
@@ -195,7 +211,7 @@ def validate(gpo_id, data):
         errors += validate_security(data["security"])
     if "drives" in data:
         errors += validate_drives(data["drives"])
-    if not isinstance(data.get("remove_all_first", True), bool):
+    if not isinstance(data.get("remove_all_first", False), bool):
         errors.append("remove_all_first true|false")
     return errors
 
@@ -366,6 +382,32 @@ def remove_all_uid(gpo_id):
     return "{" + str(uuid.uuid5(uuid.NAMESPACE_URL, f"havora:gpo={gpo_id}:drive=remove-all")).upper() + "}"
 
 
+def delete_uid(gpo_id, letter):
+    """Feste uid des Löschelements eines Buchstabens einer GPO (neben der Zuordnung drive_uid)."""
+    return "{" + str(uuid.uuid5(uuid.NAMESPACE_URL, f"havora:gpo={gpo_id}:drive={letter}:delete")).upper() + "}"
+
+
+def filter_groups(targets, netbios, negate=False):
+    """FilterGroup-Elemente: ODER über die Gruppen bzw. negiert UND (in keiner der Gruppen)."""
+    filters = []
+    for i, (name, sid) in enumerate(targets):
+        shown = f"{netbios}\\{name}" if netbios and not name.startswith("S-1-") else name
+        join = "AND" if i == 0 or negate else "OR"
+        filters.append(f'<FilterGroup bool="{join}" not="{1 if negate else 0}" name="{xml_attr(shown)}" '
+                       f'sid="{xml_attr(sid)}" userContext="1" primaryGroup="0" localGroup="0"/>')
+    return "".join(filters)
+
+
+def delete_item(gpo_id, letter, changed, targets=(), netbios=""):
+    """Drive-Element „Löschen“ genau eines Buchstabens (action D, useLetter 1); mit targets nur für
+    Benutzer, die in keiner dieser Gruppen sind, sonst für alle."""
+    props = ('<Properties action="D" thisDrive="NOCHANGE" allDrives="NOCHANGE" userName="" path="" label="" '
+             f'persistent="0" useLetter="1" letter="{letter}"/>')
+    filters = f"<Filters>{filter_groups(targets, netbios, negate=True)}</Filters>" if targets else ""
+    return (f'<Drive clsid="{DRIVE_CLSID}" name="{letter}:" status="{letter}:" image="{DRIVE_ACTIONS["D"]}" '
+            f'changed="{changed}" uid="{delete_uid(gpo_id, letter)}" bypassErrors="1">{props}{filters}</Drive>')
+
+
 def remove_all_item(gpo_id, changed):
     """Drive-Element „Löschen, alle ab A:“ ([MS-GPPREF] 2.2.1.4.1: action D mit useLetter 0
     trennt alle Netzlaufwerke von letter bis Z:, lokale Laufwerke übergeht der Client).
@@ -402,30 +444,54 @@ def resolve_drives(drives, resolve):
     return result, warnings
 
 
-def render_drives(gpo_id, resolved, netbios="", changed="2000-01-01 00:00:00", remove_all=False):
+def render_drives(gpo_id, resolved, netbios="", changed="2000-01-01 00:00:00", remove_all=False,
+                  skipped=(), retired=()):
     """Drives.xml wie von der GPMC ([MS-GPPREF] 2.2.1.3, Zielgruppen 2.2.1.1.4 FilterGroup).
 
     resolved aus resolve_drives. Mehrere Gruppen eines Laufwerks sind mit ODER
-    verknüpft (das erste Element trägt wie bei der GPMC bool="AND").
-    remove_all: als erstes Element „Alle Laufwerke entfernen“ (der Client
-    verarbeitet die Elemente in der Reihenfolge der Datei)."""
-    items = [remove_all_item(gpo_id, changed)] if remove_all else []
+    verknüpft (das erste Element trägt wie bei der GPMC bool="AND"). Der Client
+    verarbeitet die Elemente in der Reihenfolge der Datei, sortiert nach
+    Buchstaben: vor jeder Zuordnung das Löschelement für Nichtmitglieder,
+    für übersprungene (skipped, Gruppen fehlen noch) und frühere Buchstaben
+    (retired) nur ein Löschelement ohne Zielgruppe.
+    remove_all (Altlast): stattdessen als erstes Element „Alle Laufwerke
+    entfernen“, danach nur die Zuordnungen."""
+    entries = []  # (Buchstabe, Rang, Element)
     for drive, targets in resolved:
         letter = drive["letter"]
         action = drive.get("action", "U")
-        filters = []
-        for i, (name, sid) in enumerate(targets):
-            shown = f"{netbios}\\{name}" if netbios and not name.startswith("S-1-") else name
-            filters.append(f'<FilterGroup bool="{"AND" if i == 0 else "OR"}" not="0" name="{xml_attr(shown)}" '
-                           f'sid="{xml_attr(sid)}" userContext="1" primaryGroup="0" localGroup="0"/>')
+        if action != "D" and not remove_all:
+            entries.append((letter, 0, delete_item(gpo_id, letter, changed, targets, netbios)))
         props = (f'<Properties action="{action}" thisDrive="NOCHANGE" allDrives="NOCHANGE" userName="" '
                  f'path="{xml_attr(drive["path"])}" label="{xml_attr(drive.get("label", ""))}" '
                  f'persistent="{1 if drive.get("persistent") else 0}" useLetter="1" letter="{letter}"/>')
-        items.append(f'<Drive clsid="{DRIVE_CLSID}" name="{letter}:" status="{letter}:" '
-                     f'image="{DRIVE_ACTIONS[action]}" changed="{changed}" uid="{drive_uid(gpo_id, letter)}" '
-                     f'bypassErrors="1">{props}<Filters>{"".join(filters)}</Filters></Drive>')
+        entries.append((letter, 1, f'<Drive clsid="{DRIVE_CLSID}" name="{letter}:" status="{letter}:" '
+                        f'image="{DRIVE_ACTIONS[action]}" changed="{changed}" uid="{drive_uid(gpo_id, letter)}" '
+                        f'bypassErrors="1">{props}<Filters>{filter_groups(targets, netbios)}</Filters></Drive>'))
+    if not remove_all:
+        for letter in set(skipped) | set(retired):
+            entries.append((letter, 0, delete_item(gpo_id, letter, changed)))
+    items = [remove_all_item(gpo_id, changed)] if remove_all else []
+    items += [item for _, _, item in sorted(entries, key=lambda e: e[:2])]
     return (f'<?xml version="1.0" encoding="utf-8"?>\r\n<Drives clsid="{DRIVES_CLSID}">'
             + "".join(items) + "</Drives>\r\n").encode("utf-8")
+
+
+def drive_letters(data):
+    """Buchstaben (useLetter 1) einer vorhandenen Drives.xml; leer, wenn sie fehlt oder unlesbar ist."""
+    import xml.etree.ElementTree as ET
+    if not data:
+        return set()
+    try:
+        root = ET.fromstring(data)
+    except ET.ParseError:
+        return set()
+    letters = set()
+    for props in root.iter("Properties"):
+        letter = props.get("letter", "")
+        if props.get("useLetter") == "1" and len(letter) == 1 and "A" <= letter <= "Z":
+            letters.add(letter)
+    return letters
 
 
 def drives_equal(a, b):
@@ -715,11 +781,14 @@ def extensions(definition, cls):
     return [REGISTRY_CSE] if split_classes(definition["policies"])[cls] else []
 
 
-def sync(definitions, samba, dry_run=False, log=print, keep=()):
+def sync(definitions, samba, dry_run=False, log=print, keep=(), retired=None, now=time.time):
     """Gleicht die GPOs ab; Ergebnis {gpos: [...], conflicts: [...], errors: [...], disabled_links: [...]}.
 
     keep: IDs, deren Definition es gibt, aber fehlerhaft ist: deren GPO bleibt
-    unverändert stehen (sonst löschte ein Tippfehler die GPO samt GUID)."""
+    unverändert stehen (sonst löschte ein Tippfehler die GPO samt GUID).
+    retired: frühere Laufwerksbuchstaben je GPO (DRIVE_STATE), wird angepasst;
+    speichern muss der Aufrufer."""
+    retired = {} if retired is None else retired
     result = {"gpos": [], "conflicts": [], "errors": [], "disabled_links": [], "deleted": [], "warnings": []}
     existing = samba.gpos()
     by_mark = {}
@@ -773,7 +842,8 @@ def sync(definitions, samba, dry_run=False, log=print, keep=()):
                 log(f"{name}: Inhalt {'würde ' if dry_run else ''}ersetzt ({len(definition['policies'])} Einträge)")
             if sync_security(definition, gpo, samba, bool(managed), dry_run, log):
                 changed = True
-            drives_changed, warnings = sync_drives(gpo_id, definition, gpo, samba, bool(managed), dry_run, log)
+            drives_changed, warnings = sync_drives(gpo_id, definition, gpo, samba, bool(managed), dry_run, log,
+                                                   retired, int(now()))
             changed = changed or drives_changed
             result["warnings"] += [f"{name}: {w}" for w in warnings]
             if guid not in links:
@@ -784,7 +854,8 @@ def sync(definitions, samba, dry_run=False, log=print, keep=()):
                 result["disabled_links"].append({"id": gpo_id, "name": name, "guid": guid})
             result["gpos"].append({"id": gpo_id, "name": name, "guid": guid, "module": definition.get("module", ""),
                                    "entries": len(definition["policies"]),
-                                   "drives": len(definition.get("drives", [])), "changed": changed})
+                                   "drives": len(definition.get("drives", [])),
+                                   "retired_drives": sorted(retired.get(gpo_id, {})), "changed": changed})
         except GpoError as e:
             result["errors"].append(f"{name}: {e}")
             log(f"FEHLER {name}: {e}")
@@ -800,6 +871,7 @@ def sync(definitions, samba, dry_run=False, log=print, keep=()):
                 if not dry_run:
                     samba.delete(g["guid"])
                 result["deleted"].append({"id": gpo_id, "name": g["name"], "guid": g["guid"]})
+                retired.pop(gpo_id, None)
                 log(f"{g['name']}: keine Definition mehr, {'würde ' if dry_run else ''}gelöscht ({g['guid']})")
             except GpoError as e:
                 result["errors"].append(f"{g['name']}: {e}")
@@ -839,19 +911,42 @@ def sync_security(definition, gpo, samba, existed, dry_run, log):
     return changed
 
 
-def sync_drives(gpo_id, definition, gpo, samba, existed, dry_run, log):
-    """Drives.xml der GPO an die Definition angleichen; (geändert, [Warnungen])."""
+def sync_drives(gpo_id, definition, gpo, samba, existed, dry_run, log, retired=None, now=None):
+    """Drives.xml der GPO an die Definition angleichen; (geändert, [Warnungen]).
+
+    retired: {id: {Buchstabe: seit}} (DRIVE_STATE), wird angepasst."""
     name, guid, dn = definition["name"], gpo["guid"], gpo["dn"]
-    resolved, warnings = resolve_drives(definition.get("drives") or [], samba.sid)
+    retired = {} if retired is None else retired
+    now = int(time.time()) if now is None else now
+    drives = definition.get("drives") or []
+    resolved, warnings = resolve_drives(drives, samba.sid)
     for w in warnings:
         log(f"WARN {name}: {w}")
     netbios = samba.conf.get("netbios_domain", "")
-    # Löschelement nur, wenn die Definition Laufwerke hat; dann auch, wenn alle
-    # wegen fehlender Gruppen übersprungen sind (sonst bliebe ein altes stehen).
-    remove_all = bool(definition.get("drives")) and definition.get("remove_all_first", True)
-    wanted = (render_drives(gpo_id, resolved, netbios, time.strftime("%Y-%m-%d %H:%M:%S"), remove_all)
-              if resolved or remove_all else None)
     current = samba.read_file(guid, DRIVES_XML) if existed else None
+    defined = {d["letter"] for d in drives}
+    skipped = defined - {d["letter"] for d, _ in resolved}
+    # frühere Buchstaben: aus dem Zustand, sonst aus der vorhandenen Datei
+    # (erster Lauf nach dem Update, Zustand verloren)
+    old = retired.get(gpo_id, {})
+    for letter in sorted(drive_letters(current) - defined - set(old)):
+        old[letter] = now
+        log(f"{name}: Laufwerk {letter}: nicht mehr verwaltet, Löschelement noch {RETIRE_DAYS} Tage")
+    for letter in sorted(defined & set(old)):
+        del old[letter]
+    for letter, since in sorted(old.items()):
+        if now - since >= RETIRE_DAYS * 86400:
+            del old[letter]
+            log(f"{name}: Laufwerk {letter}: Frist für das Löschelement abgelaufen")
+    if old:
+        retired[gpo_id] = old
+    else:
+        retired.pop(gpo_id, None)
+    # Altlast: „alle trennen“ nur, wenn die Definition Laufwerke hat
+    remove_all = bool(drives) and definition.get("remove_all_first", False)
+    wanted = (render_drives(gpo_id, resolved, netbios, time.strftime("%Y-%m-%d %H:%M:%S"), remove_all,
+                            skipped, old)
+              if resolved or skipped or old or remove_all else None)
     changed = False
     if wanted is not None and not drives_equal(current, wanted):
         if not dry_run:
@@ -889,6 +984,32 @@ def save_state(result, path=STATE):
     data = dict(result, time=int(time.time()))
     # atomar über havora.safefs (Zufallsname statt <datei>.tmp, keine Symlink-Folge)
     safefs.write_file(str(path), json.dumps(data, indent=1, ensure_ascii=False) + "\n", 0o644)
+
+
+def load_drive_state(path=DRIVE_STATE):
+    """Frühere Laufwerksbuchstaben {id: {Buchstabe: Unix-Zeit}}; fehlt oder unlesbar: leer
+    (dann gelten die Buchstaben der vorhandenen Drives.xml, siehe sync_drives)."""
+    try:
+        data = json.loads(safefs.read_text(str(path)))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, safefs.SafeFsError) as e:
+        print(f"WARN {path} unlesbar ({e}), frühere Laufwerke aus Drives.xml", file=sys.stderr)
+        return {}
+    state = {}
+    for gpo_id, letters in (data.items() if isinstance(data, dict) else []):
+        if not ID.match(str(gpo_id)) or not isinstance(letters, dict):
+            continue
+        clean = {k: v for k, v in letters.items()
+                 if re.fullmatch(r"[A-Z]", str(k)) and isinstance(v, int) and not isinstance(v, bool)}
+        if clean:
+            state[gpo_id] = clean
+    return state
+
+
+def save_drive_state(state, path=DRIVE_STATE):
+    data = {k: dict(sorted(v.items())) for k, v in sorted(state.items()) if v}
+    safefs.write_file(str(path), json.dumps(data, indent=1) + "\n", 0o644)
 
 
 def status(path=STATE, now=time.time):
@@ -947,7 +1068,10 @@ def main(argv):
         print(f"FEHLER {e}", file=sys.stderr)
     try:
         broken = {path.stem for path in GPO_DIR.glob("*.json")} - set(definitions)
-        result = sync(definitions, Samba(conf), dry_run=dry_run, keep=broken)
+        retired = load_drive_state()
+        result = sync(definitions, Samba(conf), dry_run=dry_run, keep=broken, retired=retired)
+        if not dry_run:
+            save_drive_state(retired)
     except (GpoError, subprocess.TimeoutExpired, safefs.SafeFsError) as e:
         result = {"gpos": [], "conflicts": [], "errors": [str(e)], "disabled_links": [], "deleted": [],
                   "warnings": []}
