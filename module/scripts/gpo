@@ -31,7 +31,7 @@ Dieses Programm gleicht die GPOs im AD damit ab:
   mit ODER), CSE „Drive Maps“ in gPCUserExtensionNames eintragen und den
   Benutzer-Teil der Version erhöhen. Fehlt eine Gruppe noch, wird das
   Laufwerk übersprungen (WARN im Status) und beim nächsten Lauf nachgezogen.
-  Ab 0.40.0 steht vor jeder Zuordnung ein Löschelement für genau diesen
+  Ab 0.40.1 steht vor jeder Zuordnung ein Löschelement für genau diesen
   Buchstaben, frühere Buchstaben werden noch RETIRE_DAYS lang gelöscht
   (siehe unten).
 
@@ -63,7 +63,7 @@ Format einer Definition:
       "groups": ["Freigabe Daten", "Freigabe Daten (lesen)"],  # mind. eine
       "action": "U",                      # optional: C|R|U|D, Standard U
       "persistent": false}],              # optional: „Verbindung wiederherstellen“
-   "remove_all_first": false}             # optional, Altlast (0.37.0–0.39.x Standard)
+   "remove_all_first": false}             # optional, Altlast (0.37.0–0.40.0 Standard)
 policies im Format von samba-tool gpo load (class MACHINE|USER|BOTH), darf
 leer sein. registry_values wie in GptTmpl.inf ("<Typ>,<Wert>", Typ 4 =
 REG_DWORD); privilege_rights nennt Konten oder Gruppen (sAMAccountName) oder
@@ -72,7 +72,7 @@ drives: jedes Laufwerk gilt nur für Mitglieder (auch verschachtelt) einer
 der Gruppen (sAMAccountName, beim Abgleich in SIDs aufgelöst). Aktion U
 (Aktualisieren) verbindet bei jeder Anmeldung; wer nicht mehr in der Gruppe
 ist, bekommt es bei der nächsten Anmeldung nicht mehr (ohne persistent).
-Löschelemente (ab 0.40.0, Entscheidung Thorsten 2026-11-08): Vor jeder
+Löschelemente (ab 0.40.1, Entscheidung Thorsten 2026-11-08): Vor jeder
 Zuordnung steht in Drives.xml ein Element „Löschen“ für genau diesen
 Buchstaben (action D, useLetter 1), adressiert an alle, die in KEINER der
 Gruppen sind (FilterGroup not="1", mit UND verknüpft). Wer eine Gruppe
@@ -87,15 +87,17 @@ entfernt oder Buchstabe geändert), merkt sich der Abgleich den Buchstaben mit
 Zeitpunkt in DRIVE_STATE und schreibt dafür noch RETIRE_DAYS Tage lang ein
 Löschelement ohne Zielgruppe (gilt für alle Benutzer der GPO, auch für die,
 die die Gruppe schon vorher verlassen hatten), danach nicht mehr. Fehlt der
-Zustand (erster Lauf nach dem Update von 0.37.0–0.39.x, Datei verloren),
+Zustand (erster Lauf nach dem Update von 0.37.0–0.40.0, Datei verloren),
 gelten die Buchstaben aus der vorhandenen Drives.xml, die nicht mehr in der
 Definition stehen, ab jetzt als früher. Gibt es keine Laufwerke mehr
-("drives": [], havora-files ab 0.5.0), enthält Drives.xml nur noch die
-Löschelemente der früheren Buchstaben; nach Ablauf der Frist wird sie
-gelöscht. Verschwindet die ganze Definition, wird die GPO wie bisher gelöscht
+("drives": [], havora-files ab 0.5.0, auch nach module disable files),
+enthält Drives.xml nur noch die Löschelemente der früheren Buchstaben; nach
+Ablauf der Frist wird die dann leere GPO gelöscht. Eine solche Definition
+mit "drives": [] und ohne Einträge und Sicherheitseinstellungen legt keine
+GPO an. Verschwindet die ganze Definition, wird die GPO wie bisher gelöscht
 (dann ohne Löschelemente).
 
-remove_all_first (Altlast, 0.37.0 bis 0.39.x Standard true, ab 0.40.0
+remove_all_first (Altlast, 0.37.0 bis 0.40.0 Standard true, ab 0.40.1
 Standard false): true schreibt wie 0.37.0 als erstes Element „Löschen, alle
 ab A:“ (action D, useLetter 0, ohne Zielgruppe), danach die Zuordnungen ohne
 Einzel-Löschelemente. ACHTUNG: Das trennt bei jeder Anwendung ALLE
@@ -781,6 +783,13 @@ def extensions(definition, cls):
     return [REGISTRY_CSE] if split_classes(definition["policies"])[cls] else []
 
 
+def empty_definition(definition):
+    """Laufwerksdefinition ohne Laufwerke ("drives": [] ausdrücklich gesetzt), ohne Einträge und
+    Sicherheitseinstellungen. Andere leere Definitionen behalten ihre GPO wie bisher."""
+    return ("drives" in definition and not definition["drives"] and not definition["policies"]
+            and not definition.get("security"))
+
+
 def sync(definitions, samba, dry_run=False, log=print, keep=(), retired=None, now=time.time):
     """Gleicht die GPOs ab; Ergebnis {gpos: [...], conflicts: [...], errors: [...], disabled_links: [...]}.
 
@@ -804,6 +813,9 @@ def sync(definitions, samba, dry_run=False, log=print, keep=(), retired=None, no
             if len(managed) > 1:
                 raise GpoError(f"{len(managed)} GPOs mit Kennzeichnung {MARK}{gpo_id}: "
                                + ", ".join(g["guid"] for g in managed) + " (überzählige von Hand löschen)")
+            if not managed and empty_definition(definition):
+                # nichts zu verteilen (z. B. havora-files ohne Laufwerke): keine GPO
+                continue
             if not managed:
                 foreign = [g for g in existing if g["name"].lower() == name.lower()]
                 if foreign:
@@ -846,6 +858,13 @@ def sync(definitions, samba, dry_run=False, log=print, keep=(), retired=None, no
                                                    retired, int(now()))
             changed = changed or drives_changed
             result["warnings"] += [f"{name}: {w}" for w in warnings]
+            if empty_definition(definition) and gpo_id not in retired:
+                # leer und keine Löschelemente mehr (Frist abgelaufen): GPO überflüssig
+                if not dry_run:
+                    samba.delete(guid)
+                result["deleted"].append({"id": gpo_id, "name": name, "guid": guid})
+                log(f"{name}: nichts mehr zu verteilen, {'würde ' if dry_run else ''}gelöscht ({guid})")
+                continue
             if guid not in links:
                 if not dry_run:
                     samba.setlink(guid)
@@ -928,7 +947,7 @@ def sync_drives(gpo_id, definition, gpo, samba, existed, dry_run, log, retired=N
     skipped = defined - {d["letter"] for d, _ in resolved}
     # frühere Buchstaben: aus dem Zustand, sonst aus der vorhandenen Datei
     # (erster Lauf nach dem Update, Zustand verloren)
-    old = retired.get(gpo_id, {})
+    old = dict(retired.get(gpo_id, {}))
     for letter in sorted(drive_letters(current) - defined - set(old)):
         old[letter] = now
         log(f"{name}: Laufwerk {letter}: nicht mehr verwaltet, Löschelement noch {RETIRE_DAYS} Tage")

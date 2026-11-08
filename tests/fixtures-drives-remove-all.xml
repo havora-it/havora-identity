@@ -2,7 +2,7 @@
 <!-- Referenz nach [MS-GPPREF] 2.2.1.3 (Drive Maps) und 2.2.1.1.4 (FilterGroup), Aufbau wie von der
      Gruppenrichtlinienverwaltung (GPMC) geschrieben: zuerst „Löschen, alle ab A:“ ohne Zielgruppe
      ([MS-GPPREF] 2.2.1.4.1: action D, useLetter 0), dann Laufwerk P für eine Gruppe, Z für zwei Gruppen (ODER).
-     Altlast remove_all_first: true (0.37.0 bis 0.39.x Standard). changed und uid vergleicht der Test nicht. -->
+     Altlast remove_all_first: true (0.37.0 bis 0.40.0 Standard). changed und uid vergleicht der Test nicht. -->
 <Drives clsid="{8FDDCC1A-0C3C-43cd-A6B4-71A6DF20DA8C}">
   <Drive clsid="{935D1B74-9CB8-4e3c-9914-7DD559B7A417}" name="A:" status="A:" image="3" changed="2026-11-07 10:00:00"
          uid="{00000000-0000-0000-0000-000000000000}" bypassErrors="1">

@@ -512,7 +512,7 @@ def test_render_drives_reference():
 
 
 def test_render_drives_remove_all_legacy():
-    """remove_all_first: true (Altlast 0.37.0–0.39.x): „Löschen, alle ab A:“ vorn, keine Einzel-Löschelemente."""
+    """remove_all_first: true (Altlast 0.37.0–0.40.0): „Löschen, alle ab A:“ vorn, keine Einzel-Löschelemente."""
     resolved, _ = gpo.resolve_drives(DRIVES, lookup(DRIVE_SIDS))
     data = gpo.render_drives("files-drives", resolved, "MUSTER", "2026-11-07 10:00:00", remove_all=True)
     reference = (ROOT / "tests" / "fixtures-drives-remove-all.xml").read_bytes()
@@ -650,18 +650,51 @@ def test_sync_drives():
     assert summary(samba.files[(guid, gpo.DRIVES_XML)]) == [("D", "Z", [])]
     assert retired == {"files-drives": {"Z": T0 + 2 * DAY}}
     assert any("P: Frist" in line for line in log)
-    # auch Z abgelaufen: Datei und Erweiterung weg, Zustand leer
+    # auch Z abgelaufen: Datei und Erweiterung weg, Zustand leer; die Definition ist
+    # jetzt leer (keine Einträge, keine Laufwerke, keine früheren Buchstaben): GPO gelöscht
     samba.calls.clear()
-    gpo.sync({"files-drives": dict(NETZ, drives=[])}, samba, log=log.append, retired=retired,
-             now=lambda: T0 + 2 * DAY + gpo.RETIRE_DAYS * DAY)
-    assert [c[0] for c in samba.calls] == ["delfile", "set", "bumpuser"]
+    result = gpo.sync({"files-drives": dict(NETZ, drives=[])}, samba, log=log.append, retired=retired,
+                      now=lambda: T0 + 2 * DAY + gpo.RETIRE_DAYS * DAY)
+    assert [c[0] for c in samba.calls] == ["delfile", "set", "bumpuser", "del"]
     assert samba.user_ext[dn] == "" and retired == {}
+    assert result["gpos"] == [] and result["deleted"][0]["guid"] == guid
     # Definition weg: GPO gelöscht wie bisher, Zustand der GPO verworfen
     samba.calls.clear()
-    samba.list[0]["mark"] = "havora:gpo=files-drives"
     retired["files-drives"] = {"Q": T0}
     result = gpo.sync({}, samba, log=log.append, retired=retired, now=lambda: T0)
     assert samba.calls == [("del", guid)] and retired == {}
+
+
+def test_sync_empty_definition():
+    """Leere Definition (havora-files ohne Laufwerke bzw. nach module disable files):
+    keine GPO anlegen; eine vorhandene bleibt nur, solange es frühere Buchstaben gibt."""
+    samba = netz_samba()
+    empty = dict(NETZ, drives=[])
+    result = gpo.sync({"files-drives": empty}, samba, log=[].append, retired={}, now=lambda: T0)
+    assert samba.calls == [] and result["gpos"] == [] and not result["errors"]
+    # Laufwerke, dann Modul abgeschaltet (drives: []): GPO bleibt mit Löschelementen bis zur Frist
+    retired = {}
+    result = gpo.sync({"files-drives": NETZ}, samba, log=[].append, retired=retired, now=lambda: T0)
+    guid = result["gpos"][0]["guid"]
+    samba.list[0]["mark"] = "havora:gpo=files-drives"
+    samba.calls.clear()
+    result = gpo.sync({"files-drives": empty}, samba, log=[].append, retired=retired, now=lambda: T0 + DAY)
+    assert summary(samba.files[(guid, gpo.DRIVES_XML)]) == [("D", "P", []), ("D", "Z", [])]
+    assert ("del", guid) not in samba.calls and result["gpos"][0]["retired_drives"] == ["P", "Z"]
+    # Trockenlauf nach Ablauf: würde löschen, tut es aber nicht
+    samba.calls.clear()
+    log = []
+    gpo.sync({"files-drives": empty}, samba, dry_run=True, log=log.append, retired=dict(retired),
+             now=lambda: T0 + DAY + gpo.RETIRE_DAYS * DAY)
+    assert samba.calls == [] and any("würde gelöscht" in line for line in log)
+    # nach Ablauf: GPO weg, ein neuer Lauf legt nichts an
+    gpo.sync({"files-drives": empty}, samba, log=[].append, retired=retired,
+             now=lambda: T0 + DAY + gpo.RETIRE_DAYS * DAY)
+    assert ("del", guid) in samba.calls and retired == {}
+    samba.list.clear()
+    samba.calls.clear()
+    gpo.sync({"files-drives": empty}, samba, log=[].append, retired=retired, now=lambda: T0 + 200 * DAY)
+    assert samba.calls == []
 
 
 def test_sync_drives_letter_returns():
