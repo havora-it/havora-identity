@@ -687,13 +687,29 @@ def test_samba_user_version_and_sid_escape(tmp_path):
 
 def test_status(tmp_path):
     state = tmp_path / "s.json"
-    assert gpo.status(state).startswith("3 ")
+    assert gpo.status(state, conf=tmp_path / "fehlt.json").startswith("3 ")
     gpo.save_state({"gpos": [{"name": "Havora Root-CA"}], "errors": [], "conflicts": [], "disabled_links": [],
                     "deleted": [], "definition_errors": []}, state)
     assert gpo.status(state).startswith('0 "Identity_GPO"')
     gpo.save_state({"gpos": [], "errors": ["x: kaputt"], "conflicts": [], "disabled_links": [], "deleted": []},
                    state)
     assert gpo.status(state).startswith("1 ") and "kaputt" in gpo.status(state)
+
+
+def test_status_first_sync_pending(tmp_path):
+    """Nach dem ersten apply gibt es noch kein Ergebnis: Der Timer gleicht frühestens 5 min nach dem
+    Booten ab (OnBootSec), die Path-Unit sieht vorher geschriebene Dateien nicht. 30 min Schonfrist
+    ab der Einstellungsdatei (von apply geschrieben) wie bei havora-archive, danach WARN statt UNKNOWN
+    (E2E 2026-11-08: „3 Identity_GPO - noch nicht abgeglichen“ direkt nach apply)."""
+    state, conf = tmp_path / "s.json", tmp_path / "identity-gpo.json"
+    conf.write_text("{}")
+    written = conf.stat().st_mtime
+    line = gpo.status(state, now=lambda: written + 60, conf=conf)
+    assert line.startswith('0 "Identity_GPO"') and "ausstehend" in line
+    line = gpo.status(state, now=lambda: written + 31 * 60, conf=conf)
+    assert line.startswith('1 "Identity_GPO"') and "noch nicht abgeglichen" in line and "31 min" in line
+    # Ohne Einstellungsdatei (identity nicht eingerichtet) bleibt es UNKNOWN
+    assert gpo.status(state, conf=tmp_path / "fehlt.json").startswith("3 ")
 
 
 # --- ADMX -------------------------------------------------------------------
