@@ -52,6 +52,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -140,23 +141,35 @@ def pwd_last_set(name, run=subprocess.run):
     return None if entry is None else one(entry, "pwdlastset", "")
 
 
+def safefs():
+    """havora.safefs aus havora-core (>= 0.79.0): lib/private gehört hv-identity, der dort
+    Einträge durch Symlinks ersetzen kann."""
+    if CORE not in sys.path:
+        sys.path.insert(1, CORE)
+    from havora import safefs as module
+    return module
+
+
 def load_state(name):
+    """Stand neben sam.ldb (vom Container geschrieben) ohne Symlink-Folge; None, wenn er fehlt oder unsicher ist."""
+    fs = safefs()
     try:
-        return json.loads((HOME / "lib/private/havora-users" / f"{name}.json").read_text())
-    except (OSError, ValueError):
+        return json.loads(fs.read_bytes(str(HOME / "lib/private/havora-users" / f"{name}.json")))
+    except (OSError, ValueError, fs.SafeFsError):
         return None
 
 
 def save_state(name, state):
-    """Stand neben sam.ldb ersetzen; Besitzer bleibt (Dienstnutzer bzw. Container-root)."""
+    """Stand neben sam.ldb atomar ersetzen (havora.safefs: Zufallsname, keine Symlink-Folge);
+    Besitzer bleibt (Dienstnutzer bzw. Container-root)."""
+    fs = safefs()
     path = HOME / "lib/private/havora-users" / f"{name}.json"
-    st = path.stat()
-    tmp = path.with_name(f".{name}.json.neu")
-    tmp.write_text(json.dumps(state, indent=1, sort_keys=True) + "\n")
-    os.chmod(tmp, 0o600)
-    if os.geteuid() == 0:
-        os.chown(tmp, st.st_uid, st.st_gid)
-    os.replace(tmp, path)
+    with fs.opendir(str(path.parent)) as d:
+        st = os.stat(path.name, dir_fd=d.fd, follow_symlinks=False)
+        if not stat.S_ISREG(st.st_mode):
+            raise fs.SafeFsError(f"{path}: keine reguläre Datei")
+        owner = (st.st_uid, st.st_gid) if os.geteuid() == 0 else (-1, -1)
+        d.write(path.name, (json.dumps(state, indent=1, sort_keys=True) + "\n").encode(), 0o600, *owner)
 
 
 def initial_valid(state, current):
@@ -301,7 +314,10 @@ def must_change(name, undo=False, run=subprocess.run, acl_run=subprocess.run, ou
         # als geändert markieren (pwdLastSet=0 allein sagt nicht, ob vorher
         # schon ein eigenes Passwort gesetzt war)
         state["pwdLastSet"] = new if valid else CHANGED
-        save_state(name, state)
+        try:
+            save_state(name, state)
+        except (OSError, safefs().SafeFsError) as e:
+            print(f"havora-identity: {name}: Stand nicht gespeichert: {e}", file=sys.stderr)
     lines = [done]
     if uac & UF_ACCOUNTDISABLE:
         lines.append("  Hinweis: Das Konto ist deaktiviert.")
