@@ -18,7 +18,7 @@
 {%- endif -%}
 {{ {
   "comment": "Von havora verwaltet (havora-identity) - nicht von Hand ändern.",
-  "listen": "0.0.0.0:9092",
+  "listen": "unix:/run/havora-invite-listen/invite.sock",
   "start_url": "https://" ~ hostname('start'),
   "sso_url": "https://" ~ hostname('sso'),
   "customer": config.customer.name,

@@ -33,12 +33,10 @@ PublishPort={{ address }}:13268:3268/tcp
 PublishPort={{ address }}:13269:3269/tcp
 PublishPort={{ address }}:50000-50100:50000-50100/tcp
 {% endfor %}
-# Authelia, SAMADCON und die Willkommensseite nur für havora-proxy auf dem Host
-PublishPort=127.0.0.1:9091:9091/tcp
+# SAMADCON nur für havora-proxy auf dem Host. Authelia und die
+# Willkommensseite haben keinen Port mehr (ab 0.40.0, Entscheidung Thorsten
+# 2026-11-07: Unix-Socket vor localhost-TCP): Sockets unter
+# /run/havora-proxy/authelia bzw. /run/havora-proxy/identity
 {% if config.identity.samadcon.enabled %}
 PublishPort=127.0.0.1:9443:8443/tcp
-{% endif %}
-{% if config.identity.invite.enabled %}
-# Willkommensseite für Einladungslinks (havora-identity-invite)
-PublishPort=127.0.0.1:9092:9092/tcp
 {% endif %}

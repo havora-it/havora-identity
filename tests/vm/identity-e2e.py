@@ -14,6 +14,7 @@ import hashlib
 import hmac
 import http.client
 import json
+import socket
 import re
 import secrets
 import ssl
@@ -26,7 +27,19 @@ from pathlib import Path
 
 STATE = Path("/root/identity-e2e.json")
 SINK = Path("/root/smtp-sink")
-AUTHELIA = ("127.0.0.1", 9091)
+# Authelia nur über den Unix-Socket (ab 0.40.0), wie Caddy; root darf verbinden
+AUTHELIA = "/run/havora-proxy/authelia/authelia.sock"
+
+
+class UnixHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, path, timeout):
+        super().__init__("localhost", timeout=timeout)
+        self.unix_path = path
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(self.unix_path)
 SAMADCON = ("127.0.0.1", 9443)
 CLIENT_ID = "havora-e2e"
 
@@ -66,7 +79,8 @@ class Session:
     def request(self, method, path, body=None, headers=None, host=None, port=AUTHELIA):
         # 75 s: Authelia wartet bis 60 s auf das Mail-Relay (clamd lädt
         # Signaturen neu und scannt solange nicht)
-        conn = http.client.HTTPConnection(*port, timeout=75)
+        conn = (UnixHTTPConnection(port, timeout=75) if isinstance(port, str)
+                else http.client.HTTPConnection(*port, timeout=75))
         h = {"X-Forwarded-Proto": "https", "X-Forwarded-Host": host or self.host, "Host": host or self.host,
              "X-Forwarded-For": "10.77.0.10", "Accept": "application/json"}
         if self.cookies:
