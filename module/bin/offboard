@@ -1,0 +1,308 @@
+#!/usr/bin/python3 -I
+"""hooks.offboard von havora-identity (ADR 0034, havora-core >= 0.81.0).
+
+plan: liefert die Kontodaten an havora-core (Entscheidung Thorsten 2026-11-08,
+  C): eine Zeile {"user": {username, when_created, sid, email, aliases,
+  display_name}} und, mit Nachfolger, {"successor": {…}}; verweigert (result
+  failed) unbekannte Konten, Dienstkonten (OU Havora-System, Gruppe
+  havora-service-accounts, Namen havora-*), den letzten aktiven Domain Admin
+  und gesperrte bzw. unbekannte Nachfolger. Ändert nichts.
+lock: AD-Konto sperren, Zufallspasswort (über stdin), alle Gruppen außer der
+  primären (Domain Users) entziehen; die Gruppen sichert der Hook in
+  /var/lib/havora-identity/offboard/<fall>.json (0600) für undo. Authelia:
+  Refresh- und Access-Tokens widerrufen (scripts/token-guard), TOTP und
+  WebAuthn löschen. Sitzungen beendet Authelia selbst beim nächsten
+  LDAP-Abgleich (refresh_interval 5 min).
+undo: Konto freigeben, Gruppen zurück. Passwort, Tokens und zweiter Faktor
+  kommen nicht zurück (havora-identity user invite).
+delete: AD-Konto löschen (zuletzt, nach allen Modulen), Sicherung entfernen.
+
+Ausgabe je Schritt eine JSON-Zeile, nie Inhalte. Exit 75: DC läuft nicht.
+"""
+import base64
+import json
+import os
+import secrets
+import subprocess
+import sys
+from pathlib import Path
+
+EXEC = os.environ.get("HAVORA_SAMBA_EXEC", "/usr/sbin/havora-samba-exec")
+SAM = "/var/lib/samba/private/sam.ldb"
+STATE = Path(os.environ.get("HAVORA_IDENTITY_OFFBOARD_STATE", "/var/lib/havora-identity/offboard"))
+SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
+CONTAINER = "havora-identity-authelia"
+LATER = 75
+DISABLED = 2
+ATTRS = ["dn", "sAMAccountName", "whenCreated", "objectSid", "mail", "proxyAddresses", "displayName",
+         "userAccountControl", "memberOf"]
+
+
+# --- Zugriff (in Tests ersetzt) ---------------------------------------------------
+
+def samba(*args, data=None):
+    return subprocess.run([EXEC, *args], input=data, capture_output=True, text=True, cwd="/", timeout=120)
+
+
+def running():
+    return samba("samba-tool", "user", "show", "Administrator").returncode == 0
+
+
+def parse_ldif(text):
+    entries, entry, last = [], None, None
+    for line in text.splitlines():
+        if line.startswith(" ") and entry is not None and last:
+            entry[last][-1] += line[1:]
+            continue
+        if not line or line.startswith("#"):
+            continue
+        key, sep, value = line.partition(":")
+        if not sep:
+            continue
+        if value.startswith(":"):
+            value = base64.b64decode(value[1:].strip()).decode(errors="replace")
+        else:
+            value = value.strip()
+        key = key.lower()
+        if key == "dn":
+            entry = {}
+            entries.append(entry)
+        if entry is not None:
+            entry.setdefault(key, []).append(value)
+            last = key
+    return entries
+
+
+def ldb(ldap_filter, attrs):
+    out = samba("ldbsearch", "-H", SAM, ldap_filter, *[a for a in attrs if a != "dn"])
+    if out.returncode != 0:
+        raise RuntimeError(f"ldbsearch: {(out.stderr or '').strip()[:200]}")
+    return parse_ldif(out.stdout)
+
+
+def authelia(*args):
+    """Befehl von Authelia im Container (als Dienstnutzer hv-identity)."""
+    out = subprocess.run(["systemd-run", "--quiet", "--machine=hv-identity@", "--user", "--pipe", "--wait",
+                          "podman", "exec", CONTAINER, "authelia", *args, "--config", "/config/configuration.yml"],
+                         capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+    return out.returncode, (out.stdout + out.stderr).strip()
+
+
+def revoke_tokens():
+    """OIDC-Tokens gesperrter Konten widerrufen (scripts/token-guard, ADR 0034 A8)."""
+    return subprocess.run([str(SCRIPTS / "token-guard")], capture_output=True, text=True,
+                          timeout=300).returncode == 0
+
+
+# --- Hilfen -----------------------------------------------------------------------
+
+def one(entry, key, default=""):
+    return (entry.get(key.lower()) or [default])[0]
+
+
+def find(name):
+    if not name or any(c in name for c in "()*\\\0"):
+        return None
+    found = ldb(f"(&(objectClass=user)(sAMAccountName={name}))", ATTRS)
+    return found[0] if found else None
+
+
+def disabled(entry):
+    return bool(int(one(entry, "userAccountControl", "0") or 0) & DISABLED)
+
+
+def base_dn(entry):
+    return ",".join(p for p in one(entry, "dn").split(",") if p.upper().startswith("DC="))
+
+
+def account_data(entry):
+    primary = one(entry, "mail").lower()
+    aliases = []
+    for value in entry.get("proxyaddresses", []):
+        kind, _, address = value.partition(":")
+        if kind.lower() == "smtp" and address.lower() != primary and address.lower() not in aliases:
+            aliases.append(address.lower())
+    return {"username": one(entry, "sAMAccountName"), "when_created": one(entry, "whenCreated"),
+            "sid": one(entry, "objectSid"), "email": primary, "aliases": aliases,
+            "display_name": one(entry, "displayName") or one(entry, "sAMAccountName")}
+
+
+def groups(entry):
+    """Gruppen mit dem Konto als Mitglied (die primäre Gruppe Domain Users steht nicht in member)."""
+    return sorted(one(g, "sAMAccountName") for g in ldb(f"(&(objectClass=group)(member={one(entry, 'dn')}))",
+                                                        ["sAMAccountName"]))
+
+
+def service_account(entry):
+    dn = one(entry, "dn").lower()
+    name = one(entry, "sAMAccountName").lower()
+    return (name.startswith("havora-") or ",ou=havora-system," in dn
+            or any(g.lower().startswith("cn=havora-service-accounts,") for g in entry.get("memberof", [])))
+
+
+def last_admin(entry):
+    if not any(g.lower().startswith("cn=domain admins,") for g in entry.get("memberof", [])):
+        return False
+    admins = ldb(f"(&(objectClass=user)(memberOf=CN=Domain Admins,CN=Users,{base_dn(entry)})"
+                 "(!(userAccountControl:1.2.840.113556.1.4.803:=2)))", ["sAMAccountName"])
+    others = [a for a in admins if one(a, "sAMAccountName").lower() != one(entry, "sAMAccountName").lower()]
+    return not others
+
+
+def emit(out, item):
+    out.write(json.dumps(item, ensure_ascii=False) + "\n")
+
+
+def step(out, name, result, detail="", count=None):
+    item = {"step": name, "result": result}
+    if detail:
+        item["detail"] = detail
+    if count is not None:
+        item["count"] = count
+    emit(out, item)
+
+
+def state_file(case):
+    safe = "".join(c for c in case if c.isalnum() or c in ".-_")
+    return STATE / f"{safe}.json"
+
+
+def save_state(case, data):
+    STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = state_file(case)
+    tmp = path.with_suffix(".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(data, f)
+    os.replace(tmp, path)
+
+
+def check(run, what):
+    if run.returncode != 0:
+        raise RuntimeError(f"{what}: {' '.join((run.stderr or run.stdout or '').split())[:200]}")
+
+
+# --- Phasen -----------------------------------------------------------------------
+
+def plan(data, out):
+    name = data["user"]["username"]
+    entry = find(name)
+    if not entry:
+        step(out, "konto", "failed", f"{name} nicht im AD")
+        return 0
+    emit(out, {"user": account_data(entry)})
+    succ = (data.get("successor") or {}).get("username")
+    if succ:
+        s = find(succ)
+        if not s:
+            step(out, "nachfolger", "failed", f"Nachfolger {succ} nicht im AD")
+        elif disabled(s):
+            step(out, "nachfolger", "failed", f"Nachfolger {succ} ist gesperrt")
+        else:
+            emit(out, {"successor": account_data(s)})
+    if service_account(entry):
+        step(out, "konto", "failed", f"{name} ist ein Dienstkonto")
+    elif last_admin(entry):
+        step(out, "konto", "failed", f"{name} ist der letzte aktive Admin (Domain Admins)")
+    step(out, "konto-sperren", "planned", "AD-Konto sperren, Zufallspasswort")
+    step(out, "gruppen", "planned", "alle außer Domain Users entziehen (Sicherung im Fall)", len(groups(entry)))
+    step(out, "authelia", "planned", "Tokens widerrufen, TOTP und WebAuthn löschen; Sitzungen enden binnen 5 min")
+    return 0
+
+
+def lock(data, out, dry_run):
+    name, case = data["user"]["username"], data["case"]
+    entry = find(name)
+    if not entry:
+        step(out, "konto-sperren", "failed", f"{name} nicht im AD")
+        return 1
+    current = groups(entry)
+    if dry_run:
+        step(out, "konto-sperren", "planned")
+        step(out, "gruppen", "planned", count=len(current))
+        step(out, "authelia", "planned")
+        return 0
+    path = state_file(case)
+    saved = json.loads(path.read_text()) if path.exists() else None
+    if saved is None:
+        save_state(case, {"username": name, "groups": current})
+        saved = {"groups": current}
+    # Erst das Passwort, dann sperren: samba-tool user setpassword löscht das
+    # Bit ACCOUNTDISABLE (Samba 4.24, samdb.setpassword -> enable_account).
+    password = secrets.token_urlsafe(32) + "aA1!"
+    check(samba("samba-tool", "user", "setpassword", name, data=f"{password}\n{password}\n"), "Zufallspasswort")
+    check(samba("samba-tool", "user", "disable", name), "sperren")
+    step(out, "konto-sperren", "done")
+    for group in current:
+        check(samba("samba-tool", "group", "removemembers", group, name), f"Gruppe {group}")
+    step(out, "gruppen", "done", count=len(saved["groups"]))
+    ok = revoke_tokens()
+    removed = 0
+    for args in (("storage", "user", "totp", "delete", name),
+                 ("storage", "user", "webauthn", "delete", name, "--all")):
+        rc, _ = authelia(*args)
+        removed += rc == 0
+    step(out, "authelia", "done" if ok else "failed",
+         f"Tokens widerrufen, {removed} Faktor-Arten gelöscht" if ok else "token-guard gescheitert")
+    return 0 if ok else 1
+
+
+def undo(data, out, dry_run):
+    name, case = data["user"]["username"], data["case"]
+    entry = find(name)
+    if not entry:
+        step(out, "konto-freigeben", "failed", f"{name} nicht im AD")
+        return 1
+    path = state_file(case)
+    saved = json.loads(path.read_text()) if path.exists() else {"groups": []}
+    if dry_run:
+        step(out, "konto-freigeben", "planned")
+        return 0
+    check(samba("samba-tool", "user", "enable", name), "freigeben")
+    current = set(groups(entry))
+    back = [g for g in saved["groups"] if g not in current]
+    for group in back:
+        check(samba("samba-tool", "group", "addmembers", group, name), f"Gruppe {group}")
+    step(out, "konto-freigeben", "done", "Passwort, Tokens und zweiter Faktor neu einrichten "
+         "(havora-identity user invite)")
+    step(out, "gruppen", "done", count=len(back))
+    if path.exists():
+        path.unlink()
+    return 0
+
+
+def delete(data, out, dry_run):
+    name, case = data["user"]["username"], data["case"]
+    entry = find(name)
+    if not entry:
+        step(out, "konto-löschen", "skipped", "nicht mehr im AD")
+        return 0
+    if dry_run:
+        step(out, "konto-löschen", "planned")
+        return 0
+    check(samba("samba-tool", "user", "delete", name), "löschen")
+    state_file(case).unlink(missing_ok=True)
+    step(out, "konto-löschen", "done")
+    return 0
+
+
+def main(phase, data, dry_run=False, out=sys.stdout):
+    try:
+        if not running():
+            step(out, phase, "failed", "Samba AD DC läuft nicht, später erneut")
+            return LATER
+        if phase == "plan":
+            return plan(data, out)
+        handler = {"lock": lock, "undo": undo, "delete": delete}.get(phase)
+        if handler is None:
+            step(out, phase, "skipped")
+            return 0
+        return handler(data, out, dry_run)
+    except RuntimeError as e:
+        step(out, phase, "failed", str(e))
+        return 1
+
+
+if __name__ == "__main__":
+    payload = json.loads(sys.stdin.readline() or "{}")
+    sys.exit(main(os.environ.get("HAVORA_PHASE", "plan"), payload, os.environ.get("HAVORA_DRY_RUN") == "1"))

@@ -116,9 +116,16 @@ notices:
 hooks:
   rotate: bin/hooks
   release: bin/hooks
+  # havora user offboard (ADR 0034, havora-core >= 0.81.0): Kontodaten in
+  # der Phase plan (Entscheidung Thorsten 2026-11-08, C), AD sperren bzw.
+  # löschen, Authelia
+  offboard: bin/offboard
   apply:
     run: scripts/admx-first
     when: "not exists(home ~ '/lib/havora-admx.json')"
+offboard:
+  phases: [lock, delete, undo]
+  data: "AD-Konto, Gruppen, Authelia (Tokens, TOTP, WebAuthn)"
 # Domain, Realm und NetBIOS-Name stehen mit der Provisionierung fest
 # (sam.ldb); eine Änderung in der Antwortdatei weisen validate und apply ab
 checks:
