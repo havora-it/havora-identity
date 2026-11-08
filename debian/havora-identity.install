@@ -4,3 +4,4 @@ module/* usr/share/havora/modules/identity
 sbin/havora-identity usr/sbin
 completion/havora-identity usr/share/bash-completion/completions
 completion/_havora-identity usr/share/zsh/vendor-completions
+share/tmpfiles/havora-identity.conf usr/lib/tmpfiles.d

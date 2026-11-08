@@ -1,0 +1,15 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = configure ]; then
+	# Zugriff auf den Socket von Authelia (/run/havora-proxy/authelia, ab
+	# 0.40.0) für Dienste außer Caddy: havora-admin, Webmail-SSO von
+	# havora-mail. Die Module nehmen ihren Nutzer auf (module.yaml: groups)
+	if ! getent group hv-sso >/dev/null; then
+		groupadd --system hv-sso
+	fi
+fi
+
+#DEBHELPER#
+
+exit 0

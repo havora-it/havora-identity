@@ -139,6 +139,8 @@ checklist:
 # AD-Objekte mit reserviertem Namen (havora-*) außerhalb von Havora-System:
 # CRIT mit Objektnamen (scripts/reserved, Timer havora-identity-reserved)
 status_checks:
+  # Authelia über den Unix-Socket für Caddy (ab 0.40.0)
+  - run: scripts/authelia-status
   - run: scripts/reserved-status
   # Verwaltete GPOs (Konflikte, Fehler) und ADMX-Vorlagen im Central Store
   - run: scripts/gpo-status
@@ -357,6 +359,11 @@ quadlets:
   - file: havora-identity-invite.container
     when: "config.identity.invite.enabled"
 enable:
+  # Verzeichnisse der Sockets für Caddy (/run/havora-proxy/authelia und
+  # /run/havora-proxy/identity, ab 0.40.0): beim Booten legt sie
+  # systemd-tmpfiles an, beim ersten apply diese Unit (hv-identity und
+  # hv-proxy gibt es erst dann)
+  - havora-identity-rundir.service
   # Zweiten Faktor (TOTP, WebAuthn) in Authelia zurücksetzen, wenn ein
   # AD-Konto gelöscht bzw. gleichnamig neu angelegt wurde (whenCreated)
   - havora-identity-mfa-guard.timer

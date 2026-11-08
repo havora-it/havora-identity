@@ -16,7 +16,8 @@ import jsonschema
 import pytest
 import yaml
 
-MODULE = Path(__file__).resolve().parent.parent / "module"
+ROOT = Path(__file__).resolve().parent.parent
+MODULE = ROOT / "module"
 META = yaml.safe_load((MODULE / "module.yaml").read_text())
 SCHEMA = json.loads((MODULE / "schema.json").read_text())
 FACTS = {"service_ip": "10.91.0.210", "wireguard_ip": "10.77.0.1"}
@@ -183,7 +184,9 @@ def test_quadlet_rules_and_names(entry):
 def test_pod_ports():
     pod = render("havora-identity.pod", quadlet=True)
     ports = re.findall(r"^PublishPort=(.*)$", pod, re.MULTILINE)
-    assert "127.0.0.1:9091:9091/tcp" in ports and "127.0.0.1:9443:8443/tcp" in ports
+    assert "127.0.0.1:9443:8443/tcp" in ports
+    # Authelia und Willkommensseite nur über Unix-Sockets (ab 0.40.0)
+    assert not any(p.endswith((":9091/tcp", ":9092/tcp")) for p in ports)
     assert "10.91.0.210:10389:389/tcp" in ports and "10.91.0.210:10636:636/tcp" in ports
     # Nur 127.0.0.1 und die Dienst-Adresse; wg0 und weitere Netzwerkkarten per DNAT
     assert {p.split(":")[0] for p in ports} == {"127.0.0.1", "10.91.0.210"}
@@ -610,7 +613,7 @@ def test_proxy_routes():
             continue
         assert condition(entry["when"], with_proxy) and not condition(entry["when"], CONFIG)
         assert entry["reload"] == ["havora-proxy-reload.service"]
-    assert "import havora-route sso.muster.de public 127.0.0.1:9091\n" in render("proxy.caddy.j2")
+    assert "import havora-route sso.muster.de public unix//run/havora-proxy/authelia/authelia.sock\n" in render("proxy.caddy.j2")
     admin = render("proxy-admin.caddy.j2", active={"identity", "proxy", "admin"})
     assert "import havora-auth" in admin and "reverse_proxy https://127.0.0.1:9443" in admin
     off = copy.deepcopy(CONFIG)
@@ -789,7 +792,7 @@ def test_ldaps_von_der_eigenen_ca():
 def test_invite_quadlet_and_config():
     """Rechtetrennung: öffentlicher Teil ohne Geheimnisse, Helfer nur über den Unix-Socket."""
     pod = render("havora-identity.pod", quadlet=True)
-    assert "127.0.0.1:9092:9092/tcp" in re.findall(r"^PublishPort=(.*)$", pod, re.MULTILINE)
+    assert "9092" not in pod
     public = render("havora-identity-invite.container", quadlet=True)
     helper = render("havora-identity-invite-helper.container", quadlet=True)
     for content in (public, helper):
@@ -798,6 +801,8 @@ def test_invite_quadlet_and_config():
         assert setting(content, "DropCapability") == "all"
         assert "%h/invite-socket:/run/havora-invite-socket" in re.findall(r"^Volume=(.*)$", content, re.MULTILINE)
     pv = re.findall(r"^Volume=(.*)$", public, re.MULTILINE)
+    # Eigener Socket für Caddy (ab 0.40.0); nur das Verzeichnis der Willkommensseite, nicht das von Authelia
+    assert "/run/havora-proxy/identity:/run/havora-invite-listen" in pv
     assert not any("authelia" in v or v.startswith("%h/invite:") or "helper.json" in v for v in pv)
     assert "Mount=" not in public and setting(public, "LogOpt") == "tag=havora-invite"
     assert "Requires=havora-identity-invite-helper.service" in public
@@ -806,6 +811,7 @@ def test_invite_quadlet_and_config():
     assert "Mount=type=image,source=registry.havora-it.de/havora-identity/authelia:4.39" in helper
     assert "PublishPort" not in helper
     cfg = json.loads(render("invite.json.j2"))
+    assert cfg["listen"] == "unix:/run/havora-invite-listen/invite.sock"
     assert cfg["start_url"] == "https://start.muster.de" and "ldap" not in cfg and "geheim" not in json.dumps(cfg)
     assert cfg["links"][-1] == {"key": "sso", "url": "https://sso.muster.de"}
     # Seite „Zertifikat einrichten“ (pki.download, havora-pki >= 0.3.0)
@@ -846,7 +852,8 @@ def test_invite_route_without_token_in_log():
     assert "import havora-ratelimit invite 60 1m" in block
     # Baustein kommt aus dem Caddyfile von havora-proxy: proxy vor identity einrichten
     assert "proxy" in META["requires"]
-    assert "reverse_proxy 127.0.0.1:9092" in block and "havora-auth" not in block
+    assert block.count("reverse_proxy unix//run/havora-proxy/identity/invite.sock") == 2
+    assert "127.0.0.1" not in block and "havora-auth" not in block
 
 
 def test_crowdsec_invite():
@@ -895,3 +902,54 @@ def test_reserved_json():
     assert {"run": "scripts/reserved-status"} in META["status_checks"]
     accounts = (MODULE / "quadlet" / "havora-identity-samba-accounts.container").read_text()
     assert "Volume=%h/reserved.json:/etc/havora/reserved.json:ro" in accounts
+
+
+def test_authelia_unix_socket():
+    """Authelia nur über /run/havora-proxy/authelia/authelia.sock (ab 0.40.0, Entwurf ADR 0037)."""
+    conf = render("authelia/configuration.yml.j2")
+    assert "  address: unix:///run/havora-authelia/authelia.sock?umask=0111\n" in conf
+    assert "tcp://" not in conf.split("server:")[1].split("log:")[0]
+    q = render("havora-identity-authelia.container", quadlet=True)
+    assert "/run/havora-proxy/authelia:/run/havora-authelia" in re.findall(r"^Volume=(.*)$", q, re.MULTILINE)
+    health = setting(q, "HealthCmd")
+    assert "/proc/net/unix" in health and "/run/havora-authelia/authelia.sock" in health and "http://127.0.0.1:9091" not in q
+    assert "ExecStartPre=rm -f /run/havora-proxy/authelia/authelia.sock" in q
+    # Verzeichnisse: Caddy über hv-proxy, havora-admin und Webmail-SSO über hv-sso (nur Durchgang)
+    tmpfiles = (ROOT / "share/tmpfiles/havora-identity.conf").read_text().splitlines()
+    assert "d /run/havora-proxy/identity 0750 hv-identity hv-proxy -" in tmpfiles
+    assert "d /run/havora-proxy/authelia 0750 hv-identity hv-proxy -" in tmpfiles
+    assert "a+ /run/havora-proxy/authelia - - - - group:hv-sso:--x" in tmpfiles
+    assert "share/tmpfiles/havora-identity.conf usr/lib/tmpfiles.d" in (ROOT / "debian/havora-identity.install").read_text()
+    assert "groupadd --system hv-sso" in (ROOT / "debian/havora-identity.postinst").read_text()
+    assert META["enable"][0] == "havora-identity-rundir.service"
+    unit = (ROOT / "debian/havora-identity.havora-identity-rundir.service").read_text()
+    assert "ExecStart=/usr/bin/systemd-tmpfiles --create havora-identity.conf" in unit
+    assert {"run": "scripts/authelia-status"} in META["status_checks"]
+
+
+def test_authelia_status_script(tmp_path):
+    import os
+    """scripts/authelia-status fragt /api/health über den Unix-Socket (Checkmk-Format)."""
+    import socket
+    import subprocess
+    import threading
+    sock_path = tmp_path / "authelia.sock"
+    env = dict(os.environ, HAVORA_AUTHELIA_SOCKET=str(sock_path))
+    script = str(ROOT / "module/scripts/authelia-status")
+    out = subprocess.run([script], env=env, capture_output=True, text=True, check=True).stdout
+    assert out.startswith('2 "Identity_Authelia_Socket" - Socket') and "fehlt" in out
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server.bind(str(sock_path))
+    server.listen(1)
+
+    def answer():
+        conn, _ = server.accept()
+        conn.recv(4096)
+        conn.sendall(b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 15\r\n\r\n{"status":"OK"}')
+        conn.close()
+    t = threading.Thread(target=answer)
+    t.start()
+    out = subprocess.run([script], env=env, capture_output=True, text=True, check=True, timeout=20).stdout
+    t.join()
+    server.close()
+    assert out.startswith('0 "Identity_Authelia_Socket" - Authelia antwortet')

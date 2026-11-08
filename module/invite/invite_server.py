@@ -1,7 +1,8 @@
 #!/usr/bin/python3
 """Willkommensseite für Einladungslinks (öffentlicher Teil, Container havora-identity-invite).
 
-havora-proxy leitet start.<domain> hierher (127.0.0.1:9092). Dieser Teil
+havora-proxy leitet start.<domain> hierher (Unix-Socket
+/run/havora-proxy/identity/invite.sock, ab 0.40.0). Dieser Teil
 hat keine Geheimnisse, keine Ablage der Einladungen und kein Verzeichnis
 von Authelia (Rechtetrennung, Entscheidung Thorsten 2026-11-02): Er zeigt
 die Seiten, prüft Formulare (CSRF, Origin, Länge, Begrenzung je Adresse)
@@ -48,6 +49,8 @@ import invite_store  # noqa: E402
 import invite_texts  # noqa: E402
 
 CONFIG = Path(os.environ.get("HAVORA_INVITE_CONFIG", "/etc/havora-invite/config.json"))
+# Unix-Socket im Verzeichnis, das havora-proxy (Caddy) sieht (ab 0.40.0); Pfad im Container
+DEFAULT_LISTEN = "unix:/run/havora-invite-listen/invite.sock"
 COOKIE = "__Host-havora_invite"
 SESSION_IDLE = 30 * 60
 SESSION_MAX = 60 * 60
@@ -435,10 +438,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass
 
     def client_ip(self):
-        # Caddy setzt X-Forwarded-For selbst (Client kann ihn nicht vorgeben); der Dienst ist nur auf
-        # 127.0.0.1 veröffentlicht
+        # Caddy setzt X-Forwarded-For selbst (Client kann ihn nicht vorgeben). Über den Unix-Socket
+        # (Verzeichnis nur für hv-proxy, Entscheidung Thorsten 2026-11-07) kann kein anderer lokaler
+        # Prozess einen eigenen Kopf mitschicken
         forwarded = self.headers.get("X-Forwarded-For", "")
-        ip = forwarded.split(",")[-1].strip() if forwarded else self.client_address[0]
+        peer = self.client_address[0] if isinstance(self.client_address, tuple) and self.client_address else ""
+        ip = forwarded.split(",")[-1].strip() if forwarded else peer
         return "".join(ch for ch in ip if ch in "0123456789abcdefABCDEF.:")[:45] or "-"
 
     def cookie(self):
@@ -536,6 +541,27 @@ class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
     allow_reuse_address = True
 
 
+class UnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    """HTTP über einen Unix-Socket (listen: unix:<pfad>). Zugriff regelt das Verzeichnis
+    (/run/havora-proxy/identity, 0750 hv-identity:hv-proxy), der Socket selbst ist 0666."""
+    daemon_threads = True
+
+    def server_bind(self):
+        path = Path(self.server_address)
+        if path.is_socket():
+            path.unlink()  # alter Socket nach Absturz bzw. podman kill
+        super().server_bind()
+        path.chmod(0o666)
+
+
+def make_server(listen, handler):
+    """listen: 'unix:<pfad>' oder '<host>:<port>' (bis 0.39: 0.0.0.0:9092)."""
+    if listen.startswith("unix:"):
+        return UnixServer(listen[len("unix:"):], handler)
+    host, _, port = listen.rpartition(":")
+    return Server((host, int(port)), handler)
+
+
 def housekeeping(app):
     while True:
         time.sleep(300)
@@ -551,10 +577,10 @@ def main():
     cfg = json.loads(CONFIG.read_text())
     app = App(cfg)
     Handler.app = app
-    host, _, port = cfg.get("listen", "0.0.0.0:9092").rpartition(":")
-    server = Server((host, int(port)), Handler)
+    listen = cfg.get("listen", DEFAULT_LISTEN)
+    server = make_server(listen, Handler)
     threading.Thread(target=housekeeping, args=(app,), daemon=True).start()
-    log("started", listen=cfg.get("listen", "0.0.0.0:9092"), url=app.origin)
+    log("started", listen=listen, url=app.origin)
     # Läuft als PID 1 im Container: Ohne eigenen Handler ignoriert der Kernel
     # SIGTERM, podman stop wartet 10 s und tötet mit SIGKILL (Exit 137)
     signal.signal(signal.SIGTERM, stop)
