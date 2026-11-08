@@ -227,9 +227,11 @@ def lock(data, out, dry_run):
     if saved is None:
         save_state(case, {"username": name, "groups": current})
         saved = {"groups": current}
-    check(samba("samba-tool", "user", "disable", name), "sperren")
+    # Erst das Passwort, dann sperren: samba-tool user setpassword löscht das
+    # Bit ACCOUNTDISABLE (Samba 4.24, samdb.setpassword -> enable_account).
     password = secrets.token_urlsafe(32) + "aA1!"
     check(samba("samba-tool", "user", "setpassword", name, data=f"{password}\n{password}\n"), "Zufallspasswort")
+    check(samba("samba-tool", "user", "disable", name), "sperren")
     step(out, "konto-sperren", "done")
     for group in current:
         check(samba("samba-tool", "group", "removemembers", group, name), f"Gruppe {group}")

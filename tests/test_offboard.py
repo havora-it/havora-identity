@@ -53,6 +53,10 @@ class FakeAD:
             self.users[args[3]]["useraccountcontrol"] = ["514"]
         if args[1:3] == ("user", "enable"):
             self.users[args[3]]["useraccountcontrol"] = ["512"]
+        if args[1:3] == ("user", "setpassword"):
+            # wie Samba 4.24: samdb.setpassword() löscht das Bit ACCOUNTDISABLE
+            # (514 -> 512), belegt mit uebergaben/offboarding/probe/uac-probe.sh
+            self.users[args[3]]["useraccountcontrol"] = ["512"]
         if args[1:3] == ("group", "removemembers"):
             u = self.users[args[4]]
             u["memberof"] = [g for g in u["memberof"] if not g.startswith(f"CN={args[3]},")]
@@ -166,6 +170,16 @@ def test_lock_undo_delete(world):
     assert not (tmp / "offboard" / "ben.beispiel-20261101093000.json").exists()
     rc, steps = run(mod, "delete")
     assert rc == 0 and steps[0]["result"] == "skipped"
+
+
+def test_lock_sets_password_before_disable(world):
+    # E2E lauf3: Konto nach dem Offboarding mit UAC 512, weil setpassword
+    # nach disable das Konto wieder freigab. Reihenfolge festhalten.
+    mod, ad, authelia, tmp = world
+    rc, _ = run(mod, "lock")
+    order = [c[1:3] for c in ad.calls if c[1:3] in (("user", "setpassword"), ("user", "disable"))]
+    assert rc == 0 and order == [("user", "setpassword"), ("user", "disable")]
+    assert ad.users["ben.beispiel"]["useraccountcontrol"] == ["514"]
 
 
 def test_dry_run_changes_nothing(world):

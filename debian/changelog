@@ -10,6 +10,8 @@ havora-identity (0.41.0) unstable; urgency=medium
     (Sicherung in /var/lib/havora-identity/offboard/<fall>.json, 0600),
     Tokens in Authelia widerrufen (token-guard), TOTP und WebAuthn löschen.
     undo: Konto freigeben, Gruppen zurück. delete: AD-Konto löschen.
+    Zufallspasswort vor dem Sperren setzen: samba-tool user setpassword
+    gibt ein gesperrtes Konto wieder frei (userAccountControl 514 -> 512).
   * Hängt ab von havora-core (>= 0.81.0).
 
  -- Thorsten Spille <thorsten.spille@gmail.com>  Sun, 08 Nov 2026 18:00:00 +0100
