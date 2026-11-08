@@ -10,7 +10,8 @@ havora-identity (0.40.0) unstable; urgency=medium
   * Frühere Buchstaben (Freigabe entfernt, Buchstabe geändert) merkt sich der
     Abgleich in /srv/hv/identity/gpo-drives.json (Lesen und Schreiben über
     havora.safefs) und schreibt für sie während einer Frist von 90 Tagen
-    ein Löschelement ohne Zielgruppe; mit "drives": [] (havora-files ab 0.5.0) nur noch diese.
+    ein Löschelement ohne Zielgruppe; mit "drives": [] (havora-files ab
+    0.5.0) nur noch diese.
   * remove_all_first ist Altlast, Standard jetzt false. Migration: keine
     Handarbeit; der erste Abgleich nach dem Update schreibt Drives.xml neu und
     übernimmt Buchstaben der alten Datei, die nicht mehr verwaltet sind, als
