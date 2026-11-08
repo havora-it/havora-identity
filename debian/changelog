@@ -1,3 +1,14 @@
+havora-identity (0.39.3) unstable; urgency=medium
+
+  * Status „Identity_GPO“ direkt nach dem Einrichten: 30 min Schonfrist für
+    den ersten Abgleich (ab der Änderung von /etc/havora/identity-gpo.json,
+    wie havora-archive) statt UNKNOWN „noch nicht abgeglichen“. Der Timer
+    gleicht frühestens 5 min nach dem Booten ab, die Path-Unit sieht vor
+    ihrem Start geschriebene Dateien nicht; im E2E stand der Status deshalb
+    direkt nach apply auf UNKNOWN. Danach WARN statt UNKNOWN.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Sun, 08 Nov 2026 12:30:00 +0100
+
 havora-identity (0.39.2) unstable; urgency=medium
 
   * admx (Timer/Path-Unit, root): Laden, Prüfen, Entpacken (msiextract)
