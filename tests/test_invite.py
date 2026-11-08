@@ -389,6 +389,47 @@ def test_http(http_app):
     assert request(port, "GET", "/etc/passwd")[0] == 404
 
 
+def test_unix_socket(app, tmp_path, monkeypatch):
+    """listen: unix:<pfad> (ab 0.40.0): Socket 0666 (Zugriff regelt das Verzeichnis), alter Socket wird
+    ersetzt, X-Forwarded-For von Caddy zählt als Adresse, Healthcheck über den Socket."""
+    import socket
+    import subprocess
+    path = tmp_path / "invite.sock"
+    stale = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    stale.bind(str(path))
+    stale.close()  # alter Socket ohne Prozess (nach podman kill)
+    srv.Handler.app = app
+    server = srv.make_server(f"unix:{path}", srv.Handler)
+    assert isinstance(server, srv.UnixServer) and path.is_socket() and (path.stat().st_mode & 0o777) == 0o666
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    seen = []
+    monkeypatch.setattr(srv.Handler, "client_ip", lambda self, orig=srv.Handler.client_ip: seen.append(orig(self))
+                        or seen[-1])
+    try:
+        for xff, expect in (("192.0.2.7", "192.0.2.7"), (None, "-")):
+            conn = http.client.HTTPConnection("localhost", timeout=10)
+            conn.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            conn.sock.connect(str(path))
+            conn.request("GET", "/i/unbekannt", headers={"X-Forwarded-For": xff} if xff else {})
+            assert conn.getresponse().status in (200, 400, 404, 410)
+            conn.close()
+            assert seen[-1] == expect
+        cfg = tmp_path / "config.json"
+        cfg.write_text(json.dumps({"listen": f"unix:{path}"}))
+        env = dict(os.environ, HAVORA_INVITE_CONFIG=str(cfg))
+        assert subprocess.run([sys.executable, str(INVITE / "health.py")], env=env, timeout=20).returncode == 0
+        cfg.write_text(json.dumps({"listen": f"unix:{tmp_path / 'fehlt.sock'}"}))
+        assert subprocess.run([sys.executable, str(INVITE / "health.py")], env=env, timeout=20).returncode == 1
+    finally:
+        server.shutdown()
+        server.server_close()
+    # TCP wie bis 0.39 bleibt möglich (Tests, Übergang)
+    tcp = srv.make_server("127.0.0.1:0", srv.Handler)
+    assert isinstance(tcp, srv.Server)
+    tcp.server_close()
+
+
 def test_page_texts_english(app):
     app.t = srv.invite_texts.texts("en_GB")
     assert "does not work" in app.invalid()

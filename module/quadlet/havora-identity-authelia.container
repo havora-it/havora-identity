@@ -22,6 +22,10 @@ Volume=%h/lib/private/tls/ca.pem:/etc/havora/certs/samba-ca.pem:ro
 # Logo und Favicon der Anmeldeseite (server.asset_path): aus havora-branding
 # (ExecStartPre), ohne das Paket leer und Authelia bei seinen eigenen
 Volume=%h/assets:/havora/assets:ro
+# Socket für Caddy, havora-admin und Webmail-SSO (ab 0.40.0, statt
+# 127.0.0.1:9091): Verzeichnis /run/havora-proxy/authelia (systemd-tmpfiles,
+# havora-identity-rundir.service); fehlt es, scheitert der Start sichtbar
+Volume=/run/havora-proxy/authelia:/run/havora-authelia
 {% if smtp_local() %}
 # Wurzeln des Hosts (auch eigene unter /usr/local/share/ca-certificates) für
 # STARTTLS zu Stalwart, dessen Zertifikat von havora-proxy kommt
@@ -33,7 +37,13 @@ Environment=UMASK=0077
 Exec=authelia --config /config/configuration.yml
 NoNewPrivileges=true
 DropCapability=all
-HealthCmd=wget -q -O /dev/null http://127.0.0.1:9091/api/health
+# Das Image kann HTTP nicht über Unix-Sockets (busybox-wget, kein curl,
+# kein nc -U): gesund, solange im Netz des Pods ein lauschender Socket
+# (Flags 00010000) mit diesem Pfad existiert. Authelia legt ihn erst nach
+# den Startprüfungen (Konfiguration, Datenbank, LDAP, Uhr) an; ein alter
+# Socket ohne Prozess steht nicht in /proc/net/unix. HTTP prüft havora
+# status über den Socket (bin/status)
+HealthCmd=grep -q ' 00010000 0001 01 .* /run/havora-authelia/authelia.sock$' /proc/net/unix
 HealthInterval=30s
 HealthStartPeriod=30s
 HealthRetries=3
@@ -50,6 +60,8 @@ AutoUpdate=registry
 # holt Restart=on-failure es alle 10 s erneut, bis chrony korrigiert hat
 # (makestep in havora-host, nach Einfrieren/Resume der VM).
 ExecStartPre=-chronyc waitsync 30 1 0 2
+# Alten Socket (nach Absturz bzw. Kill) entfernen, sonst scheitert bind
+ExecStartPre=rm -f /run/havora-proxy/authelia/authelia.sock
 ExecStartPre=sh -c 'rm -rf %h/assets && mkdir -p %h/assets && if [ -r /usr/share/havora/branding/web/app-icon.png ] && [ -r /usr/share/havora/branding/web/favicon.ico ]; then cp /usr/share/havora/branding/web/app-icon.png %h/assets/logo.png && cp /usr/share/havora/branding/web/favicon.ico %h/assets/favicon.ico; fi'
 Restart=on-failure
 RestartSec=10s

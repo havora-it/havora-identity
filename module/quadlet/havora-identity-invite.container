@@ -27,6 +27,10 @@ Volume=/usr/lib/python3/dist-packages/qrcode:/opt/havora-invite-vendor/qrcode:ro
 # Konfiguration ohne Geheimnisse; Socket des Helfers
 Volume=%h/invite.json:/etc/havora-invite/config.json:ro
 Volume=%h/invite-socket:/run/havora-invite-socket
+# Eigener Socket für Caddy (ab 0.40.0, statt 127.0.0.1:9092): Verzeichnis
+# /run/havora-proxy/identity (0750 hv-identity:hv-proxy, systemd-tmpfiles,
+# havora-identity-rundir.service); fehlt es, scheitert der Start sichtbar
+Volume=/run/havora-proxy/identity:/run/havora-invite-listen
 Tmpfs=/tmp:rw,mode=1777,size=8m
 ReadOnly=true
 Exec=python3 /opt/havora-invite/invite_server.py

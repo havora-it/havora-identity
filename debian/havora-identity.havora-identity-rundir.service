@@ -1,0 +1,15 @@
+[Unit]
+Description=Havora Workspace: Verzeichnisse für die Sockets von Authelia und Willkommensseite anlegen
+Documentation=man:havora-identity(8)
+# Beim Booten legt systemd-tmpfiles-setup die Verzeichnisse an; diese Unit
+# braucht havora apply beim ersten Einrichten (hv-identity gibt es erst
+# dann).
+After=systemd-tmpfiles-setup.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/systemd-tmpfiles --create havora-identity.conf
+
+[Install]
+WantedBy=multi-user.target

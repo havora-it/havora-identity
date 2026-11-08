@@ -1,0 +1,48 @@
+#!/usr/bin/python3
+"""Dienst „Identity_Authelia_Socket“ für havora status (module.yaml: status_checks).
+
+Fragt /api/health von Authelia über den Unix-Socket, den Caddy nutzt (ab
+0.40.0). Der Healthcheck im Container sieht nur, ob der Socket lauscht (das
+Image kann kein HTTP über Unix-Sockets).
+"""
+import http.client
+import json
+import os
+import socket
+
+SOCK = os.environ.get("HAVORA_AUTHELIA_SOCKET", "/run/havora-proxy/authelia/authelia.sock")
+NAME = "Identity_Authelia_Socket"
+
+
+class UnixConnection(http.client.HTTPConnection):
+    def __init__(self, path):
+        super().__init__("localhost", timeout=10)
+        self.unix_path = path
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(self.unix_path)
+
+
+def main():
+    if not os.path.exists(SOCK):
+        print(f'2 "{NAME}" - Socket {SOCK} fehlt (Authelia läuft nicht oder havora-identity-rundir.service fehlt)')
+        return
+    conn = UnixConnection(SOCK)
+    try:
+        conn.request("GET", "/api/health")
+        response = conn.getresponse()
+        ok = response.status == 200 and json.loads(response.read() or b"{}").get("status") == "OK"
+    except (OSError, ValueError, http.client.HTTPException):
+        ok = False
+    finally:
+        conn.close()
+    if ok:
+        print(f'0 "{NAME}" - Authelia antwortet über {SOCK}')
+    else:
+        print(f'2 "{NAME}" - Authelia antwortet nicht über {SOCK}')
+
+
+if __name__ == "__main__":
+    main()
