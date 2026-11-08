@@ -851,9 +851,11 @@ def test_admx_sync(tmp_path):
         if argv[0] == admx.MSIEXTRACT:
             fake_msi(Path(argv[2]))
         else:
-            # admxload: Inhalt von stage in den Central Store
+            # admxload: Inhalt von stage-<zufall> (Container-Pfad) in den Central Store
             import shutil
-            shutil.copytree(work / "stage", central, dirs_exist_ok=True)
+            arg = [a for a in argv if a.startswith("--admx-dir=")][0].split("=", 1)[1]
+            shutil.copytree(Path(str(work) + arg.removeprefix(admx.WORK_IN_CONTAINER)), central,
+                            dirs_exist_ok=True)
 
         class R:
             returncode, stdout, stderr = 0, "", ""
@@ -863,7 +865,9 @@ def test_admx_sync(tmp_path):
         return io.BytesIO(downloads[req.full_url])
 
     state = tmp_path / "state.json"
-    kw = dict(run=run, opener=opener, log=lambda *_: None, state_path=state, work=work, sysvol=sysvol)
+    root_work = tmp_path / "rootwork"
+    kw = dict(run=run, opener=opener, log=lambda *_: None, state_path=state, work=work, sysvol=sysvol,
+              root_work=root_work)
     # Ohne Zustimmung: nichts geladen, Mozilla wartet auf die Windows-Vorlagen
     assert admx.sync(conf, sources, **kw) == 0 and calls == []
     text = admx.status(state)
@@ -872,7 +876,9 @@ def test_admx_sync(tmp_path):
     conf["admx"]["enabled"] = True
     assert admx.sync(conf, sources, **kw) == 0
     loads = [c for c in calls if c[1:4] == ["samba-tool", "gpo", "admxload"]]
-    assert len(loads) == 3 and "--admx-dir=/var/cache/samba/havora-admx/stage" in loads[0]
+    assert len(loads) == 3 and loads[0][4].startswith("--admx-dir=/var/cache/samba/havora-admx/stage-")
+    # Download und Entpacken nur im root-Verzeichnis, im Cache bleibt nichts
+    assert list(work.iterdir()) == [] and (root_work.stat().st_mode & 0o777) == 0o700
     saved = json.loads(state.read_text())
     assert saved["windows"]["version"] == "26H2" and saved["firefox"]["version"] == "8.4"
     assert saved["thunderbird"]["missing_languages"] == ["de-DE"]
@@ -887,7 +893,7 @@ def test_admx_sync(tmp_path):
     state.write_text(json.dumps(saved))
     assert admx.sync(conf, sources, **kw) == 1
     assert admx.status(state).startswith("1 ") and "SHA-256" in admx.status(state)
-    assert not list((work / "download").glob("*.part"))
+    assert not list((root_work / "download").glob("*.part"))
     # Ergebnis von 0.28 (nur Windows) bleibt lesbar
     state.write_text(json.dumps({"wanted": {"source": "windows", "version": "26H2", "sha256": sha(msi),
                                             "languages": ["de-DE"]},
@@ -930,13 +936,16 @@ def test_admx_main_waits_for_samba_cache(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(admx, "CONF", conf)
     monkeypatch.setattr(admx, "SOURCES", sources)
     monkeypatch.setattr(admx, "WORK", tmp_path / "cache" / "havora-admx")
+    monkeypatch.setattr(admx, "ROOT_WORK", tmp_path / "rootwork" / "admx")
     monkeypatch.setattr(admx, "sync", lambda *a, **kw: 0)
     assert admx.main(["admx", "sync"]) == 0
-    assert not (tmp_path / "cache").exists()
+    assert not (tmp_path / "cache").exists() and not (tmp_path / "rootwork").exists()
     assert "Samba noch nicht eingerichtet" in capsys.readouterr().out
     (tmp_path / "cache").mkdir()
     assert admx.main(["admx", "sync"]) == 0
-    assert (tmp_path / "cache" / "havora-admx").is_dir()
+    # Arbeitsverzeichnis nur für root; im Cache von hv-identity legt main nichts an
+    assert (admx.ROOT_WORK.stat().st_mode & 0o777) == 0o700
+    assert list((tmp_path / "cache").iterdir()) == []
 
 
 def test_authelia_wartet_auf_uhr():
@@ -990,3 +999,153 @@ def test_put_file_symlink_work(tmp_path):
     with pytest.raises(Exception, match="Symlink"):
         samba.put_file("{1}", ("victim",), b"x")
     assert intact(victim)
+
+
+# --- admx-Arbeitsverzeichnis: Download, msiextract und stage als root nur in
+# einem root-eigenen Verzeichnis (ROOT_WORK); in den Cache von hv-identity
+# (für den Container des DC) kommt nur das Ergebnis, über havora.safefs.
+
+def admx_attack_setup(tmp_path, monkeypatch):
+    """Home von hv-identity (uid 65534) mit cache/, Opfer-Verzeichnis von root, Quellen nur Firefox (zip)."""
+    home, victim = identity_home(tmp_path)
+    cache = home / "cache"
+    cache.mkdir()
+    os.chown(cache, ATTACKER, ATTACKER)
+    lib = home / "lib"
+    lib.mkdir()
+    os.chown(lib, ATTACKER, ATTACKER)
+    victim_dir = tmp_path / "etc"
+    victim_dir.mkdir()
+    (victim_dir / "shadow").write_text("GEHEIM")
+    root_work = tmp_path / "rootwork"
+    monkeypatch.setattr(admx, "ROOT_WORK", root_work, raising=False)
+    ff = zip_bytes({"windows/firefox.admx": "ff", "windows/de-DE/firefox.adml": "de",
+                    "windows/en-US/firefox.adml": "en"})
+    sources = {"firefox": {"default": "8.4", "admx": "firefox.admx", "versions": {"8.4": {
+        "url": "https://github.com/mozilla/x.zip", "sha256": hashlib.sha256(ff).hexdigest(), "format": "zip"}}}}
+    conf = {"realm": "ad.muster.de", "auth_file": "/etc/samba/havora-gpo.auth", "admx": {"enabled": None}}
+    sysvol = tmp_path / "sysvol"
+    central = sysvol / "ad.muster.de" / "Policies" / "PolicyDefinitions"
+    central.mkdir(parents=True)
+    (central / "windows.admx").write_text("win")
+    work = cache / "havora-admx"
+    loaded = []
+
+    def run(argv, **kw):
+        # admxload: Verzeichnis im Container auf den Host abbilden, Inhalt merken
+        arg = [a for a in argv if a.startswith("--admx-dir=")][0].split("=", 1)[1]
+        host = Path(str(work) + arg.removeprefix(admx.WORK_IN_CONTAINER))
+        loaded.append(sorted(str(p.relative_to(host)) for p in host.rglob("*")))
+
+        class R:
+            returncode, stdout, stderr = 0, "", ""
+        return R()
+
+    kw = dict(run=run, opener=lambda req, timeout: io.BytesIO(ff), log=lambda *_: None,
+              state_path=lib / "havora-admx.json", work=work, sysvol=sysvol)
+    return conf, sources, kw, victim_dir, loaded
+
+
+def tree(path):
+    return sorted((str(p.relative_to(path)), p.is_symlink() or p.read_bytes()) if not p.is_dir() else
+                  (str(p.relative_to(path)), "dir") for p in path.rglob("*"))
+
+
+@needs_root
+def test_admx_cache_symlink(tmp_path, monkeypatch):
+    """hv-identity ersetzt cache/havora-admx durch einen Symlink: nichts landet im Ziel."""
+    conf, sources, kw, victim_dir, loaded = admx_attack_setup(tmp_path, monkeypatch)
+    before = tree(victim_dir)
+    kw["work"].symlink_to(victim_dir)
+    assert admx.sync(conf, sources, **kw) == 1
+    assert tree(victim_dir) == before and loaded == []
+    assert "Symlink" in json.loads(kw["state_path"].read_text())["errors"]["firefox"]["text"]
+
+
+@needs_root
+def test_admx_cache_entries_symlink(tmp_path, monkeypatch):
+    """Eigenes cache/havora-admx von hv-identity mit download/ und stage/ als Symlink: werden ersetzt, nicht verfolgt."""
+    conf, sources, kw, victim_dir, loaded = admx_attack_setup(tmp_path, monkeypatch)
+    before = tree(victim_dir)
+    work = kw["work"]
+    work.mkdir()
+    for name in ("download", "stage", "stage-0", "extract-x"):
+        (work / name).symlink_to(victim_dir)
+    os.chown(work, ATTACKER, ATTACKER)
+    assert admx.sync(conf, sources, **kw) == 0
+    assert tree(victim_dir) == before
+    # admxload sah nur das Ergebnis (ADMX, Sprachen), nichts vom Download
+    assert loaded == [["de-DE", "de-DE/firefox.adml", "en-US", "en-US/firefox.adml", "firefox.admx"]]
+    # aufgeräumt: keine Reste im Cache, Download und Entpacken nur im root-Verzeichnis
+    assert list(work.iterdir()) == []
+    st = admx.ROOT_WORK.stat()
+    assert (st.st_uid, st.st_mode & 0o777) == (0, 0o700)
+
+
+@needs_root
+def test_admx_cache_hardlink(tmp_path, monkeypatch):
+    """Harter Link auf eine Datei von root in den Resten: wird entfernt, die Datei bleibt unverändert."""
+    conf, sources, kw, victim_dir, loaded = admx_attack_setup(tmp_path, monkeypatch)
+    work = kw["work"]
+    (work / "download").mkdir(parents=True)
+    victim = victim_dir / "shadow"
+    os.link(victim, work / "download" / "firefox.admx")
+    os.link(victim, work / "firefox.admx")
+    for p in (work, work / "download"):
+        os.chown(p, ATTACKER, ATTACKER)
+    assert admx.sync(conf, sources, **kw) == 0
+    st = victim.stat()
+    assert victim.read_text() == "GEHEIM" and (st.st_uid, st.st_mode & 0o777) == (0, 0o644)
+    assert loaded and not (work / "download").exists()
+
+
+@needs_root
+def test_admx_stage_published_root_only(tmp_path, monkeypatch):
+    """Das Ergebnis im Cache gehört root, lesbar für den Container; während admxload nicht beschreibbar."""
+    conf, sources, kw, victim_dir, loaded = admx_attack_setup(tmp_path, monkeypatch)
+    work = kw["work"]
+    seen = []
+    inner = kw["run"]
+
+    def run(argv, **k):
+        arg = [a for a in argv if a.startswith("--admx-dir=")][0].split("=", 1)[1]
+        host = Path(str(work) + arg.removeprefix(admx.WORK_IN_CONTAINER))
+        seen.extend((p.stat().st_uid, p.stat().st_mode & 0o777, p.is_dir()) for p in [host, *host.rglob("*")])
+        return inner(argv, **k)
+
+    kw["run"] = run
+    assert admx.sync(conf, sources, **kw) == 0
+    assert seen and all(uid == 0 and mode == (0o755 if d else 0o644) for uid, mode, d in seen)
+
+
+@needs_root
+def test_admx_state_symlink(tmp_path, monkeypatch):
+    """Ergebnisdatei als Symlink auf eine Datei von root: nicht gelesen, ersetzt."""
+    conf, sources, kw, victim_dir, loaded = admx_attack_setup(tmp_path, monkeypatch)
+    victim = victim_dir / "shadow"
+    victim.write_text('{"firefox": {"version": "8.4"}}')
+    kw["state_path"].symlink_to(victim)
+    assert admx.status(kw["state_path"]).startswith("1 ")
+    assert admx.sync(conf, sources, **kw) == 0
+    assert victim.read_text() == '{"firefox": {"version": "8.4"}}'
+    assert not kw["state_path"].is_symlink() and loaded
+
+
+@needs_root
+def test_admx_state_foreign_owner(tmp_path, monkeypatch):
+    """Ergebnisdatei von hv-identity (nicht root): nicht übernommen (sonst gälte eine Quelle als installiert)."""
+    conf, sources, kw, victim_dir, loaded = admx_attack_setup(tmp_path, monkeypatch)
+    state = kw["state_path"]
+    state.write_text(json.dumps({"firefox": {"version": "8.4", "sha256": sources["firefox"]["versions"]["8.4"]["sha256"],
+                                             "languages": ["de-DE", "en-US"]}}))
+    os.chown(state, ATTACKER, ATTACKER)
+    (kw["sysvol"] / "ad.muster.de" / "Policies" / "PolicyDefinitions" / "firefox.admx").write_text("ff")
+    assert admx.sync(conf, sources, **kw) == 0
+    assert loaded and state.stat().st_uid == 0
+
+
+def test_admx_service_cache_directory():
+    """Arbeitsverzeichnis von admx unter /var/cache/havora-identity (systemd legt es root-eigen an)."""
+    text = (ROOT / "debian" / "havora-identity.havora-identity-admx.service").read_text()
+    assert "CacheDirectory=havora-identity" in text and "CacheDirectoryMode=0700" in text
+    assert str(admx.ROOT_WORK).startswith("/var/cache/havora-identity/")
