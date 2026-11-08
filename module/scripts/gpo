@@ -1012,13 +1012,25 @@ def save_drive_state(state, path=DRIVE_STATE):
     safefs.write_file(str(path), json.dumps(data, indent=1) + "\n", 0o644)
 
 
-def status(path=STATE, now=time.time):
+# Schonfrist für den ersten Abgleich nach dem Einrichten (wie havora-archive):
+# Der Timer läuft frühestens 5 min nach dem Booten (OnBootSec), die Path-Unit
+# sieht Dateien nicht, die apply vor ihrem Start geschrieben hat
+FIRST_SYNC_GRACE = 1800
+
+
+def status(path=STATE, now=time.time, conf=CONF):
     """Eine Zeile für havora status (Checkmk: Zustand Dienst Metriken Text)."""
     service = '"Identity_GPO"'
     try:
         data = json.loads(Path(path).read_text())
     except FileNotFoundError:
-        return f"3 {service} - noch nicht abgeglichen (havora-identity-gpo.service)"
+        try:
+            age = int(now() - Path(conf).stat().st_mtime)
+        except OSError:
+            return f"3 {service} - noch nicht abgeglichen (havora-identity-gpo.service)"
+        if age <= FIRST_SYNC_GRACE:
+            return f"0 {service} - erster Abgleich ausstehend (havora-identity-gpo.timer, spätestens 15 min)"
+        return f"1 {service} - noch nicht abgeglichen seit {age // 60} min (havora-identity-gpo.service)"
     except (OSError, ValueError):
         return f"3 {service} - Ergebnis {path} unlesbar"
     gpos = data.get("gpos", [])
