@@ -25,6 +25,14 @@ Installation von Hand). Fehlt eine Sprache im Archiv (Thunderbird: nur
 en-US), kommt en-US in ihren Ordner, sonst meldete die GPMC fehlende
 Ressourcen.
 
+Laden, Entpacken (msiextract) und Zusammenstellen geschehen als root nur in
+einem root-eigenen Verzeichnis (/var/cache/havora-identity/admx); in den
+Cache von hv-identity (cache/havora-admx, im Container des DC
+/var/cache/samba/havora-admx) kommt nur das Ergebnis, in ein frisch
+angelegtes Verzeichnis stage-<zufall> über havora.safefs, das nach admxload
+wieder verschwindet. hv-identity kann dort jeden Eintrag durch einen Symlink
+oder harten Link ersetzen; root folgt ihm nicht.
+
 Ist der gewünschte Stand einer Quelle schon installiert (Ergebnisdatei im
 Dataset identity/lib neben SYSVOL, plus ihre ADMX-Datei im Central Store),
 tut es für sie nichts. Abgeschaltete Quellen bleiben im Central Store
@@ -36,7 +44,9 @@ Aufruf: admx [sync|status] [--dry-run]
 import hashlib
 import json
 import os
+import secrets
 import shutil
+import stat as statmod
 import subprocess
 import sys
 import tempfile
@@ -54,10 +64,13 @@ CONF = Path(os.environ.get("HAVORA_IDENTITY_GPO_CONF", "/etc/havora/identity-gpo
 SOURCES = Path(os.environ.get("HAVORA_IDENTITY_ADMX_SOURCES",
                               "/usr/share/havora/modules/identity/admx/sources.json"))
 STATE = Path(os.environ.get("HAVORA_IDENTITY_ADMX_STATE", "/srv/hv/identity/lib/havora-admx.json"))
-# Arbeitsverzeichnis auf dem Host und derselbe Ort im Container des DC
-# (Volume %h/cache:/var/cache/samba)
+# Ablage für admxload im Cache von hv-identity und derselbe Ort im Container
+# des DC (Volume %h/cache:/var/cache/samba): nur stage-<zufall>, über safefs
 WORK = Path(os.environ.get("HAVORA_IDENTITY_ADMX_WORK", "/srv/hv/identity/cache/havora-admx"))
 WORK_IN_CONTAINER = os.environ.get("HAVORA_IDENTITY_ADMX_WORK_CONTAINER", "/var/cache/samba/havora-admx")
+# Download, Entpacken, Zusammenstellen: nur root (havora-identity-admx.service,
+# CacheDirectory=havora-identity)
+ROOT_WORK = Path(os.environ.get("HAVORA_IDENTITY_ADMX_ROOT_WORK", "/var/cache/havora-identity/admx"))
 SYSVOL = Path(os.environ.get("HAVORA_IDENTITY_SYSVOL", "/srv/hv/identity/lib/sysvol"))
 SAMBA_EXEC = os.environ.get("HAVORA_SAMBA_EXEC", "/usr/sbin/havora-samba-exec")
 MSIEXTRACT = os.environ.get("HAVORA_MSIEXTRACT", "msiextract")
@@ -78,6 +91,24 @@ def read_json(path, default=None):
         return json.loads(Path(path).read_text())
     except FileNotFoundError:
         return default
+
+
+def read_state(path):
+    """Ergebnisdatei (im Dataset von hv-identity) ohne Symlink-Folge; None, wenn sie fehlt.
+
+    SafeFsError bei einem Symlink oder einer Datei, die nicht root (bzw. uns)
+    gehört: Sonst könnte hv-identity einen Stand als installiert ausgeben."""
+    path = Path(path)
+    try:
+        with safefs.opendir(str(path.parent)) as d:
+            st = d.stat(path.name)
+            if st is None:
+                return None
+            if st.st_uid not in (0, os.geteuid()):
+                raise safefs.SafeFsError(f"{path}: gehört nicht root")
+            return json.loads(d.read(path.name))
+    except FileNotFoundError:
+        return None
 
 
 def wanted(conf, sources):
@@ -274,25 +305,92 @@ def save_state(state, path=STATE):
     safefs.write_file(str(path), json.dumps(state, indent=1, ensure_ascii=False) + "\n", 0o644)
 
 
-def install(conf, source, version, entry, languages, work, run, opener, log, central=None):
+def open_cache(work):
+    """Ablage im Cache von hv-identity als safefs.Dir (anlegen, wenn sie fehlt; Symlink: SafeFsError)."""
+    work = Path(work)
+    with safefs.opendir(str(work.parent)) as cache:
+        try:
+            os.mkdir(work.name, 0o755, dir_fd=cache.fd)
+        except FileExistsError:
+            pass
+        return cache.opendir(work.name)
+
+
+def remove_entry(d, name):
+    """Eintrag in d entfernen, ohne Symlinks zu folgen (Verzeichnisse rekursiv per Deskriptor)."""
+    try:
+        st = os.stat(name, dir_fd=d.fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return
+    if statmod.S_ISDIR(st.st_mode):
+        shutil.rmtree(name, dir_fd=d.fd)
+    else:
+        os.unlink(name, dir_fd=d.fd)
+
+
+def copy_into(src, d):
+    """Inhalt von src (root-eigen) nach d: Dateien 0644, Verzeichnisse 0755, root gehört alles."""
+    for p in sorted(Path(src).iterdir()):
+        if p.is_dir():
+            d.mkdir(p.name, 0o755)
+            with d.opendir(p.name) as sub:
+                copy_into(p, sub)
+        else:
+            d.write(p.name, p.read_bytes(), 0o644)
+
+
+def publish(cache, staged):
+    """staged in ein neues Verzeichnis stage-<zufall> der Ablage kopieren; sein Name.
+
+    Vorher Reste entfernen (stage-*, extract-*, sowie download/ und stage/ bis
+    havora-identity 0.39). Das Verzeichnis entsteht mit 0700 (hv-identity
+    kann nichts hineinlegen) und wird erst gefüllt lesbar (0755)."""
+    for old in os.listdir(cache.fd):
+        if old in ("download", "stage") or old.startswith(("stage-", "extract-")):
+            remove_entry(cache, old)
+    for _ in range(100):
+        name = "stage-" + secrets.token_hex(6)
+        try:
+            os.mkdir(name, 0o700, dir_fd=cache.fd)
+            break
+        except FileExistsError:
+            continue
+    else:
+        raise AdmxError(f"{cache.path}: kein freier Name für stage")
+    with cache.opendir(name) as d:
+        copy_into(staged, d)
+        os.fchmod(d.fd, 0o755)
+    return name
+
+
+def install(conf, source, version, entry, languages, work, run, opener, log, central=None, root_work=None):
     """Eine Quelle laden, prüfen, entpacken und in den Central Store spielen; Zustand der Quelle."""
+    root_work = Path(root_work or ROOT_WORK)
     fmt = entry.get("format", "msi")
     log(f"{NAMES[source]} {version}: lade " + (entry["url"] if fmt != "files" else
                                                f"{len(entry['files'])} Dateien ({entry['files'][0]['url']} …)"))
     archive = None
-    with tempfile.TemporaryDirectory(dir=work, prefix="extract-") as tmp:
-        if fmt == "files":
-            fetch_files(entry, Path(tmp), opener=opener)
-        else:
-            archive = download(entry, work / "download", opener=opener)
-            extract(archive, fmt, Path(tmp), run=run)
-        pd = find_policy_definitions(tmp)
-        n, found, missing = stage(pd, languages, work / "stage", central)
-    if missing:
-        log(f"{NAMES[source]}: Sprachen nicht im Archiv: {', '.join(missing)} (dafür {FALLBACK_LANGUAGE})")
-    log(f"{NAMES[source]}: {n} ADMX-Dateien, Sprachen {', '.join(found) or 'keine'}: samba-tool gpo admxload")
-    admxload(conf, f"{WORK_IN_CONTAINER}/stage", run=run)
-    shutil.rmtree(work / "stage", ignore_errors=True)
+    staged = root_work / "stage"
+    try:
+        with tempfile.TemporaryDirectory(dir=root_work, prefix="extract-") as tmp:
+            if fmt == "files":
+                fetch_files(entry, Path(tmp), opener=opener)
+            else:
+                archive = download(entry, root_work / "download", opener=opener)
+                extract(archive, fmt, Path(tmp), run=run)
+            pd = find_policy_definitions(tmp)
+            n, found, missing = stage(pd, languages, staged, central)
+        if missing:
+            log(f"{NAMES[source]}: Sprachen nicht im Archiv: {', '.join(missing)} (dafür {FALLBACK_LANGUAGE})")
+        log(f"{NAMES[source]}: {n} ADMX-Dateien, Sprachen {', '.join(found) or 'keine'}: samba-tool gpo admxload")
+        with open_cache(work) as cache:
+            name = publish(cache, staged)
+            try:
+                admxload(conf, f"{WORK_IN_CONTAINER}/{name}", run=run)
+            finally:
+                remove_entry(cache, name)
+    finally:
+        shutil.rmtree(staged, ignore_errors=True)
     if archive is not None:
         archive.unlink(missing_ok=True)
     return {"version": version, "sha256": entry_sha256(entry), "languages": found, "admx": n,
@@ -300,9 +398,14 @@ def install(conf, source, version, entry, languages, work, run, opener, log, cen
 
 
 def sync(conf, sources, dry_run=False, run=subprocess.run, opener=urllib.request.urlopen, log=print,
-         state_path=STATE, work=WORK, sysvol=SYSVOL):
+         state_path=STATE, work=WORK, sysvol=SYSVOL, root_work=None):
+    root_work = Path(root_work or ROOT_WORK)
     targets, languages, off = wanted(conf, sources)
-    state = read_json(state_path, {}) or {}
+    try:
+        state = read_state(state_path) or {}
+    except safefs.SafeFsError as e:
+        log(f"{e}: verworfen, wird neu geschrieben")
+        state = {}
     central = Path(sysvol) / conf["realm"].lower() / "Policies" / "PolicyDefinitions"
     state["wanted"] = {source: {"version": version, "sha256": entry_sha256(entry), "languages": languages}
                        for source, (version, entry) in targets.items()}
@@ -322,13 +425,14 @@ def sync(conf, sources, dry_run=False, run=subprocess.run, opener=urllib.request
             log(f"würde {NAMES[source]} {version} installieren")
             continue
         try:
-            state[source] = install(conf, source, version, entry, languages, work, run, opener, log, central)
+            if not root_work.is_dir():
+                root_work.mkdir(mode=0o700, parents=True)
+            state[source] = install(conf, source, version, entry, languages, work, run, opener, log, central,
+                                    root_work)
             log(f"{NAMES[source]} {version} im Central Store installiert")
-        except (AdmxError, OSError, subprocess.TimeoutExpired) as e:
+        except (AdmxError, OSError, subprocess.TimeoutExpired, safefs.SafeFsError) as e:
             errors[source] = {"text": str(e), "time": int(time.time())}
             log(f"FEHLER {NAMES[source]}: {e}")
-        finally:
-            shutil.rmtree(work / "stage", ignore_errors=True)
     if not targets:
         log("keine ADMX-Vorlagen gewünscht, Central Store bleibt unverändert")
     state["waiting"] = waiting
@@ -341,7 +445,10 @@ def sync(conf, sources, dry_run=False, run=subprocess.run, opener=urllib.request
 
 def status(path=STATE):
     service = '"Identity_ADMX"'
-    state = read_json(path)
+    try:
+        state = read_state(path)
+    except safefs.SafeFsError as e:
+        return f"1 {service} - Ergebnisdatei unsicher: {e} (havora-identity-admx.service schreibt sie neu)"
     if state is None:
         return f"3 {service} - noch nicht geprüft (havora-identity-admx.service)"
     want = state.get("wanted") or {}
@@ -397,7 +504,9 @@ def main(argv):
             # hv-identity an. Als root angelegt, scheitert smbd daran (VM-Test 2026-11-05)
             print(f"{WORK.parent} fehlt (Samba noch nicht eingerichtet), nichts zu tun")
             return 0
-        WORK.mkdir(exist_ok=True)
+        # Arbeitsverzeichnis nur für root (der Cache von hv-identity bekommt nur das Ergebnis)
+        ROOT_WORK.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(ROOT_WORK, 0o700)
         return sync(conf, sources, dry_run="--dry-run" in argv)
     except (AdmxError, safefs.SafeFsError) as e:
         print(f"FEHLER {e}", file=sys.stderr)

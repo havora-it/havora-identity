@@ -3,8 +3,11 @@ import importlib.machinery
 import importlib.util
 import io
 import json
+import os
 import subprocess
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -309,3 +312,69 @@ def test_status(tmp_path, monkeypatch):
     assert lines[1].split() == ["anna", "ausstehend", "geändert", "?", "-", "aktiv"]
     assert lines[2].split() == ["ben", "-", "-", "?", "-", "deaktiviert"] and len(lines) == 3
     assert tool.status("fehlt", run=FakeDC(), out=io.StringIO()) == 1
+
+
+# --- Angriffe über Symlinks/harte Links (havora.safefs): user must-change läuft
+# als root und schreibt den Stand in lib/private/havora-users (Dataset von
+# hv-identity). Nur als root aussagekräftig (CI-Container).
+ATTACKER = 65534  # nobody
+needs_root = pytest.mark.skipif(os.geteuid() != 0, reason="Angriffstest braucht root (Container)")
+
+
+def attacked_state(tmp_path, monkeypatch, state):
+    setup_tool(tmp_path, monkeypatch, state)
+    d = tmp_path / "lib/private/havora-users"
+    for p in (tmp_path / "lib", tmp_path / "lib/private", d, d / "anna.json"):
+        os.chown(p, ATTACKER, ATTACKER)
+    victim = tmp_path / "shadow"
+    victim.write_text(json.dumps({"created": True, "pwdLastSet": "100"}))
+    os.chmod(victim, 0o644)
+    return d, victim
+
+
+def victim_intact(victim):
+    st = victim.stat()
+    return (json.loads(victim.read_text()) == {"created": True, "pwdLastSet": "100"}
+            and (st.st_uid, st.st_mode & 0o777) == (0, 0o644))
+
+
+@needs_root
+def test_must_change_state_owner_kept(tmp_path, monkeypatch):
+    d, _ = attacked_state(tmp_path, monkeypatch, {"created": True, "pwdLastSet": "100"})
+    assert tool.must_change("anna", run=FakeDC(anna={"pwdLastSet": "100"}), acl_run=no_acl, out=io.StringIO()) == 0
+    st = (d / "anna.json").stat()
+    assert (st.st_uid, st.st_mode & 0o777) == (ATTACKER, 0o600)
+    assert json.loads((d / "anna.json").read_text())["pwdLastSet"] == "0"
+    assert sorted(p.name for p in d.iterdir()) == ["anna.json"]
+
+
+@needs_root
+def test_must_change_tmp_symlink(tmp_path, monkeypatch):
+    """Temp-Datei mit festem Namen als Symlink auf eine Datei von root: wird nicht beschrieben, nicht gechownt."""
+    d, victim = attacked_state(tmp_path, monkeypatch, {"created": True, "pwdLastSet": "100"})
+    (d / ".anna.json.neu").symlink_to(victim)
+    assert tool.must_change("anna", run=FakeDC(anna={"pwdLastSet": "100"}), acl_run=no_acl, out=io.StringIO()) == 0
+    assert victim_intact(victim)
+    assert json.loads((d / "anna.json").read_text())["pwdLastSet"] == "0"
+
+
+@needs_root
+def test_must_change_state_symlink(tmp_path, monkeypatch):
+    """Stand als Symlink auf eine Datei von root: nicht gelesen, nicht ersetzt."""
+    d, victim = attacked_state(tmp_path, monkeypatch, {"created": True, "pwdLastSet": "100"})
+    (d / "anna.json").unlink()
+    (d / "anna.json").symlink_to(victim)
+    assert tool.load_state("anna") is None
+    assert tool.must_change("anna", run=FakeDC(anna={"pwdLastSet": "100"}), acl_run=no_acl, out=io.StringIO()) == 0
+    assert victim_intact(victim) and (d / "anna.json").is_symlink()
+
+
+@needs_root
+def test_must_change_state_hardlink(tmp_path, monkeypatch):
+    """Stand als harter Link auf eine Datei von root: ersetzt, die Datei von root bleibt."""
+    d, victim = attacked_state(tmp_path, monkeypatch, {"created": True, "pwdLastSet": "100"})
+    (d / "anna.json").unlink()
+    os.link(victim, d / "anna.json")
+    assert tool.must_change("anna", run=FakeDC(anna={"pwdLastSet": "100"}), acl_run=no_acl, out=io.StringIO()) == 0
+    assert victim_intact(victim)
+    assert json.loads((d / "anna.json").read_text())["pwdLastSet"] == "0"
