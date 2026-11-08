@@ -1,3 +1,28 @@
+havora-identity (0.40.1) unstable; urgency=medium
+
+  * GPO „Havora Netzlaufwerke“ (Entscheidung Thorsten 2026-11-08): Drives.xml
+    trennt nicht mehr alle Netzlaufwerke. Vor jeder Zuordnung steht ein
+    Löschelement für genau diesen Buchstaben (useLetter 1), adressiert an
+    alle, die in keiner der Gruppen sind (FilterGroup not="1"); wer die
+    Gruppe verlässt, verliert das Laufwerk, Mitglieder werden nicht bei
+    jeder Aktualisierung neu verbunden. Von Hand verbundene Laufwerke und
+    Laufwerke anderer GPOs auf anderen Buchstaben bleiben unberührt.
+  * Frühere Buchstaben (Freigabe entfernt, Buchstabe geändert) merkt sich der
+    Abgleich in /srv/hv/identity/gpo-drives.json (Lesen und Schreiben über
+    havora.safefs) und schreibt für sie während einer Frist von 90 Tagen
+    ein Löschelement ohne Zielgruppe; mit "drives": [] (havora-files ab
+    0.5.0) nur noch diese.
+  * Definition mit "drives": [] ohne Einträge und Sicherheitseinstellungen
+    (havora-files ohne Laufwerke bzw. nach module disable files): keine
+    neue GPO; eine vorhandene bleibt mit den Löschelementen bis zum Ende der
+    Frist stehen und wird dann gelöscht.
+  * remove_all_first ist Altlast, Standard jetzt false. Migration: keine
+    Handarbeit; der erste Abgleich nach dem Update schreibt Drives.xml neu und
+    übernimmt Buchstaben der alten Datei, die nicht mehr verwaltet sind, als
+    frühere Buchstaben.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Sun, 08 Nov 2026 14:00:00 +0100
+
 havora-identity (0.40.0) unstable; urgency=medium
 
   * Unix-Sockets statt localhost-TCP (Entscheidung Thorsten 2026-11-07,
