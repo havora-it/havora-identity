@@ -1,3 +1,19 @@
+havora-identity (0.41.0) unstable; urgency=medium
+
+  * hooks.offboard (bin/offboard) für havora user offboard (ADR 0034,
+    havora-core >= 0.81.0). Phase plan liefert die Kontodaten an core
+    (Entscheidung Thorsten 2026-11-08, C): {"user": {username,
+    when_created, sid, email, aliases, display_name}} und {"successor":
+    …}; verweigert unbekannte Konten, Dienstkonten, den letzten aktiven
+    Domain Admin und gesperrte Nachfolger. lock: AD-Konto sperren,
+    Zufallspasswort (stdin), alle Gruppen außer Domain Users entziehen
+    (Sicherung in /var/lib/havora-identity/offboard/<fall>.json, 0600),
+    Tokens in Authelia widerrufen (token-guard), TOTP und WebAuthn löschen.
+    undo: Konto freigeben, Gruppen zurück. delete: AD-Konto löschen.
+  * Hängt ab von havora-core (>= 0.81.0).
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Sun, 08 Nov 2026 18:00:00 +0100
+
 havora-identity (0.39.2) unstable; urgency=medium
 
   * admx (Timer/Path-Unit, root): Laden, Prüfen, Entpacken (msiextract)

@@ -194,6 +194,16 @@ smtp_password: "…"
 - **Neustart:** entsperrt nach 10 s, Provisionierung übersprungen, DC nach 46 s healthy, Checkmk-Status grün.
 - **Wrapper:** braucht `DBUS_SESSION_BUS_ADDRESS`, sonst scheitert `podman exec` an den cgroup-Rechten.
 
+## Offboarding (ab 0.41.0)
+
+`havora user offboard <name>` (havora-core ≥ 0.81.0, ADR 0034) ruft `bin/offboard` auf (`hooks.offboard`, Phasen `lock`, `delete`, `undo`; `plan` immer).
+
+- **plan** (Entscheidung Thorsten 2026-11-08, C – Erweiterung des Modulvertrags): identity liefert core die Kontodaten als Zeile `{"user": {"username", "when_created", "sid", "email", "aliases", "display_name"}}` und mit Nachfolger `{"successor": {…}}`; das AD-Wissen bleibt in identity. Verweigert (`result: failed`): Konto nicht im AD, Dienstkonto (OU `Havora-System`, Gruppe `havora-service-accounts`, Name `havora-*`), letzter aktiver Domain Admin, Nachfolger unbekannt oder gesperrt. Ändert nichts.
+- **lock:** Konto sperren, Zufallspasswort (über stdin), alle Gruppen außer der primären (Domain Users) entziehen; die Gruppen stehen in `/var/lib/havora-identity/offboard/<fall>.json` (0600, nur beim ersten Lauf geschrieben). Authelia: Refresh- und Access-Tokens widerrufen (`scripts/token-guard`), TOTP und WebAuthn löschen; Sitzungen beendet Authelia beim nächsten LDAP-Abgleich (`refresh_interval` 5 min).
+- **undo:** Konto freigeben, Gruppen laut Sicherung zurück. Passwort, Tokens und zweiter Faktor kommen nicht zurück (`havora-identity user invite`).
+- **delete** (als letztes Modul): AD-Konto löschen, Sicherung entfernen.
+- Exit 75, wenn der DC nicht läuft (core lässt den Schritt offen, `--resume`).
+
 ## LDAPS-Zertifikat von der eigenen CA (ab 0.26.0)
 
 Mit `certificates: pki` (gemeinsamer Schalter von havora-core, Pflicht bei lokaler Domain, ADR 0027) bekommt der DC sein LDAPS-Zertifikat von havora-pki statt des selbst signierten von Samba:
