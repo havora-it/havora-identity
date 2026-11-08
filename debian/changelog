@@ -19,7 +19,7 @@ havora-identity (0.40.0) unstable; urgency=medium
   * Breaks: havora-proxy (<< 0.21.0), havora-admin (<< 0.7.0),
     havora-mail (<< 0.27.0): Sie kennen den Socket erst ab diesen Versionen.
 
- -- Thorsten Spille <thorsten.spille@gmail.com>  Sun, 08 Nov 2026 02:47:29 +0100
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Sun, 08 Nov 2026 11:00:00 +0100
 havora-identity (0.39.2) unstable; urgency=medium
 
   * admx (Timer/Path-Unit, root): Laden, Prüfen, Entpacken (msiextract)
