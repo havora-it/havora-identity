@@ -209,8 +209,8 @@ smtp_password: "…"
 - **plan** (Entscheidung Thorsten 2026-11-08, C – Erweiterung des Modulvertrags): identity liefert core die Kontodaten als Zeile `{"user": {"username", "when_created", "sid", "email", "aliases", "display_name"}}` und mit Nachfolger `{"successor": {…}}`; das AD-Wissen bleibt in identity. Verweigert (`result: failed`): Konto nicht im AD, Dienstkonto (OU `Havora-System`, Gruppe `havora-service-accounts`, Name `havora-*`), letzter aktiver Domain Admin, Nachfolger unbekannt oder gesperrt. Ändert nichts.
 - **lock:** Konto sperren, Zufallspasswort (über stdin), alle Gruppen außer der primären (Domain Users) entziehen; die Gruppen stehen in `/var/lib/havora-identity/offboard/<fall>.json` (0600, nur beim ersten Lauf geschrieben). Authelia: Refresh- und Access-Tokens widerrufen (`scripts/token-guard`), TOTP und WebAuthn löschen; Sitzungen beendet Authelia beim nächsten LDAP-Abgleich (`refresh_interval` 5 min).
 - **undo:** Konto freigeben, Gruppen laut Sicherung zurück. Passwort, Tokens und zweiter Faktor kommen nicht zurück (`havora-identity user invite`).
-- **delete** (als letztes Modul): AD-Konto löschen, Sicherung entfernen.
-- Exit 75, wenn der DC nicht läuft (core lässt den Schritt offen, `--resume`).
+- **delete** (als letztes Modul): AD-Konto löschen, Sicherung entfernen. Vorübergehende Fehler wiederholt der Hook (3 Versuche, 10 s Abstand); meldet `samba-tool` einen Fehler, obwohl das Konto weg ist, gilt es als gelöscht (ab 0.42.1).
+- Exit 75, wenn der DC nicht läuft oder während der Phase wegfällt (core lässt den Schritt offen, `--resume` bzw. `--finish`). Fehlertexte stehen zusätzlich auf stderr und damit in der Zeile `FEHLER <phase> identity: …`.
 
 ## LDAPS-Zertifikat von der eigenen CA (ab 0.26.0)
 
