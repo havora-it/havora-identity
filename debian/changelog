@@ -1,3 +1,18 @@
+havora-identity (0.42.1) unstable; urgency=medium
+
+  * bin/offboard delete (havora user offboard --finish): vorübergehende
+    Fehler beim Löschen des AD-Kontos wiederholen (3 Versuche, 10 s
+    Abstand). Meldet samba-tool einen Fehler, obwohl das Konto weg ist,
+    gilt es als gelöscht. Ist der DC währenddessen nicht mehr erreichbar
+    (Container neu gestartet), Exit 75 statt Fehler: havora-core holt es
+    mit --finish nach. Anlass: E2E voll4, „FEHLER delete identity“ ohne
+    Text, auf derselben Version nicht wiederholbar.
+  * bin/offboard: Fehlertexte aller Phasen zusätzlich auf stderr, damit
+    havora user offboard sie in der Zeile „FEHLER <phase> identity: …“
+    zeigt (bisher nur als Schritt-Zeile).
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Mon, 09 Nov 2026 14:00:00 +0100
+
 havora-identity (0.42.0) unstable; urgency=medium
 
   * Einladungsablage (invite/invite_store.py) über havora.safefs aus

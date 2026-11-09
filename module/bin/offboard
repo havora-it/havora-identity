@@ -16,8 +16,14 @@ lock: AD-Konto sperren, Zufallspasswort (über stdin), alle Gruppen außer der
 undo: Konto freigeben, Gruppen zurück. Passwort, Tokens und zweiter Faktor
   kommen nicht zurück (havora-identity user invite).
 delete: AD-Konto löschen (zuletzt, nach allen Modulen), Sicherung entfernen.
+  Vorübergehende Fehler (DC beschäftigt oder neu gestartet, z. B. während
+  havora apply in derselben Phase) wiederholt der Hook (ATTEMPTS, PAUSE);
+  meldet samba-tool einen Fehler, obwohl das Konto weg ist, gilt es als
+  gelöscht.
 
-Ausgabe je Schritt eine JSON-Zeile, nie Inhalte. Exit 75: DC läuft nicht.
+Ausgabe je Schritt eine JSON-Zeile, nie Inhalte; Fehlertexte zusätzlich auf
+stderr (havora-core zeigt sie in der Zeile „FEHLER <phase> identity: …“).
+Exit 75: DC läuft nicht bzw. nicht mehr (havora-core holt es nach).
 """
 import base64
 import json
@@ -25,6 +31,7 @@ import os
 import secrets
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 EXEC = os.environ.get("HAVORA_SAMBA_EXEC", "/usr/sbin/havora-samba-exec")
@@ -34,6 +41,8 @@ SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 CONTAINER = "havora-identity-authelia"
 LATER = 75
 DISABLED = 2
+ATTEMPTS = 3
+PAUSE = 10  # Sekunden zwischen zwei Versuchen beim Löschen
 ATTRS = ["dn", "sAMAccountName", "whenCreated", "objectSid", "mail", "proxyAddresses", "displayName",
          "userAccountControl", "memberOf"]
 
@@ -78,6 +87,10 @@ def ldb(ldap_filter, attrs):
     if out.returncode != 0:
         raise RuntimeError(f"ldbsearch: {(out.stderr or '').strip()[:200]}")
     return parse_ldif(out.stdout)
+
+
+def pause(seconds):
+    time.sleep(seconds)
 
 
 def authelia(*args):
@@ -162,6 +175,12 @@ def step(out, name, result, detail="", count=None):
     emit(out, item)
 
 
+def fail(out, name, detail):
+    """Fehlschlag als Schritt und auf stderr (Detail der Zeile in havora user offboard)."""
+    step(out, name, "failed", detail)
+    print(detail, file=sys.stderr)
+
+
 def state_file(case):
     safe = "".join(c for c in case if c.isalnum() or c in ".-_")
     return STATE / f"{safe}.json"
@@ -177,9 +196,21 @@ def save_state(case, data):
     os.replace(tmp, path)
 
 
+def problem(run):
+    return " ".join((run.stderr or run.stdout or "").split())[:200]
+
+
 def check(run, what):
     if run.returncode != 0:
-        raise RuntimeError(f"{what}: {' '.join((run.stderr or run.stdout or '').split())[:200]}")
+        raise RuntimeError(f"{what}: {problem(run)}")
+
+
+def gone(name):
+    """True, wenn das Konto sicher nicht mehr im AD steht (DC erreichbar, Suche ohne Treffer)."""
+    try:
+        return running() and find(name) is None
+    except RuntimeError:
+        return False
 
 
 # --- Phasen -----------------------------------------------------------------------
@@ -280,7 +311,20 @@ def delete(data, out, dry_run):
     if dry_run:
         step(out, "konto-löschen", "planned")
         return 0
-    check(samba("samba-tool", "user", "delete", name), "löschen")
+    why = ""
+    for attempt in range(1, ATTEMPTS + 1):
+        run = samba("samba-tool", "user", "delete", name)
+        if run.returncode == 0 or gone(name):
+            break
+        why = problem(run)
+        if attempt < ATTEMPTS:
+            pause(PAUSE)
+    else:
+        if not running():
+            fail(out, "konto-löschen", f"Samba AD DC nicht mehr erreichbar ({why}), später erneut")
+            return LATER
+        fail(out, "konto-löschen", f"löschen nach {ATTEMPTS} Versuchen: {why}")
+        return 1
     state_file(case).unlink(missing_ok=True)
     step(out, "konto-löschen", "done")
     return 0
@@ -299,7 +343,12 @@ def main(phase, data, dry_run=False, out=sys.stdout):
             return 0
         return handler(data, out, dry_run)
     except RuntimeError as e:
-        step(out, phase, "failed", str(e))
+        # Schlägt ein Aufruf fehl, weil der DC inzwischen weg ist (Container
+        # neu gestartet), holt havora-core die Phase nach
+        if not running():
+            fail(out, phase, f"{e}; Samba AD DC läuft nicht mehr, später erneut")
+            return LATER
+        fail(out, phase, str(e))
         return 1
 
 

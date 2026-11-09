@@ -193,3 +193,77 @@ def test_dc_not_running(world, monkeypatch):
     monkeypatch.setattr(mod, "running", lambda: False)
     rc, _ = run(mod, "lock")
     assert rc == 75
+
+
+# --- delete bei vorübergehenden Fehlern (E2E voll4: --finish „FEHLER delete
+# identity“ ohne Text, in fünf Wiederholungen auf derselben VM nicht wieder
+# aufgetreten) ----------------------------------------------------------------------
+
+def fail_delete(ad, times, delete_anyway=False):
+    """samba-tool user delete scheitert die ersten <times> Male (rc 1)."""
+    real = ad.samba
+    left = [times]
+
+    def samba(*args, data=None):
+        if args[1:3] == ("user", "delete") and left[0] > 0:
+            left[0] -= 1
+            ad.calls.append(args)
+            if delete_anyway:
+                del ad.users[args[3]]
+            return subprocess.CompletedProcess(args, 1, "", "ERROR(ldb): uncaught exception - LDB_ERR_BUSY")
+        return real(*args, data=data)
+    return samba
+
+
+def test_delete_retries_transient_failure(world, monkeypatch):
+    mod, ad, _, _ = world
+    monkeypatch.setattr(mod, "samba", fail_delete(ad, 1))
+    monkeypatch.setattr(mod, "pause", lambda s: None)
+    rc, steps = run(mod, "delete")
+    assert rc == 0 and "ben.beispiel" not in ad.users
+    assert steps == [{"step": "konto-löschen", "result": "done"}]
+
+
+def test_delete_error_but_account_gone_is_done(world, monkeypatch):
+    mod, ad, _, _ = world
+    monkeypatch.setattr(mod, "samba", fail_delete(ad, 1, delete_anyway=True))
+    monkeypatch.setattr(mod, "pause", lambda s: None)
+    rc, steps = run(mod, "delete")
+    assert rc == 0 and steps == [{"step": "konto-löschen", "result": "done"}]
+    assert sum(c[1:3] == ("user", "delete") for c in ad.calls) == 1
+
+
+def test_delete_persistent_failure_names_cause(world, monkeypatch, capsys):
+    """Der Fehlertext gehört auf stderr: havora-core zeigt ihn in der Zeile „FEHLER delete identity: …“."""
+    mod, ad, _, _ = world
+    monkeypatch.setattr(mod, "samba", fail_delete(ad, 99))
+    monkeypatch.setattr(mod, "pause", lambda s: None)
+    rc, steps = run(mod, "delete")
+    assert rc == 1 and "ben.beispiel" in ad.users
+    assert steps[-1]["step"] == "konto-löschen" and steps[-1]["result"] == "failed"
+    assert "LDB_ERR_BUSY" in steps[-1]["detail"]
+    assert "LDB_ERR_BUSY" in capsys.readouterr().err
+    assert sum(c[1:3] == ("user", "delete") for c in ad.calls) == mod.ATTEMPTS
+
+
+def test_delete_dc_gone_mid_run_is_later(world, monkeypatch):
+    """DC während des Löschens weg (Neustart des Containers): Exit 75, --finish holt es nach."""
+    mod, ad, _, _ = world
+    monkeypatch.setattr(mod, "samba", fail_delete(ad, 99))
+    monkeypatch.setattr(mod, "pause", lambda s: None)
+    state = iter([True])
+    monkeypatch.setattr(mod, "running", lambda: next(state, False))
+    rc, steps = run(mod, "delete")
+    assert rc == mod.LATER and "ben.beispiel" in ad.users
+
+
+def test_ldb_error_with_dc_gone_is_later(world, monkeypatch):
+    mod, ad, _, _ = world
+    state = iter([True])
+    monkeypatch.setattr(mod, "running", lambda: next(state, False))
+
+    def broken(*a):
+        raise RuntimeError("ldbsearch: Error: container havora-identity-samba is not running")
+    monkeypatch.setattr(mod, "ldb", broken)
+    rc, _ = run(mod, "delete")
+    assert rc == mod.LATER
