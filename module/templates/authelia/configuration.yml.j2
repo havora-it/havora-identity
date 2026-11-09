@@ -6,6 +6,8 @@
 {% set base_dn = 'DC=' ~ realm.split('.') | join(',DC=') -%}
 {% set sso = hostname('sso') -%}
 {% macro client_policy(client) %}havora_{{ client.id | replace('-', '_') }}{% endmacro -%}
+{#- Name der eigenen Laufzeiten eines Clients (lifespans.custom) #}
+{% macro lifespan_name(client) %}havora_{{ client.id | replace('-', '_') }}{% endmacro -%}
 theme: auto
 # CA des DC (selbst signiert, von Samba erzeugt) für LDAPS
 certificates_directory: /etc/havora/certs
@@ -129,13 +131,24 @@ access_control:
 session:
   name: havora_session
   secret: {{ secret('authelia_session') | tojson }}
-  # identity.authelia.session (Standard wie Authelia: 5m, 1h, 30d). Jede
-  # Forward-Auth-Anfrage verlängert inactivity und expiration gleitend;
-  # remember_me gilt fest ab Anmeldung, ohne Inaktivitätsgrenze; -1 = aus
+  # identity.authelia.session (Standard ab 0.45.0: 1h, 1h, aus; Entscheidung
+  # 2026-11-10, freehold-docs betrieb/sitzungsdauer.md). Jede Forward-Auth-
+  # Anfrage verlängert inactivity und expiration gleitend; remember_me gilt
+  # fest ab Anmeldung, ohne Inaktivitätsgrenze; -1 = Feld ausgeblendet
 {%- set ses = authelia.session | default({}) %}
-  inactivity: {{ ses.inactivity | default('5m') }}
+  inactivity: {{ ses.inactivity | default('1h') }}
   expiration: {{ ses.expiration | default('1h') }}
-  remember_me: {{ -1 if ses.remember_me | default('30d') == 'off' else ses.remember_me | default('30d') }}
+  remember_me: {{ -1 if ses.remember_me | default('off') == 'off' else ses.remember_me | default('off') }}
+  # Sitzungen im gemeinsamen Valkey (ab 0.45.0) statt im Speicher: Ein
+  # Neustart bzw. Update von Authelia meldet niemanden mehr ab. Über den
+  # Unix-Socket von havora-valkey (ADR 0037, Gruppe hv-valkey-clients) mit
+  # eigenem ACL-Nutzer; Authelia schreibt fest unter authelia-session:
+  # (module.yaml valkey.prefix), nur diese Schlüssel darf der Nutzer
+{%- set kv = valkey() %}
+  redis:
+    host: {{ kv.socket | tojson }}
+    username: {{ kv.user | tojson }}
+    password: {{ kv.password | tojson }}
   cookies:
     - domain: {{ config.domain.primary }}
       authelia_url: https://{{ sso }}
@@ -250,6 +263,20 @@ identity_providers:
 {%- endif %}
 {%- endfor %}
 {%- endif %}
+{%- set custom = oidc_clients | selectattr('lifespans', 'defined') | rejectattr('lifespans', 'none') | list %}
+{%- if custom %}
+    # Laufzeiten je Client (oidc_clients[].lifespans, havora-core >= 0.100.0),
+    # z. B. Refresh-Token der Apps 90 Tage; jede Erneuerung setzt die
+    # Laufzeit neu (gleitend). Ohne Angabe die Vorgaben von Authelia
+    lifespans:
+      custom:
+{%- for client in custom %}
+        {{ lifespan_name(client) }}:
+{%- for key in ['access_token', 'authorize_code', 'id_token', 'refresh_token'] if client.lifespans[key] is defined %}
+          {{ key }}: {{ client.lifespans[key] }}
+{%- endfor %}
+{%- endfor %}
+{%- endif %}
     clients:
 {%- for client in oidc_clients %}
       # Modul {{ client.module }}
@@ -286,5 +313,8 @@ identity_providers:
         response_types: [code]
         grant_types: [authorization_code{% if 'offline_access' in client.scopes %}, refresh_token{% endif %}]
         token_endpoint_auth_method: {{ client.token_endpoint_auth_method }}
+{%- if client.lifespans is defined and client.lifespans %}
+        lifespan: {{ lifespan_name(client) }}
+{%- endif %}
 {%- endfor %}
 {%- endif %}
