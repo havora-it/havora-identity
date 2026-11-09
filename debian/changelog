@@ -1,3 +1,16 @@
+havora-identity (0.42.0) unstable; urgency=medium
+
+  * Einladungsablage (invite/invite_store.py) über havora.safefs aus
+    havora-core (>= 0.79.0): havora-identity user invite/revoke/status
+    läuft als root in /srv/hv/identity/invite (gehört hv-identity). Alle
+    Zugriffe relativ zum Verzeichnis-Deskriptor ohne Symlink-Folge,
+    Einladungen atomar mit Zufallsnamen (0600, fchown/fchmod), .lock mit
+    O_NOFOLLOW, invites/ immer 0700. Im Container (Helfer, nur
+    Standardbibliothek) ein gleichwertiger Ersatz ohne havora-core.
+    Verhalten und Unix-Socket des Einladungsdienstes unverändert.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Mon, 09 Nov 2026 03:00:00 +0100
+
 havora-identity (0.41.0) unstable; urgency=medium
 
   * hooks.offboard (bin/offboard) für havora user offboard (ADR 0034,

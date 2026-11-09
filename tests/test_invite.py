@@ -131,6 +131,97 @@ def test_store_missing_root(tmp_path):
         store_mod.Store(tmp_path / "fehlt").create("anna", "w", 3600)
 
 
+
+# --- Ablage: Symlinks und Rechte (havora.safefs bzw. Ersatz im Container) -------
+
+def fs_variants():
+    core = os.environ.get("HAVORA_CORE_LIB")
+    if core and core not in sys.path:
+        sys.path.insert(1, core)
+    variants = [pytest.param(store_mod._LocalFs, id="container")]
+    try:
+        from havora import safefs
+        variants.append(pytest.param(safefs, id="safefs"))
+    except ImportError:
+        pass
+    return variants
+
+
+@pytest.fixture(params=fs_variants())
+def fs_store(request, tmp_path):
+    root = tmp_path / "invite"
+    root.mkdir(mode=0o700)
+    return store_mod.Store(root, fs=request.param)
+
+
+def test_default_fs_prefers_safefs():
+    fs = store_mod.default_fs()
+    assert fs is store_mod._LocalFs or fs.__name__ == "havora.safefs"
+
+
+def test_store_modes(fs_store):
+    token, _ = fs_store.create("anna", "w", 3600, now=NOW)
+    path = fs_store._path(store_mod.token_hash(token))
+    assert oct(fs_store.dir.stat().st_mode & 0o777) == "0o700"
+    assert oct(path.stat().st_mode & 0o777) == "0o600"
+    assert oct((fs_store.root / ".lock").stat().st_mode & 0o777) == "0o600"
+    # keine Reste temporärer Dateien
+    assert [p.name for p in fs_store.dir.iterdir()] == [path.name]
+    assert fs_store.check(token, now=NOW)[0] == store_mod.token_hash(token)
+
+
+def test_store_invites_symlink_not_followed(fs_store, tmp_path):
+    target = tmp_path / "ziel"
+    target.mkdir()
+    fs_store.dir.symlink_to(target)
+    with pytest.raises((OSError, store_mod.InviteError)):
+        fs_store.create("anna", "w", 3600, now=NOW)
+    assert list(target.iterdir()) == []
+
+
+def test_store_lock_symlink_not_followed(fs_store, tmp_path):
+    target = tmp_path / "opfer"
+    target.write_text("bleibt")
+    (fs_store.root / ".lock").symlink_to(target)
+    with pytest.raises((OSError, store_mod.InviteError)):
+        fs_store.create("anna", "w", 3600, now=NOW)
+    assert target.read_text() == "bleibt"
+
+
+def test_store_record_symlink_replaced_not_followed(fs_store, tmp_path):
+    token, _ = fs_store.create("anna", "w", 3600, now=NOW)
+    digest = store_mod.token_hash(token)
+    path = fs_store._path(digest)
+    target = tmp_path / "opfer.json"
+    target.write_text(path.read_text())
+    path.unlink()
+    path.symlink_to(target)
+    before = target.read_text()
+    # Lesen folgt dem Symlink nicht (havora.safefs nur in Verzeichnissen, die
+    # dem Aufrufer gehören und nicht für andere beschreibbar sind – wie hier)
+    if fs_store.fs is store_mod._LocalFs:
+        assert fs_store.load(digest) is None
+        assert fs_store.check(token, now=NOW) == (None, "unbekannt")
+    # Schreiben ersetzt den Symlink, statt das Ziel zu überschreiben
+    fs_store._write(digest, {"user": "anna", "expires_at": "2026-11-02T12:00:00Z", "created_at": "x"})
+    assert not path.is_symlink() and target.read_text() == before
+
+
+def test_store_root_symlink_rejected_with_safefs(tmp_path):
+    variants = [v.values[0] for v in fs_variants() if v.id == "safefs"]
+    if not variants:
+        pytest.skip("havora.safefs nicht verfügbar (HAVORA_CORE_LIB)")
+    real = tmp_path / "echt"
+    real.mkdir(mode=0o700)
+    os.chmod(tmp_path, 0o777)  # Verzeichnis für andere beschreibbar: Symlink darin nicht vertrauenswürdig
+    try:
+        (tmp_path / "invite").symlink_to(real)
+        with pytest.raises(store_mod.InviteError):
+            store_mod.Store(tmp_path / "invite", fs=variants[0]).create("anna", "w", 3600, now=NOW)
+        assert list(real.iterdir()) == []
+    finally:
+        os.chmod(tmp_path, 0o700)
+
 # --- Willkommensseite ----------------------------------------------------------
 
 def account(name, rid=1105, groups=(), uac=512, sids=(), when="20261101100000.0Z"):
