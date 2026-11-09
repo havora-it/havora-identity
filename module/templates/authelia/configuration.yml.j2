@@ -129,6 +129,13 @@ access_control:
 session:
   name: havora_session
   secret: {{ secret('authelia_session') | tojson }}
+  # identity.authelia.session (Standard wie Authelia: 5m, 1h, 30d). Jede
+  # Forward-Auth-Anfrage verlängert inactivity und expiration gleitend;
+  # remember_me gilt fest ab Anmeldung, ohne Inaktivitätsgrenze; -1 = aus
+{%- set ses = authelia.session | default({}) %}
+  inactivity: {{ ses.inactivity | default('5m') }}
+  expiration: {{ ses.expiration | default('1h') }}
+  remember_me: {{ -1 if ses.remember_me | default('30d') == 'off' else ses.remember_me | default('30d') }}
   cookies:
     - domain: {{ config.domain.primary }}
       authelia_url: https://{{ sso }}

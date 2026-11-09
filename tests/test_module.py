@@ -255,6 +255,23 @@ def test_authelia_config():
     assert c["server"]["endpoints"]["authz"]["forward-auth"]["implementation"] == "ForwardAuth"
 
 
+def test_authelia_session_defaults_and_override():
+    """Sitzungswerte ausdrücklich (Standard wie Authelia 4.39), aus identity.authelia.session übersteuerbar."""
+    c = authelia()
+    assert (c["session"]["inactivity"], c["session"]["expiration"], c["session"]["remember_me"]) == ("5m", "1h", "30d")
+    props = SCHEMA["properties"]["identity"]["properties"]["authelia"]["properties"]["session"]["properties"]
+    assert {k: v["default"] for k, v in props.items()} == {"inactivity": "5m", "expiration": "1h", "remember_me": "30d"}
+    config = copy.deepcopy(CONFIG)
+    config["identity"]["authelia"]["session"] = {"inactivity": "1h", "expiration": "8h", "remember_me": "off"}
+    c = authelia(config)
+    assert (c["session"]["inactivity"], c["session"]["expiration"], c["session"]["remember_me"]) == ("1h", "8h", -1)
+    import jsonschema
+    sub = SCHEMA["properties"]["identity"]["properties"]["authelia"]["properties"]["session"]
+    for bad in ({"inactivity": "0m"}, {"inactivity": "5"}, {"remember_me": "-1"}, {"idle": "5m"}):
+        with pytest.raises(jsonschema.ValidationError):
+            jsonschema.validate(bad, sub)
+
+
 def test_password_reset_and_change():
     """Passwort vergessen (Link per Mail) und ändern für normale Nutzer (Entscheidung 2026-11-01)."""
     c = authelia()

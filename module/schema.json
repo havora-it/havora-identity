@@ -64,6 +64,38 @@
                 "debug"
               ],
               "default": "info"
+            },
+            "session": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Sitzung im Portal (gilt für alle Dienste mit Forward-Auth und für OIDC-Anmeldungen). Standard = Werte von Authelia; Änderungen betreffen die Sicherheit aller Dienste (freehold-docs betrieb/sitzungsdauer.md). Dauer: Zahl mit s, m, h, d oder w.",
+              "properties": {
+                "inactivity": {
+                  "type": "string",
+                  "pattern": "^[1-9][0-9]*(s|m|h|d|w)$",
+                  "default": "5m",
+                  "description": "Ohne Anfrage an einen Dienst mit Forward-Auth endet die Sitzung nach dieser Zeit (jede Anfrage verlängert; gilt nicht bei „Angemeldet bleiben“)"
+                },
+                "expiration": {
+                  "type": "string",
+                  "pattern": "^[1-9][0-9]*(s|m|h|d|w)$",
+                  "default": "1h",
+                  "description": "Laufzeit der Sitzung, gleitend ab der letzten Anfrage (nicht ab der Anmeldung)"
+                },
+                "remember_me": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "pattern": "^[1-9][0-9]*(s|m|h|d|w)$"
+                    },
+                    {
+                      "const": "off"
+                    }
+                  ],
+                  "default": "30d",
+                  "description": "Laufzeit bei „Angemeldet bleiben“ (fest ab Anmeldung, ohne Inaktivitätsgrenze); off blendet das Feld aus"
+                }
+              }
             }
           }
         },
