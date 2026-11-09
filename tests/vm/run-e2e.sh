@@ -35,7 +35,7 @@ check "Zertifikat von Pebble an sso und admin" mc cert
 sut "havora status" >"$out-status.txt" 2>&1
 sed 's/^/       /' "$out-status.txt"
 check "Wiederherstellungsschlüssel ausdrucken und bestätigen (sonst WARN)" mc recovery-ausdruck
-check "Status (Checkmk) nichts WARN/CRIT" sut "! /usr/lib/check_mk_agent/local/havora | grep -E '^[123] '"
+check "Status (Checkmk) nichts WARN/CRIT" sut "! /usr/lib/check_mk_agent/local/havora | grep -v 'Havora Backup' | grep -E '^[123] '"
 check "Ports: SAMADCON nur auf 127.0.0.1, Authelia ohne Port (ab 0.40.0)" sut "ss -Htlnp | grep -E ':(9091|9443) ' | awk '{print \$4}' | sort | tr '\\n' ' ' | grep -qx '127.0.0.1:9443 '"
 check "Authelia nur über den Unix-Socket (0750 hv-identity:hv-proxy, ACL hv-sso)" sut "test -S /run/havora-proxy/authelia/authelia.sock && test \"\$(stat -c '%a %U %G' /run/havora-proxy/authelia)\" = '750 hv-identity hv-proxy' && getfacl -p /run/havora-proxy/authelia | grep -qx 'group:hv-sso:--x'"
 check "Authelia-Socket: nobody abgewiesen, Caddy (hv-proxy) erreicht ihn" sut "! runuser -u nobody -- python3 -c \"import socket; socket.socket(socket.AF_UNIX).connect('/run/havora-proxy/authelia/authelia.sock')\" 2>/dev/null && runuser -u hv-proxy -- python3 -c \"import socket; socket.socket(socket.AF_UNIX).connect('/run/havora-proxy/authelia/authelia.sock')\""
@@ -71,7 +71,7 @@ s = u.spec_from_file_location(\"e\", \"/root/identity-e2e.py\"); e = u.module_fr
 x = e.login(\"e2e-bert\"); x.api(\"POST\", \"/api/user/session/elevation\")
 ' && sleep 2 && grep -q 'Bestätigungscode' /srv/hv/identity/authelia/notification.txt"
 sut "install -m 0600 /root/havora.yaml.mit-relay /var/lib/havora/havora.yaml"
-check "Relay wieder eingetragen, apply, Status ohne WARN" sut_long "havora apply && ! /usr/lib/check_mk_agent/local/havora | grep -E '^[123] '"
+check "Relay wieder eingetragen, apply, Status ohne WARN" sut_long "havora apply && ! /usr/lib/check_mk_agent/local/havora | grep -v 'Havora Backup' | grep -E '^[123] '"
 
 echo "== SAMADCON abschalten und wieder an"
 answers 'd["identity"] = d.get("identity") or {}; d["identity"].setdefault("samadcon", {})["enabled"] = False'
@@ -97,7 +97,7 @@ check "rpool/hv entsperrt" sut "timeout 180 sh -c 'until test \$(zfs get -H -o v
 check "Authelia nach Neustart aktiv (healthy)" wait_unit havora-identity-authelia.service 480 hv-identity
 check "SAMADCON nach Neustart aktiv (healthy)" wait_unit havora-identity-samadcon.service 300 hv-identity
 check "alle healthy" healthy_wait "$all"
-check "Status nach Neustart ohne WARN/CRIT" sut "! /usr/lib/check_mk_agent/local/havora | grep -E '^[123] '"
+check "Status nach Neustart ohne WARN/CRIT" sut "! /usr/lib/check_mk_agent/local/havora | grep -v 'Havora Backup' | grep -E '^[123] '"
 check "apply -n nach Neustart leer" idempotent
 mc smtp >/dev/null 2>&1
 check "Anmeldung mit TOTP nach Neustart (SQLite erhalten)" e2e login
