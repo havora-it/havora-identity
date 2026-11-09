@@ -676,6 +676,19 @@ def test_firewall_dnat_to_service_ip():
     assert "public" not in nft
 
 
+def test_firewall_samadcon_only_proxy():
+    """SAMADCON glaubt Remote-User von der Dienst-Adresse; pasta setzt sie für jede Verbindung auf
+    127.0.0.1:9443 des Hosts. Ohne Regel könnte jeder lokale Prozess (auch Container anderer Module
+    über 169.254.1.3) Authelia und 2FA umgehen (ADR 0037, Muster havora-archive): nur hv-proxy und root."""
+    nft = render("identity.nft.j2")
+    rule = 'add rule inet host output oifname "lo" tcp dport 9443 ct state new ' \
+        'meta skuid != { "hv-proxy", "root" } counter reject with tcp reset'
+    assert rule in nft.splitlines()
+    off = copy.deepcopy(CONFIG)
+    off["identity"]["samadcon"]["enabled"] = False
+    assert "9443" not in render("identity.nft.j2", off)
+
+
 def test_firewall_only_internal_interfaces():
     """access.internal_interfaces: Samba nur über diese Karten (und wg0), nicht über interne Netze."""
     config = copy.deepcopy(CONFIG)

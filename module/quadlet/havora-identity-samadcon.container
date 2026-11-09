@@ -25,7 +25,8 @@ Environment=SAMADCON_PUBLIC_HTTPS_PORT=443
 # das in den Pod mit der Dienst-Adresse als Absender weiter (-a im Pod),
 # nicht mit 127.0.0.1. Nur diese Adresse gilt als Proxy (X-Forwarded-For,
 # Remote-User); Container im Pod, die 127.0.0.1:8443 direkt ansprechen,
-# zählen nicht dazu
+# zählen nicht dazu. Weil pasta jede Verbindung so weiterreicht, lässt die
+# Host-Firewall 127.0.0.1:9443 nur für hv-proxy und root zu (identity.nft.j2)
 Environment=SAMADCON_TRUSTED_PROXIES={{ facts.service_ip }}
 # Benutzer bei Authelia (forward_auth in havora-proxy, Remote-User): steht
 # als idp_user im Audit-Log und in der Kopfzeile. SAMADCON glaubt den
