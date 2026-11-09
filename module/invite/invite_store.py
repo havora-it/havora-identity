@@ -22,6 +22,7 @@ import json
 import os
 import re
 import secrets
+import stat
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -90,36 +91,152 @@ def state(record, now=None):
     return OPEN
 
 
-class Store:
-    """Ablage unter <root>/invites; root gehört dem Dienstnutzer (im Container: root)."""
+class _LocalDir:
+    """Ersatz für havora.safefs.Dir im Container (nur Standardbibliothek).
 
-    def __init__(self, root):
+    Dort ist root der Dienstnutzer selbst, es gibt keine Rechteausweitung;
+    trotzdem relativ zum Verzeichnis-Deskriptor, ohne Symlink-Folge am
+    letzten Namen und atomar mit Zufallsnamen.
+    """
+    _DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+    def __init__(self, fd, path):
+        self.fd, self.path = fd, Path(path)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        os.close(self.fd)
+
+    @staticmethod
+    def _name(name):
+        if "/" in name or name in ("", ".", ".."):
+            raise OSError(f"ungültiger Name {name!r}")
+        return name
+
+    def read(self, name):
+        fd = os.open(self._name(name), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=self.fd)
+        with os.fdopen(fd, "rb") as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                raise OSError(f"{self.path / name}: keine reguläre Datei")
+            return f.read()
+
+    def write(self, name, data, mode, uid=-1, gid=-1):
+        tmp = f".{self._name(name)}.{secrets.token_hex(6)}.havora-tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=self.fd)
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+                f.flush()
+                if uid != -1 or gid != -1:
+                    os.fchown(f.fileno(), uid, gid)
+                os.fchmod(f.fileno(), mode)
+                os.fsync(f.fileno())
+            os.rename(tmp, name, src_dir_fd=self.fd, dst_dir_fd=self.fd)
+        except BaseException:
+            os.unlink(tmp, dir_fd=self.fd)
+            raise
+
+    def mkdir(self, name, mode, uid=-1, gid=-1):
+        try:
+            os.mkdir(self._name(name), 0o700, dir_fd=self.fd)
+        except FileExistsError:
+            pass
+        with self.opendir(name) as d:
+            if uid != -1 or gid != -1:
+                os.fchown(d.fd, uid, gid)
+            os.fchmod(d.fd, mode)
+
+    def opendir(self, name):
+        return _LocalDir(os.open(self._name(name), self._DIR, dir_fd=self.fd), self.path / name)
+
+    def unlink(self, name, missing_ok=False):
+        try:
+            os.unlink(self._name(name), dir_fd=self.fd)
+        except FileNotFoundError:
+            if not missing_ok:
+                raise
+
+
+class _LocalFs:
+    """Teilmenge von havora.safefs (opendir, SafeFsError) für den Container."""
+    SafeFsError = OSError
+
+    @staticmethod
+    def opendir(path):
+        return _LocalDir(os.open(str(path), _LocalDir._DIR), path)
+
+
+def default_fs():
+    """havora.safefs aus havora-core (>= 0.79.0), sonst (Container) der Ersatz."""
+    try:
+        from havora import safefs
+    except ImportError:
+        return _LocalFs
+    return safefs
+
+
+class Store:
+    """Ablage unter <root>/invites; root gehört dem Dienstnutzer (im Container: root).
+
+    root (Host: /srv/hv/identity/invite) gehört hv-identity, der dort jeden
+    Eintrag durch einen Symlink ersetzen kann. Deshalb alle Zugriffe über
+    havora.safefs bzw. relativ zum Verzeichnis-Deskriptor ohne Symlink-Folge:
+    atomar mit Zufallsnamen, Eigentümer und Rechte per fchown/fchmod.
+    """
+
+    def __init__(self, root, fs=None):
         self.root = Path(root)
         self.dir = self.root / "invites"
+        self.fs = fs or default_fs()
+
+    @contextmanager
+    def _open(self, sub=None, create=False):
+        """Deskriptor von root bzw. root/<sub>; SafeFsError wird zu InviteError."""
+        try:
+            with self.fs.opendir(str(self.root)) as root:
+                if sub is None:
+                    yield root
+                    return
+                if create:
+                    root.mkdir(sub, 0o700, *self._owner(root))
+                with root.opendir(sub) as d:
+                    yield d
+        except self.fs.SafeFsError as e:
+            if isinstance(e, OSError):
+                raise
+            raise InviteError(f"Ablage {self.root}: {e}") from None
+
+    @staticmethod
+    def _owner(d):
+        """(uid, gid) von root zum Übernehmen, nur als root – sonst (-1, -1)."""
+        st = os.fstat(d.fd)
+        return (st.st_uid, st.st_gid) if os.geteuid() == 0 else (-1, -1)
 
     def ensure(self):
         """Verzeichnis anlegen (0700, Besitzer wie root)."""
         if not self.root.is_dir():
             raise InviteError(f"{self.root} fehlt (havora apply ausgeführt, Einladungen eingeschaltet?)")
-        self.dir.mkdir(mode=0o700, exist_ok=True)
-        self._own(self.dir)
-
-    def _own(self, path):
-        st = self.root.stat()
-        if os.geteuid() == 0 and (path.stat().st_uid, path.stat().st_gid) != (st.st_uid, st.st_gid):
-            os.chown(path, st.st_uid, st.st_gid)
+        with self._open("invites", create=True):
+            pass
 
     @contextmanager
     def locked(self):
         self.ensure()
-        lock = self.root / ".lock"
-        fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
-        try:
-            self._own(lock)
-            fcntl.flock(fd, fcntl.LOCK_EX)
-            yield
-        finally:
-            os.close(fd)
+        with self._open() as root:
+            fd = os.open(".lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=root.fd)
+            try:
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode):
+                    raise InviteError(f"{self.root}/.lock: keine reguläre Datei")
+                uid, gid = self._owner(root)
+                if uid != -1 and (st.st_uid, st.st_gid) != (uid, gid):
+                    os.fchown(fd, uid, gid)
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                yield
+            finally:
+                os.close(fd)
 
     def _path(self, digest):
         if not HASH_RE.fullmatch(digest):
@@ -127,18 +244,19 @@ class Store:
         return self.dir / f"{digest}.json"
 
     def _write(self, digest, record):
-        path = self._path(digest)
-        tmp = path.with_name(f".{digest}.neu")
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as f:
-            f.write(json.dumps(record, indent=1, sort_keys=True) + "\n")
-        self._own(tmp)
-        os.replace(tmp, path)
+        name = self._path(digest).name
+        data = (json.dumps(record, indent=1, sort_keys=True) + "\n").encode()
+        with self._open() as root:
+            uid, gid = self._owner(root)
+        with self._open("invites") as d:
+            d.write(name, data, 0o600, uid, gid)
 
     def load(self, digest):
         try:
-            return json.loads(self._path(digest).read_text())
-        except (OSError, ValueError, InviteError):
+            name = self._path(digest).name
+            with self._open("invites") as d:
+                return json.loads(d.read(name))
+        except (OSError, ValueError, InviteError, self.fs.SafeFsError):
             return None
 
     def records(self):
@@ -146,12 +264,16 @@ class Store:
         if not self.dir.is_dir():
             return []
         found = []
-        for path in self.dir.glob("*.json"):
-            try:
-                record = json.loads(path.read_text())
-            except (OSError, ValueError):
-                continue
-            found.append((path.stem, record))
+        with self._open("invites") as d:
+            for name in os.listdir(d.fd):
+                digest = name[:-5]
+                if not name.endswith(".json") or not HASH_RE.fullmatch(digest):
+                    continue
+                try:
+                    record = json.loads(d.read(name))
+                except (OSError, ValueError, self.fs.SafeFsError):
+                    continue
+                found.append((digest, record))
         # Gleiche Sekunde (neue Einladung widerruft die alte): die widerrufene zuerst
         return sorted(found, key=lambda item: (item[1].get("created_at", ""), item[1].get("revoked_at") is None))
 
@@ -236,6 +358,7 @@ class Store:
                     continue
                 when = record.get("used_at") or record.get("revoked_at") or record["expires_at"]
                 if parse_time(when) < limit:
-                    self._path(digest).unlink(missing_ok=True)
+                    with self._open("invites") as d:
+                        d.unlink(self._path(digest).name, missing_ok=True)
                     count += 1
         return count

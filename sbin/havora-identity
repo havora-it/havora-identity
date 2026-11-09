@@ -782,6 +782,7 @@ def invite_lib():
     """invite/invite_store.py des Moduls."""
     if INVITE not in sys.path:
         sys.path.insert(0, INVITE)
+    safefs()  # havora-core auf sys.path: Store nutzt havora.safefs (root in Verzeichnis von hv-identity)
     import invite_store
     return invite_store
 
