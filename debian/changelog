@@ -1,3 +1,13 @@
+havora-identity (0.44.0) unstable; urgency=medium
+
+  * Authelia: Sitzungswerte ausdrücklich gesetzt und in der Antwortdatei
+    einstellbar (identity.authelia.session: inactivity, expiration,
+    remember_me; off blendet „Angemeldet bleiben“ aus). Standard
+    unverändert wie Authelia 4.39 (5m, 1h, 30d); die Entscheidung über
+    die Werte steht in freehold-docs betrieb/sitzungsdauer.md.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Mon, 09 Nov 2026 23:00:00 +0100
+
 havora-identity (0.43.0) unstable; urgency=medium
 
   * SAMADCON: 127.0.0.1:9443 nur noch für hv-proxy (Caddy) und root
