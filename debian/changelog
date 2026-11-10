@@ -1,3 +1,14 @@
+havora-identity (0.46.0) unstable; urgency=medium
+
+  * Authelia: PKCE je OIDC-Client abschaltbar (require_pkce aus
+    havora-core >= 0.126.0). Ein Client mit require_pkce: false bekommt
+    require_pkce: false; global steht dann enforce_pkce:
+    public_clients_only, alle übrigen Clients verlangen PKCE (S256) wie
+    bisher einzeln. Ohne solchen Client bleibt enforce_pkce: always.
+    Ältere havora-core liefern das Feld nicht: alles bleibt wie bisher.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Wed, 11 Nov 2026 09:00:00 +0100
+
 havora-identity (0.45.0) unstable; urgency=medium
 
   * Anmeldung: Ohne Arbeit in den Diensten endet die Sitzung jetzt nach
