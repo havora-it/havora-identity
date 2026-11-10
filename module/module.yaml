@@ -40,8 +40,10 @@ groups: [hv-valkey-clients]
 hostnames: []
 # Erreichbarkeit der Dienste (ADR 0042, havora-core >= 0.120.0)
 exposure:
-  # Authelia: öffentlich genau dann, wenn ein öffentlicher Dienst die
-  # Anmeldung braucht (needs identity.sso), mit meet immer (F6)
+  # Authelia: öffentlich, wenn ein öffentlicher Dienst die Anmeldung braucht
+  # (needs identity.sso, mit meet immer, F6) oder von Hand mit havora
+  # exposure set identity.sso public (havora-core >= 0.128.0, Anmeldung für
+  # Gäste). Nie automatisch über die Startseite (Entscheidung 2026-11-10)
   - id: sso
     class: follows
     hostnames: [sso]
