@@ -53,6 +53,7 @@ check "Erste Anmeldung: Passwort, Code per Mail, TOTP einrichten, Anmeldung mit 
 check "TOTP für e2e-bert" e2e totp-bert
 check "Forward-Auth (admin): ohne Anmeldung, mit 2FA, nur Passwort" e2e forward-auth
 check "Forward-Auth: Nicht-Admin an admin abgewiesen, an anderer Adresse zugelassen" e2e forward-auth-deny
+check "Sitzungen in Valkey (Socket, Gruppe), überstehen Neustart von Authelia; 1h, kein Angemeldet bleiben" e2e session-valkey
 check "OIDC: Code-Flow mit PKCE, Token, userinfo" e2e oidc
 
 echo "== SAMADCON"

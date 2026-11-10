@@ -118,6 +118,9 @@ def env(directory, config, clients, accounts=ACCOUNTS):
                      secret=lambda name: f"geheim-{name}", oidc_clients=clients, ldap_accounts=accounts,
                      smtp=smtp_helper(config, "identity"), smtp_local=lambda: "mail" in config,
                      reserved=RESERVED, reserved_accounts=RESERVED_ACCOUNTS, ldap_user_filter=ldap_user_filter,
+                     valkey=lambda: {"user": "identity", "password": "geheim-valkey_identity",
+                                     "prefix": "authelia-session:", "socket": "/run/havora-valkey/valkey.sock",
+                                     "socket_dir": "/run/havora-valkey", "group": "hv-valkey-clients"},
                      # visibility() aus havora-core 0.109.0 (ADR 0042): _public nennt öffentliche Namen
                      visibility=lambda label: "public" if label in config.get("_public", ()) else "internal")
     return e
@@ -258,20 +261,47 @@ def test_authelia_config():
 
 
 def test_authelia_session_defaults_and_override():
-    """Sitzungswerte ausdrücklich (Standard wie Authelia 4.39), aus identity.authelia.session übersteuerbar."""
+    """Sitzungswerte ab 0.45.0: 1h Inaktivität, 1h Ablauf, „Angemeldet bleiben“ aus; übersteuerbar."""
     c = authelia()
-    assert (c["session"]["inactivity"], c["session"]["expiration"], c["session"]["remember_me"]) == ("5m", "1h", "30d")
+    assert (c["session"]["inactivity"], c["session"]["expiration"], c["session"]["remember_me"]) == ("1h", "1h", -1)
     props = SCHEMA["properties"]["identity"]["properties"]["authelia"]["properties"]["session"]["properties"]
-    assert {k: v["default"] for k, v in props.items()} == {"inactivity": "5m", "expiration": "1h", "remember_me": "30d"}
+    assert {k: v["default"] for k, v in props.items()} == {"inactivity": "1h", "expiration": "1h", "remember_me": "off"}
+    # Wer einen Wert gesetzt hat, behält ihn
     config = copy.deepcopy(CONFIG)
-    config["identity"]["authelia"]["session"] = {"inactivity": "1h", "expiration": "8h", "remember_me": "off"}
+    config["identity"]["authelia"]["session"] = {"inactivity": "5m", "remember_me": "30d"}
     c = authelia(config)
-    assert (c["session"]["inactivity"], c["session"]["expiration"], c["session"]["remember_me"]) == ("1h", "8h", -1)
+    assert (c["session"]["inactivity"], c["session"]["expiration"], c["session"]["remember_me"]) == ("5m", "1h", "30d")
     import jsonschema
     sub = SCHEMA["properties"]["identity"]["properties"]["authelia"]["properties"]["session"]
     for bad in ({"inactivity": "0m"}, {"inactivity": "5"}, {"remember_me": "-1"}, {"idle": "5m"}):
         with pytest.raises(jsonschema.ValidationError):
             jsonschema.validate(bad, sub)
+
+
+def test_authelia_sessions_in_valkey():
+    """Sitzungen im gemeinsamen Valkey über dessen Unix-Socket (ADR 0037), eigener ACL-Nutzer mit Passwort."""
+    redis = authelia()["session"]["redis"]
+    assert redis == {"host": "/run/havora-valkey/valkey.sock", "username": "identity",
+                     "password": "geheim-valkey_identity"}
+    assert "port" not in redis  # Port 0: Authelia nimmt einen absoluten Pfad als Unix-Socket
+    assert "valkey" in META["requires"] and META["valkey"] == {"prefix": "authelia-session:"}
+    assert "hv-valkey-clients" in META["groups"]
+    unit = render("havora-identity-authelia.container", quadlet=True)
+    assert "Volume=/run/havora-valkey:/run/havora-valkey:ro" in unit
+    assert "PodmanArgs=--group-add=keep-groups" in unit
+
+
+def test_oidc_lifespans_per_client():
+    """oidc_clients[].lifespans (havora-core >= 0.121.0): eigene Laufzeiten je Client, sonst Vorgaben."""
+    clients = [dict(CLIENTS[0], id="opencloud-desktop", lifespans={"refresh_token": "90d"}),
+               dict(CLIENTS[0], id="opencloud-web", lifespans=None)]
+    c = authelia(clients=clients)
+    oidc = c["identity_providers"]["oidc"]
+    assert oidc["lifespans"] == {"custom": {"havora_opencloud_desktop": {"refresh_token": "90d"}}}
+    by_id = {x["client_id"]: x for x in oidc["clients"]}
+    assert by_id["opencloud-desktop"]["lifespan"] == "havora_opencloud_desktop"
+    assert "lifespan" not in by_id["opencloud-web"]
+    assert "lifespans" not in authelia()["identity_providers"]["oidc"]
 
 
 def test_password_reset_and_change():
