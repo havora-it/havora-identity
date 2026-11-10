@@ -27,7 +27,7 @@ datasets:
 # die Prüfung der Route bei einem gemeinsamen Update
 requires: [host, proxy, valkey]
 # Sitzungen von Authelia im gemeinsamen Valkey (ab 0.45.0, havora-core >=
-# 0.107.0): ACL-Nutzer identity, Authelia schreibt fest unter
+# 0.113.0): ACL-Nutzer identity, Authelia schreibt fest unter
 # authelia-session:; Zugang über den Unix-Socket /run/havora-valkey
 # (Gruppe hv-valkey-clients, legt havora-valkey an)
 valkey:
