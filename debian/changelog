@@ -1,3 +1,22 @@
+havora-identity (0.45.0) unstable; urgency=medium
+
+  * Anmeldung: Ohne Arbeit in den Diensten endet die Sitzung jetzt nach
+    1 Stunde statt nach 5 Minuten; „Angemeldet bleiben“ ist ausgeblendet
+    (vorher 30d ohne Inaktivitätsgrenze). Entscheidung 2026-11-10.
+    Antwortdateien ohne eigene Werte unter identity.authelia.session
+    bekommen die neuen Standards, gesetzte Werte bleiben.
+  * Authelia-Sitzungen liegen im gemeinsamen Valkey (havora-valkey >=
+    0.3.0) über dessen Unix-Socket (ADR 0037, Gruppe hv-valkey-clients)
+    mit eigenem ACL-Nutzer (nur authelia-session:*). Ein Neustart oder
+    Update von Authelia meldet niemanden mehr ab.
+  * OIDC: Laufzeiten je Client aus oidc_clients[].lifespans der Module
+    (havora-core >= 0.121.0), z. B. Refresh-Token der OpenCloud-Apps
+    90d (gleitend).
+  * E2E: Schritt session-valkey (Socket, Gruppe, Schlüssel in Valkey,
+    Sitzung übersteht Neustart von Authelia, Standardwerte).
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Tue, 10 Nov 2026 12:00:00 +0100
+
 havora-identity (0.44.0) unstable; urgency=medium
 
   * Authelia: Sitzungswerte ausdrücklich gesetzt und in der Antwortdatei

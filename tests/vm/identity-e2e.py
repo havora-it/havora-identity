@@ -306,6 +306,83 @@ def step_forward_auth():
     print(f"OK Forward-Auth nur mit Passwort: HTTP {status} (2FA Pflicht)")
 
 
+def valkey_scan(path, user, password, pattern):
+    """SCAN über den Unix-Socket von Valkey (RESP, ohne valkey-cli auf dem Host): Liste der Schlüssel."""
+    def cmd(*args):
+        return b"*%d\r\n" % len(args) + b"".join(b"$%d\r\n%s\r\n" % (len(a), a) for a in (x.encode() for x in args))
+
+    def line(f):
+        return f.readline().rstrip(b"\r\n")
+
+    def value(f):
+        head = line(f)
+        kind, rest = head[:1], head[1:]
+        if kind == b"-":
+            fail(f"Valkey: {rest.decode()}")
+        if kind in (b"+", b":"):
+            return rest.decode()
+        if kind == b"$":
+            n = int(rest)
+            return None if n < 0 else f.read(n + 2)[:-2].decode()
+        if kind == b"*":
+            return [value(f) for _ in range(int(rest))]
+        fail(f"Valkey: unerwartete Antwort {head[:40]!r}")
+
+    with socket.socket(socket.AF_UNIX) as s:
+        s.settimeout(10)
+        s.connect(path)
+        f = s.makefile("rb")
+        s.sendall(cmd("AUTH", user, password))
+        value(f)
+        keys, cursor = [], "0"
+        while True:
+            s.sendall(cmd("SCAN", cursor, "MATCH", pattern, "COUNT", "1000"))
+            cursor, batch = value(f)
+            keys += batch
+            if cursor == "0":
+                return keys
+
+
+def step_session_valkey(user="e2e-anna"):
+    """Sitzungen in Valkey (ab 0.45.0): Socket mit Gruppe, Schlüssel authelia-session:*, Sitzung übersteht den
+    Neustart von Authelia; Standards 1h/1h, „Angemeldet bleiben“ aus."""
+    import subprocess
+    d = domain()
+    host = f"start.{d}"  # Regel two_factor für alle Nutzer
+    st = subprocess.run(["stat", "-c", "%a %U %G", "/run/havora-valkey"], capture_output=True, text=True).stdout.split()
+    if st != ["750", "hv-valkey", "hv-valkey-clients"]:
+        fail(f"/run/havora-valkey: {st}, erwartet 750 hv-valkey hv-valkey-clients")
+    if subprocess.run(["id", "-nG", "hv-identity"], capture_output=True, text=True).stdout.split().count("hv-valkey-clients") != 1:
+        fail("hv-identity nicht in hv-valkey-clients")
+    print("OK Socket-Verzeichnis 0750 hv-valkey:hv-valkey-clients, hv-identity in der Gruppe")
+    conf = Path("/srv/hv/identity/authelia/configuration.yml").read_text()
+    for want in ("inactivity: 1h", "expiration: 1h", "remember_me: -1", "host: \"/run/havora-valkey/valkey.sock\""):
+        if want not in conf:
+            fail(f"Authelia-Konfiguration ohne {want!r}")
+    print("OK Authelia: Inaktivität 1h, Ablauf 1h, „Angemeldet bleiben“ aus, Sitzungen über den Valkey-Socket")
+    anna = second_factor(user)
+    if forward_auth(anna, host)[0] != 200:
+        fail("Forward-Auth nach Anmeldung nicht 200")
+    pw = Path("/var/lib/havora/secrets/valkey_identity").read_text().strip()
+    keys = valkey_scan("/run/havora-valkey/valkey.sock", "identity", pw, "authelia-session:*")
+    if not keys:
+        fail("keine Sitzung unter authelia-session:* in Valkey")
+    print(f"OK {len(keys)} Sitzung(en) in Valkey (Nutzer identity über den Socket)")
+    subprocess.run(["systemctl", "--user", "-M", "hv-identity@", "restart", "havora-identity-authelia.service"],
+                   check=True, timeout=300)
+    for _ in range(60):
+        try:
+            status, _ = forward_auth(anna, host)
+            if status == 200:
+                break
+        except OSError:
+            pass
+        time.sleep(2)
+    else:
+        fail("Sitzung nach Neustart von Authelia nicht mehr gültig")
+    print("OK Sitzung übersteht den Neustart von Authelia (vorher Abmeldung aller Nutzer)")
+
+
 def step_forward_auth_deny():
     d = domain()
     bert = second_factor("e2e-bert")
@@ -885,7 +962,7 @@ def step_system_ou(*extra):
 
 def main():
     steps = {"users": step_users, "totp": step_totp, "forward-auth": step_forward_auth,
-             "forward-auth-deny": step_forward_auth_deny, "oidc": step_oidc, "samadcon": step_samadcon, "samadcon-without-sso": step_samadcon_without_sso,
+             "forward-auth-deny": step_forward_auth_deny, "session-valkey": lambda: step_session_valkey(*sys.argv[2:3]), "oidc": step_oidc, "samadcon": step_samadcon, "samadcon-without-sso": step_samadcon_without_sso,
              "service-account": step_service_account,
              "system-ou": lambda: step_system_ou(*sys.argv[2:]),
              "reserved-placeholder": lambda: step_reserved_placeholder(*sys.argv[2:3]),
