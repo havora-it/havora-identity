@@ -33,11 +33,41 @@ requires: [host, proxy, valkey]
 valkey:
   prefix: "authelia-session:"
 groups: [hv-valkey-clients]
-# sso.<domain> (Authelia, öffentlich), admin.<domain> (intern: SAMADCON unter
-# /ad/, die Wurzel gehört havora-admin),
-# start.<domain> (Willkommensseite für Einladungslinks, öffentlich);
-# übersteuerbar mit domain.hostnames
-hostnames: [sso, admin, start]
+# Namen stehen unter exposure (ADR 0042): sso.<domain> (Authelia). Die
+# Sites admin.<domain> (SAMADCON unter /ad/, die Wurzel gehört havora-admin)
+# und start.<domain> (Einladungslinks) gehören havora-proxy (>= 0.24.0:
+# proxy.admin, proxy.start); übersteuerbar mit domain.hostnames
+hostnames: []
+# Erreichbarkeit der Dienste (ADR 0042, havora-core >= 0.120.0)
+exposure:
+  # Authelia: öffentlich genau dann, wenn ein öffentlicher Dienst die
+  # Anmeldung braucht (needs identity.sso), mit meet immer (F6)
+  - id: sso
+    class: follows
+    hostnames: [sso]
+    label: {de: Anmeldung (SSO), en: Sign-in (SSO)}
+    reason:
+      de: Anmeldung mit zweitem Faktor für öffentliche Dienste wie Webmail oder Videokonferenz.
+      en: Sign-in with second factor for public services such as webmail or video conferencing.
+  # Samba AD (DNS, Kerberos, LDAP/LDAPS, SMB, RPC, Global Catalog) und der
+  # Name dc.<realm> (LDAPS-Zertifikat): nie öffentlich (CLAUDE.md). Die
+  # Ports schreibt identity.nft selbst (DNAT auf die Dienst-Adresse)
+  - id: dc
+    class: internal
+    label: {de: Verzeichnis (Samba AD), en: Directory (Samba AD)}
+    reason:
+      de: "Verzeichnis und Domänenanmeldung (53, 88, 135, 389, 445, 464, 636, 3268/3269, RPC) sind nie öffentlich, nur über WireGuard bzw. im LAN."
+      en: "Directory and domain logon (53, 88, 135, 389, 445, 464, 636, 3268/3269, RPC) are never public, only via WireGuard or on the LAN."
+  # SAMADCON unter admin.<domain>/ad/ (Site proxy.admin, nur intern)
+  - id: samadcon
+    class: internal
+    when: "config.identity.samadcon.enabled"
+    label: {de: Verzeichnisverwaltung (SAMADCON), en: Directory administration (SAMADCON)}
+    reason:
+      de: Verwaltung ist nie öffentlich (CLAUDE.md); Anmeldung über Authelia davor.
+      en: Administration is never public (CLAUDE.md); sign-in via Authelia in front.
+    paths:
+      - {path: /ad/*, zone: internal, reason: {de: SAMADCON unter admin.<domain>, en: SAMADCON under admin.<domain>}}
 # Kacheln des Dashboards unter start.<domain> (havora-proxy >= 0.17.0,
 # Modulvertrag portal ab havora-core 0.67.0): eigene Anmeldung (2FA,
 # Geräte, Passwort) in Authelia, Verwaltung (SAMADCON unter admin.<domain>/ad/,

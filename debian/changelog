@@ -1,3 +1,15 @@
+havora-identity (0.47.0) unstable; urgency=medium
+
+  * Erreichbarkeit nach ADR 0042 (module.yaml: exposure, havora-core
+    >= 0.120.0): identity.sso folgt den öffentlichen Diensten, welche die
+    Anmeldung brauchen (mit meet immer), sonst intern; identity.dc (Samba
+    AD) und identity.samadcon nur intern. Route für sso.<domain> mit
+    visibility('sso') statt fest öffentlich.
+  * hostnames leer: admin und start deklariert havora-proxy (>= 0.24.0) als
+    proxy.admin bzw. proxy.start; Depends havora-proxy (>= 0.24.0).
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Wed, 11 Nov 2026 12:00:00 +0100
+
 havora-identity (0.46.0) unstable; urgency=medium
 
   * Authelia: PKCE je OIDC-Client abschaltbar (require_pkce aus

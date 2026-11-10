@@ -1,4 +1,6 @@
 # Von havora verwaltet (Modul identity) – nicht von Hand ändern.
-# Authelia öffentlich: Anmeldung, 2FA, OIDC (Schnittstelle: README von havora-proxy).
+# Authelia: Anmeldung, 2FA, OIDC (Schnittstelle: README von havora-proxy).
+# Erreichbarkeit nach identity.sso (ADR 0042): öffentlich, sobald ein
+# öffentlicher Dienst die Anmeldung braucht, sonst nur intern.
 # Unix-Socket statt 127.0.0.1:9091 (ab 0.40.0)
-import havora-route {{ hostname('sso') }} public unix//run/havora-proxy/authelia/authelia.sock
+import havora-route {{ hostname('sso') }} {{ visibility('sso') }} unix//run/havora-proxy/authelia/authelia.sock
