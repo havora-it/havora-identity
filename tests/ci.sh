@@ -15,16 +15,16 @@ lintian --fail-on error,warning ../havora-identity_*.deb
 # havora.safefs (havora-core >= 0.79.0) aus dem Klon von freehold-core: für den
 # Installationstest (havora-core ist ein Platzhalter) und die Tests
 export HAVORA_CORE_LIB="${HAVORA_CORE_SRC:?HAVORA_CORE_SRC fehlt: Klon von freehold-core (havora.safefs)}"
-# Platzhalter für havora-core und havora-host (eigene Repos). Version ist
+# Platzhalter für havora-core, havora-host und havora-proxy (eigene Repos). Version ist
 # die Mindestversion aus debian/control, damit eine angehobene Abhängigkeit
 # den Installationstest nicht bricht
-for p in havora-core havora-host; do
+for p in havora-core havora-host havora-proxy; do
 	v=$(sed -n "s/.*$p (>= \([^)]*\)).*/\1/p" debian/control | head -n1)
 	mkdir -p /tmp/$p/DEBIAN
 	printf "Package: %s\nVersion: %s\nArchitecture: all\nMaintainer: Test <test@example.org>\nDescription: Platzhalter\n" $p "${v:-0.0.0}" > /tmp/$p/DEBIAN/control
 	dpkg-deb -b /tmp/$p /tmp/$p.deb >/dev/null
 done
-DEBIAN_FRONTEND=noninteractive apt-get install -qq -y /tmp/havora-core.deb /tmp/havora-host.deb >/dev/null
+DEBIAN_FRONTEND=noninteractive apt-get install -qq -y /tmp/havora-core.deb /tmp/havora-host.deb /tmp/havora-proxy.deb >/dev/null
 # Installation: Wrapper an den Debian-Pfaden, Debian-Samba wird verdrängt
 DEBIAN_FRONTEND=noninteractive apt-get install -qq -y ../havora-identity_*.deb >/dev/null
 test "$(readlink -f /usr/bin/samba-tool)" = /usr/sbin/havora-samba-exec

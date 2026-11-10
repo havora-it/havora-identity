@@ -117,7 +117,9 @@ def env(directory, config, clients, accounts=ACCOUNTS):
     e.globals.update(config=config, facts=FACTS, module=META, home="/srv/hv/identity", hostname=hostname,
                      secret=lambda name: f"geheim-{name}", oidc_clients=clients, ldap_accounts=accounts,
                      smtp=smtp_helper(config, "identity"), smtp_local=lambda: "mail" in config,
-                     reserved=RESERVED, reserved_accounts=RESERVED_ACCOUNTS, ldap_user_filter=ldap_user_filter)
+                     reserved=RESERVED, reserved_accounts=RESERVED_ACCOUNTS, ldap_user_filter=ldap_user_filter,
+                     # visibility() aus havora-core 0.109.0 (ADR 0042): _public nennt öffentliche Namen
+                     visibility=lambda label: "public" if label in config.get("_public", ()) else "internal")
     return e
 
 
@@ -630,7 +632,11 @@ def test_proxy_routes():
             continue
         assert condition(entry["when"], with_proxy) and not condition(entry["when"], CONFIG)
         assert entry["reload"] == ["havora-proxy-reload.service"]
-    assert "import havora-route sso.muster.de public unix//run/havora-proxy/authelia/authelia.sock\n" in render("proxy.caddy.j2")
+    # identity.sso folgt (ADR 0042): ohne öffentlichen Dienst, der die Anmeldung braucht, intern
+    assert "import havora-route sso.muster.de internal unix//run/havora-proxy/authelia/authelia.sock\n" in \
+        render("proxy.caddy.j2")
+    assert "import havora-route sso.muster.de public unix//run/havora-proxy/authelia/authelia.sock\n" in \
+        render("proxy.caddy.j2", dict(CONFIG, _public=["sso"]))
     admin = render("proxy-admin.caddy.j2", active={"identity", "proxy", "admin"})
     assert "import havora-auth" in admin and "reverse_proxy https://127.0.0.1:9443" in admin
     off = copy.deepcopy(CONFIG)
@@ -867,7 +873,7 @@ def test_invite_quadlet_and_config():
     for name in ("havora-identity-invite.container", "havora-identity-invite-helper.container"):
         q = next(e for e in META["quadlets"] if e["file"] == name)
         assert condition(q["when"], CONFIG) and not condition(q["when"], off)
-    assert "start" in META["hostnames"] and {"name": "invite_ldap", "type": "password", "rotate": "restart"} in META["secrets"]
+    assert {"name": "invite_ldap", "type": "password", "rotate": "restart"} in META["secrets"]
 
 
 def test_invite_route_without_token_in_log():
@@ -983,3 +989,16 @@ def test_authelia_status_script(tmp_path):
     t.join()
     server.close()
     assert out.startswith('0 "Identity_Authelia_Socket" - Authelia antwortet')
+
+
+def test_exposure():
+    """ADR 0042: SSO folgt den öffentlichen Diensten, Verzeichnis und SAMADCON nie öffentlich."""
+    assert META["hostnames"] == []
+    entries = {e["id"]: e for e in META["exposure"]}
+    assert set(entries) == {"sso", "dc", "samadcon"}
+    assert entries["sso"]["class"] == "follows" and entries["sso"]["hostnames"] == ["sso"]
+    assert entries["dc"]["class"] == entries["samadcon"]["class"] == "internal"
+    assert not any(e.get("ports") for e in entries.values())
+    for entry in entries.values():
+        assert entry["label"]["de"] and entry["label"]["en"] and entry["reason"]["de"] and entry["reason"]["en"]
+    assert condition(entries["samadcon"]["when"], CONFIG)
