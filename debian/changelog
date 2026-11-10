@@ -8,7 +8,18 @@ havora-identity (0.47.0) unstable; urgency=medium
   * hostnames leer: admin und start deklariert havora-proxy (>= 0.24.0) als
     proxy.admin bzw. proxy.start; Depends havora-proxy (>= 0.24.0).
 
- -- Thorsten Spille <thorsten.spille@gmail.com>  Tue, 10 Nov 2026 22:45:00 +0100
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Wed, 11 Nov 2026 12:00:00 +0100
+
+havora-identity (0.46.0) unstable; urgency=medium
+
+  * Authelia: PKCE je OIDC-Client abschaltbar (require_pkce aus
+    havora-core >= 0.126.0). Ein Client mit require_pkce: false bekommt
+    require_pkce: false; global steht dann enforce_pkce:
+    public_clients_only, alle übrigen Clients verlangen PKCE (S256) wie
+    bisher einzeln. Ohne solchen Client bleibt enforce_pkce: always.
+    Ältere havora-core liefern das Feld nicht: alles bleibt wie bisher.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Wed, 11 Nov 2026 09:00:00 +0100
 
 havora-identity (0.45.0) unstable; urgency=medium
 
