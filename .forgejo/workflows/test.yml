@@ -56,6 +56,8 @@ jobs:
           auth=$(printf 'ci:%s' "$TOKEN" | base64 -w0)
           git -c http.extraHeader="Authorization: Basic $auth" clone -q --depth 1 -b main \
             https://code.bashclub.org/freehold-office/freehold-ci.git /tmp/freehold-ci-modlint
+          # gleichnamiger Branch von freehold-core (Schritt oben), sonst main
+          if [ -d /tmp/freehold-core ]; then export HAVORA_CORE_SRC=/tmp/freehold-core; fi
           sh /tmp/freehold-ci-modlint/lint/module-lint.sh module/module.yaml
       # Pull Request: Warnung, wenn Paketdateien sich ohne Versionssprung
       # ändern (publish veröffentlicht jede Version nur einmal)
