@@ -1,7 +1,7 @@
 havora-identity (0.46.0) unstable; urgency=medium
 
   * Erreichbarkeit nach ADR 0042 (module.yaml: exposure, havora-core
-    >= 0.120.0): identity.sso folgt den öffentlichen Diensten, die die
+    >= 0.120.0): identity.sso folgt den öffentlichen Diensten, welche die
     Anmeldung brauchen (mit meet immer), sonst intern; identity.dc (Samba
     AD) und identity.samadcon nur intern. Route für sso.<domain> mit
     visibility('sso') statt fest öffentlich.
