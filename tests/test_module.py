@@ -437,6 +437,21 @@ def test_oidc_clients():
     assert client["consent_mode"] == "pre-configured"
 
 
+def test_client_without_pkce():
+    """require_pkce: false (havora-core) nur für diesen Client; global dann public_clients_only."""
+    tasks = dict(CLIENTS[0], id="tasks", module="tasks", secret="oidc_tasks", require_pkce=False,
+                 redirect_uris=["https://tasks.muster.de/auth/openid/havora"])
+    oidc = authelia(clients=CLIENTS + [tasks])["identity_providers"]["oidc"]
+    assert oidc["enforce_pkce"] == "public_clients_only"
+    bulwark, tasks = oidc["clients"]
+    assert bulwark["require_pkce"] is True and bulwark["pkce_challenge_method"] == "S256"
+    assert tasks["require_pkce"] is False and "pkce_challenge_method" not in tasks
+    assert tasks["client_secret"] and tasks["public"] is False
+    # Ausdrücklich true wie ohne Angabe
+    oidc = authelia(clients=[dict(CLIENTS[0], require_pkce=True)])["identity_providers"]["oidc"]
+    assert oidc["enforce_pkce"] == "always" and oidc["clients"][0]["require_pkce"] is True
+
+
 def test_public_client_without_secret():
     web = {"id": "opencloud-web", "name": "Dateiablage", "module": "cloud", "secret": None, "public": True,
            "redirect_uris": ["https://cloud.muster.de/oidc-callback.html"],

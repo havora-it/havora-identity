@@ -211,7 +211,14 @@ identity_providers:
         use: sig
         key: |
 {{ secret('authelia_oidc_jwk') | indent(10, true) }}
+{%- if oidc_clients | selectattr('require_pkce', 'defined') | rejectattr('require_pkce') | list %}
+    # Ein Modul hat einen vertraulichen Client ohne PKCE (require_pkce: false,
+    # havora-core): global nur für öffentliche Clients, alle übrigen Clients
+    # verlangen PKCE einzeln (require_pkce: true)
+    enforce_pkce: public_clients_only
+{%- else %}
     enforce_pkce: always
+{%- endif %}
     enable_pkce_plain_challenge: false
     cors:
       endpoints: [authorization, token, revocation, introspection, userinfo]
@@ -276,8 +283,14 @@ identity_providers:
 {%- else %}
         consent_mode: {{ authelia.consent }}
 {%- endif %}
+{%- if client.get('require_pkce', true) %}
         require_pkce: true
         pkce_challenge_method: S256
+{%- else %}
+        # Ausnahme des Moduls (module.yaml: require_pkce: false, havora-core):
+        # Die Anwendung sendet kein PKCE; vertraulicher Client mit Secret
+        require_pkce: false
+{%- endif %}
         redirect_uris:
 {%- for uri in client.redirect_uris %}
           - {{ uri | tojson }}
