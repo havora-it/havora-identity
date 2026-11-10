@@ -26,6 +26,11 @@ Volume=%h/assets:/havora/assets:ro
 # 127.0.0.1:9091): Verzeichnis /run/havora-proxy/authelia (systemd-tmpfiles,
 # havora-identity-rundir.service); fehlt es, scheitert der Start sichtbar
 Volume=/run/havora-proxy/authelia:/run/havora-authelia
+# Sitzungen im gemeinsamen Valkey (ab 0.45.0): Socket-Verzeichnis von
+# havora-valkey (0750 hv-valkey:hv-valkey-clients, ADR 0037), die Gruppe
+# reicht keep-groups in den Container
+Volume=/run/havora-valkey:/run/havora-valkey:ro
+PodmanArgs=--group-add=keep-groups
 {% if smtp_local() %}
 # Wurzeln des Hosts (auch eigene unter /usr/local/share/ca-certificates) für
 # STARTTLS zu Stalwart, dessen Zertifikat von havora-proxy kommt

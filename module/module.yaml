@@ -25,7 +25,14 @@ datasets:
 # proxy.d nutzen Bausteine aus dem Caddyfile von havora-proxy (ab 0.23.0
 # havora-ratelimit); apply richtet proxy deshalb vorher ein, sonst scheitert
 # die Prüfung der Route bei einem gemeinsamen Update
-requires: [host, proxy]
+requires: [host, proxy, valkey]
+# Sitzungen von Authelia im gemeinsamen Valkey (ab 0.45.0, havora-core >=
+# 0.121.0): ACL-Nutzer identity, Authelia schreibt fest unter
+# authelia-session:; Zugang über den Unix-Socket /run/havora-valkey
+# (Gruppe hv-valkey-clients, legt havora-valkey an)
+valkey:
+  prefix: "authelia-session:"
+groups: [hv-valkey-clients]
 # sso.<domain> (Authelia, öffentlich), admin.<domain> (intern: SAMADCON unter
 # /ad/, die Wurzel gehört havora-admin),
 # start.<domain> (Willkommensseite für Einladungslinks, öffentlich);
