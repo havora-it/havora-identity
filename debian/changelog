@@ -10,7 +10,7 @@ havora-identity (0.45.0) unstable; urgency=medium
     mit eigenem ACL-Nutzer (nur authelia-session:*). Ein Neustart oder
     Update von Authelia meldet niemanden mehr ab.
   * OIDC: Laufzeiten je Client aus oidc_clients[].lifespans der Module
-    (havora-core >= 0.100.0), z. B. Refresh-Token der OpenCloud-Apps
+    (havora-core >= 0.107.0), z. B. Refresh-Token der OpenCloud-Apps
     90d (gleitend).
   * E2E: Schritt session-valkey (Socket, Gruppe, Schlüssel in Valkey,
     Sitzung übersteht Neustart von Authelia, Standardwerte).
