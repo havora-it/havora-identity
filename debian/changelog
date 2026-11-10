@@ -1,4 +1,4 @@
-havora-identity (0.46.0) unstable; urgency=medium
+havora-identity (0.47.0) unstable; urgency=medium
 
   * Erreichbarkeit nach ADR 0042 (module.yaml: exposure, havora-core
     >= 0.120.0): identity.sso folgt den öffentlichen Diensten, welche die
