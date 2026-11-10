@@ -306,6 +306,43 @@ def step_forward_auth():
     print(f"OK Forward-Auth nur mit Passwort: HTTP {status} (2FA Pflicht)")
 
 
+def valkey_scan(path, user, password, pattern):
+    """SCAN über den Unix-Socket von Valkey (RESP, ohne valkey-cli auf dem Host): Liste der Schlüssel."""
+    def cmd(*args):
+        return b"*%d\r\n" % len(args) + b"".join(b"$%d\r\n%s\r\n" % (len(a), a) for a in (x.encode() for x in args))
+
+    def line(f):
+        return f.readline().rstrip(b"\r\n")
+
+    def value(f):
+        head = line(f)
+        kind, rest = head[:1], head[1:]
+        if kind == b"-":
+            fail(f"Valkey: {rest.decode()}")
+        if kind in (b"+", b":"):
+            return rest.decode()
+        if kind == b"$":
+            n = int(rest)
+            return None if n < 0 else f.read(n + 2)[:-2].decode()
+        if kind == b"*":
+            return [value(f) for _ in range(int(rest))]
+        fail(f"Valkey: unerwartete Antwort {head[:40]!r}")
+
+    with socket.socket(socket.AF_UNIX) as s:
+        s.settimeout(10)
+        s.connect(path)
+        f = s.makefile("rb")
+        s.sendall(cmd("AUTH", user, password))
+        value(f)
+        keys, cursor = [], "0"
+        while True:
+            s.sendall(cmd("SCAN", cursor, "MATCH", pattern, "COUNT", "1000"))
+            cursor, batch = value(f)
+            keys += batch
+            if cursor == "0":
+                return keys
+
+
 def step_session_valkey(user="e2e-anna"):
     """Sitzungen in Valkey (ab 0.45.0): Socket mit Gruppe, Schlüssel authelia-session:*, Sitzung übersteht den
     Neustart von Authelia; Standards 1h/1h, „Angemeldet bleiben“ aus."""
@@ -327,13 +364,10 @@ def step_session_valkey(user="e2e-anna"):
     if forward_auth(anna, host)[0] != 200:
         fail("Forward-Auth nach Anmeldung nicht 200")
     pw = Path("/var/lib/havora/secrets/valkey_identity").read_text().strip()
-    keys = subprocess.run(["runuser", "-u", "hv-valkey", "--", "env", f"XDG_RUNTIME_DIR=/run/user/{subprocess.run(['id', '-u', 'hv-valkey'], capture_output=True, text=True).stdout.strip()}",
-                           "podman", "exec", "-e", f"REDISCLI_AUTH={pw}", "havora-valkey", "valkey-cli", "-s",
-                           "/run/havora-valkey/valkey.sock", "--user", "identity", "--scan", "--pattern",
-                           "authelia-session:*"], capture_output=True, text=True)
-    if not keys.stdout.strip():
-        fail(f"keine Sitzung unter authelia-session:* in Valkey: {keys.stderr.strip()[:200]}")
-    print(f"OK {len(keys.stdout.split())} Sitzung(en) in Valkey (Nutzer identity, nur authelia-session:*)")
+    keys = valkey_scan("/run/havora-valkey/valkey.sock", "identity", pw, "authelia-session:*")
+    if not keys:
+        fail("keine Sitzung unter authelia-session:* in Valkey")
+    print(f"OK {len(keys)} Sitzung(en) in Valkey (Nutzer identity über den Socket)")
     subprocess.run(["systemctl", "--user", "-M", "hv-identity@", "restart", "havora-identity-authelia.service"],
                    check=True, timeout=300)
     for _ in range(60):
