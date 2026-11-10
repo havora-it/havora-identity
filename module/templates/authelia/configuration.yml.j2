@@ -265,7 +265,7 @@ identity_providers:
 {%- endif %}
 {%- set custom = oidc_clients | selectattr('lifespans', 'defined') | rejectattr('lifespans', 'none') | list %}
 {%- if custom %}
-    # Laufzeiten je Client (oidc_clients[].lifespans, havora-core >= 0.117.0),
+    # Laufzeiten je Client (oidc_clients[].lifespans, havora-core >= 0.121.0),
     # z. B. Refresh-Token der Apps 90 Tage; jede Erneuerung setzt die
     # Laufzeit neu (gleitend). Ohne Angabe die Vorgaben von Authelia
     lifespans:

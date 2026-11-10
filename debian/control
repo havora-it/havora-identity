@@ -11,7 +11,7 @@ Rules-Requires-Root: no
 
 Package: havora-identity
 Architecture: all
-Depends: acl, apparmor, havora-core (>= 0.117.0), havora-valkey (>= 0.3.0), havora-host (>= 0.5.0), msitools, podman, python3, python3-qrcode, ${misc:Depends}
+Depends: acl, apparmor, havora-core (>= 0.121.0), havora-valkey (>= 0.3.0), havora-host (>= 0.5.0), msitools, podman, python3, python3-qrcode, ${misc:Depends}
 # Ab 0.27.0 hängt die Willkommensseite als Pfad in der Site start.<domain>
 # von havora-proxy (proxy.d/start, ab 0.14.0). Ab 0.40.0 lauscht Authelia
 # nur noch auf dem Unix-Socket /run/havora-proxy/authelia/authelia.sock:

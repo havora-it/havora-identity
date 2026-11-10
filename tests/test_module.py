@@ -290,7 +290,7 @@ def test_authelia_sessions_in_valkey():
 
 
 def test_oidc_lifespans_per_client():
-    """oidc_clients[].lifespans (havora-core >= 0.117.0): eigene Laufzeiten je Client, sonst Vorgaben."""
+    """oidc_clients[].lifespans (havora-core >= 0.121.0): eigene Laufzeiten je Client, sonst Vorgaben."""
     clients = [dict(CLIENTS[0], id="opencloud-desktop", lifespans={"refresh_token": "90d"}),
                dict(CLIENTS[0], id="opencloud-web", lifespans=None)]
     c = authelia(clients=clients)
