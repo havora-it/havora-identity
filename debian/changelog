@@ -1,11 +1,24 @@
-havora-identity (0.48.0) unstable; urgency=medium
+havora-identity (0.51.0) unstable; urgency=medium
 
   * Samba AD DC auf Reihe 4.25: alle Quadlets ziehen
     havora-identity/samba:4.25 (eigener Bau des Debian-Quellpakets statt
     trixie-backports, ADR 0017 Nachtrag). Bestehende Domänen laufen nach
     dem Upgrade unverändert weiter (Upgrade-Test 4.24 -> 4.25).
 
- -- Thorsten Spille <thorsten.spille@gmail.com>  Wed, 11 Nov 2026 14:00:00 +0100
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Wed, 11 Nov 2026 16:00:00 +0100
+
+havora-identity (0.48.0) unstable; urgency=medium
+
+  * identity.certificates entfällt als eigene Wahl: Das LDAPS-Zertifikat des
+    DC folgt dem gemeinsamen Schalter certificates (Entscheidung Thorsten
+    2026-11-10, kein Mischbetrieb; Prüfung in havora-core 0.130.0). Schema
+    und README beschreiben das; LDAPS mit Let's Encrypt (*.ad.<domain>)
+    bleibt offen.
+  * exposure identity.sso: Kommentar zur Freischaltung von Hand (havora
+    exposure set identity.sso public, havora-core 0.130.0); die Startseite
+    zieht das SSO nicht mit.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Wed, 11 Nov 2026 13:00:00 +0100
 
 havora-identity (0.47.0) unstable; urgency=medium
 
