@@ -1,3 +1,15 @@
+havora-identity (0.48.0) unstable; urgency=medium
+
+  * Authelia: Clients mit oidc_clients[].id_token_claims (havora-core
+    >= 0.128.0) bekommen eine eigene claims_policy havora_<id> mit id_token
+    (z. B. email, email_verified, name für Documenso in havora-sign, das
+    diese Claims nur aus dem ID-Token liest). Fordert der Client auch
+    havora_ad an, enthält die Policy zusätzlich havora_ad_created. Ohne
+    Angabe bleibt alles wie bisher (ältere havora-core liefern das Feld
+    nicht).
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Wed, 11 Nov 2026 15:10:00 +0100
+
 havora-identity (0.47.0) unstable; urgency=medium
 
   * Erreichbarkeit nach ADR 0042 (module.yaml: exposure, havora-core
