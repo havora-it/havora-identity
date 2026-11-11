@@ -924,8 +924,11 @@ def test_invite_quadlet_and_config():
     assert cfg["links"][-1] == {"key": "sso", "url": "https://sso.muster.de"}
     # Seite „Zertifikat einrichten“ (pki.download, havora-pki >= 0.3.0)
     assert cfg["cert_url"] is None
-    for pki, mode, url in (({}, "public", "https://start.muster.de/zertifikat/"),
+    # Standard bei Let's Encrypt off (Entscheidung Thorsten 2026-11-11, havora-pki 0.9.0)
+    for pki, mode, url in (({}, "public", None),
+                           ({"download": "public"}, "public", "https://start.muster.de/zertifikat/"),
                            ({"download": "internal"}, "public", "https://ca.muster.de/zertifikat/"),
+                           ({}, "local", "https://ca.muster.de/zertifikat/"),
                            ({"download": "off"}, "public", None),
                            ({"download": "public"}, "local", "https://ca.muster.de/zertifikat/")):
         with_pki = copy.deepcopy(CONFIG)

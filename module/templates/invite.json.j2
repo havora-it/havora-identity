@@ -8,11 +8,13 @@
 {%- if config.vault is defined %}{% set ns.links = ns.links + [{"key": "vault", "url": "https://" ~ hostname('vault')}] %}{% endif -%}
 {%- set ns.links = ns.links + [{"key": "sso", "url": "https://" ~ hostname('sso')}] -%}
 {#- Seite „Zertifikat einrichten“ von havora-pki (pki.download, havora-pki
-    >= 0.3.0): öffentlich unter start.<domain>, intern unter ca.<domain> -#}
+    >= 0.3.0): öffentlich unter start.<domain>, intern unter ca.<domain>.
+    Standard wie havora-pki 0.9.0: off bei Let's Encrypt, internal bei
+    certificates: pki bzw. lokaler Domain (Entscheidung Thorsten 2026-11-11) -#}
 {%- set ns.cert_url = none -%}
 {%- if config.pki is defined -%}
 {%- set internal_only = config.domain.mode | default("public") == "local" or config.certificates | default("letsencrypt") == "pki" -%}
-{%- set download = config.pki.download | default("internal" if internal_only else "public") -%}
+{%- set download = config.pki.download | default("internal" if internal_only else "off") -%}
 {%- if download == "public" and not internal_only %}{% set ns.cert_url = "https://" ~ hostname('start') ~ "/zertifikat/" %}
 {%- elif download != "off" %}{% set ns.cert_url = "https://" ~ hostname('ca') ~ "/zertifikat/" %}{% endif -%}
 {%- endif -%}

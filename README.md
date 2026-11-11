@@ -225,7 +225,7 @@ Das LDAPS-Zertifikat des DC kommt vom selben Aussteller wie alle Dienste: Es fol
 | `certificates` | Site bei havora-proxy | Zertifikat | Anker (`ca.pem`) |
 |---|---|---|---|
 | `pki` (Pflicht bei lokaler Domain) | `dc.<realm>` | von havora-pki (step-ca) per TLS-ALPN-01 | Root `/etc/havora/pki/root.pem` |
-| `letsencrypt`, Stufe 1 (DNS-Token) | `*.<realm>` | Wildcard per DNS-01 über den globalen Aussteller von havora-proxy (TXT `_acme-challenge.<realm>`; beim Standard-Realm `ad.<domain>` die Policy `_acme-challenge.ad` des Server-Tokens, ADR 0016) | Wurzel im Zertifikatsspeicher des Systems (`/etc/ssl/certs`), an der die Kette hängt (ISRG Root X1 bzw. Nachfolger) |
+| `letsencrypt`, Stufe 1 (DNS-Token) | `*.<realm>` | Wildcard per DNS-01 über den globalen Aussteller von havora-proxy (TXT `_acme-challenge.<realm>`; die Policy des Server-Tokens legt `havora dns set-token` nach dem tatsächlichen Realm an, havora-core ≥ 0.130.0, ADR 0016) | Wurzel im Zertifikatsspeicher des Systems (`/etc/ssl/certs`), an der die Kette hängt (ISRG Root X1 bzw. Nachfolger) |
 | `letsencrypt`, Stufe 2 (ohne Token) | `dc.<realm>` | je Name per TLS-ALPN-01 über 443; `dc.<realm>` muss im öffentlichen DNS auf den Server zeigen (`havora cert` listet es), havora-proxy ≥ 0.25.0 (`havora-internal` mit Let's Encrypt) | wie Stufe 1 |
 
 - `/etc/havora/proxy.d/identity-dc.caddy`: die Site aus der Tabelle (nur intern über `havora-internal`, leer). Stufe aus `facts.cert.stage` (havora-core); `proxy.acme.fallback: off` ist immer Stufe 1. unbound des Servers lässt `dc.<realm>` auf die interne Adresse zeigen (havora-core).
