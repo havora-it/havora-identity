@@ -1,3 +1,16 @@
+havora-identity (0.48.0) unstable; urgency=medium
+
+  * identity.certificates entfällt als eigene Wahl: Das LDAPS-Zertifikat des
+    DC folgt dem gemeinsamen Schalter certificates (Entscheidung Thorsten
+    2026-11-10, kein Mischbetrieb; Prüfung in havora-core 0.130.0). Schema
+    und README beschreiben das; LDAPS mit Let's Encrypt (*.ad.<domain>)
+    bleibt offen.
+  * exposure identity.sso: Kommentar zur Freischaltung von Hand (havora
+    exposure set identity.sso public, havora-core 0.130.0); die Startseite
+    zieht das SSO nicht mit.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Wed, 11 Nov 2026 13:00:00 +0100
+
 havora-identity (0.47.0) unstable; urgency=medium
 
   * Erreichbarkeit nach ADR 0042 (module.yaml: exposure, havora-core
