@@ -1,24 +1,45 @@
 #!/usr/bin/python3
-"""havora-identity certsync: LDAPS-Zertifikat des DC von der eigenen CA (ADR 0027).
+"""havora-identity certsync: LDAPS-Zertifikat des DC aus dem Speicher von havora-proxy (ADR 0018, 0027).
 
-Bei certificates: pki holt havora-proxy für dc.<realm> ein Zertifikat von
-step-ca (Site in proxy.d/identity-dc.caddy). Dieses Programm kopiert es mit
-der Root nach <home>/lib/private/tls (key.pem, cert.pem, ca.pem), wo Samba
-seine selbst erzeugten Dateien hat. Samba lädt neu (smbcontrol ldap_server
-reload-certs); hat sich die CA geändert, starten Authelia und SAMADCON neu
-(sie binden ca.pem ein und lesen es nur beim Start).
+havora-proxy holt das Zertifikat (Site in proxy.d/identity-dc.caddy) vom
+selben Aussteller wie alle Dienste (Schalter certificates, kein Mischbetrieb):
+
+  pki          dc.<realm> von step-ca (havora-pki); Anker /etc/havora/pki/root.pem
+  letsencrypt  Stufe 1: Wildcard *.<realm> per DNS-01 (im Speicher von Caddy
+               wildcard_.<realm>), Stufe 2: dc.<realm> per TLS-ALPN-01;
+               Anker ist die Wurzel im Zertifikatsspeicher des Systems
+               (/etc/ssl/certs), an der die Kette hängt (ISRG Root X1 bzw.
+               ein Nachfolger)
+
+Unter den Namen (NAMES) gewinnt das neueste Zertifikat, dessen Kette zum
+Anker passt (openssl verify für dc.<realm>) und zu dem der Schlüssel gehört.
+Nach einem Stufenwechsel bzw. einem Wechsel pki <-> letsencrypt bleibt so
+das bisherige Zertifikat, bis das neue ausgestellt ist; ein Zertifikat des
+anderen Ausstellers oder ein abgelaufenes wird nie übernommen.
+
+Dieses Programm kopiert es mit dem Anker nach <home>/lib/private/tls
+(key.pem, cert.pem mit Kette, ca.pem), wo Samba seine selbst erzeugten
+Dateien hat. Samba lädt neu (smbcontrol ldap_server reload-certs, sonst
+Neustart); hat sich ca.pem geändert, starten Authelia und SAMADCON neu (sie
+binden ca.pem ein und lesen es nur beim Start; beide nehmen eine PEM-Datei
+mit Wurzeln als Anker für LDAPS).
 
 Dateien werden an Ort und Stelle überschrieben (gleiche Inode, Eigentümer
 und Rechte bleiben): Container binden ca.pem als Datei ein. Das
-selbst signierte Original bleibt einmal in tls/samba-selbstsigniert/.
+selbst signierte Original bleibt einmal in tls/samba-selbstsigniert/; einen
+automatischen Rückfall darauf gibt es nicht.
 
-Ohne /etc/havora/identity-certsync.conf (certificates nicht pki) tut es
-nichts. Läuft als root (havora-identity-certsync.service, Timer 15 min).
+Ohne /etc/havora/identity-certsync.conf (kein havora-proxy) tut es nichts.
+Läuft als root (havora-identity-certsync.service, Timer 15 min).
 """
 import os
+import re
+import ssl
 import stat
 import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
 
 # havora.safefs aus havora-core (>= 0.79.0): TLS_DIR liegt im Home von
@@ -30,6 +51,8 @@ from havora import safefs  # noqa: E402
 CONF = Path(os.environ.get("HAVORA_IDENTITY_CERTSYNC_CONF", "/etc/havora/identity-certsync.conf"))
 SAMBA_EXEC = os.environ.get("HAVORA_SAMBA_EXEC", "/usr/sbin/havora-samba-exec")
 RESTART_ON_CA = ("havora-identity-authelia.service", "havora-identity-samadcon.service")
+SYSTEM_CA_PATH = "/etc/ssl/certs"
+PEM = re.compile(rb"-----BEGIN CERTIFICATE-----\r?\n.+?-----END CERTIFICATE-----", re.S)
 
 
 def read_conf(path=CONF):
@@ -41,17 +64,115 @@ def read_conf(path=CONF):
     return values
 
 
+def names(conf):
+    """Namen im Speicher von Caddy: NAMES (ab 0.49.0), ältere Konfiguration NAME."""
+    return (conf.get("NAMES") or conf.get("NAME", "")).split()
+
+
+def candidates(certificates, wanted):
+    """(crt, key) aller Zertifikate für die Namen im Speicher von Caddy (alle Aussteller), neueste zuerst."""
+    found = []
+    for name in wanted:
+        for crt in Path(certificates).glob(f"*/{name}/{name}.crt"):
+            key = crt.with_suffix(".key")
+            if key.exists():
+                found.append((crt.stat().st_mtime, str(crt), crt, key))
+    return [(crt, key) for _, _, crt, key in sorted(found, reverse=True)]
+
+
 def newest(certificates, name):
     """(crt, key) des neuesten Zertifikats für name im Speicher von Caddy."""
-    found = []
-    for crt in Path(certificates).glob(f"*/{name}/{name}.crt"):
-        key = crt.with_suffix(".key")
-        if key.exists():
-            found.append((crt.stat().st_mtime, crt, key))
+    found = candidates(certificates, [name])
+    return found[0] if found else None
+
+
+def split_chain(data):
+    """PEM-Zertifikate in data, je mit Zeilenende."""
+    return [m.group(0) + b"\n" for m in PEM.finditer(data)]
+
+
+def openssl(*args):
+    return subprocess.run(["openssl", *args], capture_output=True, text=True)
+
+
+def verifies(tmp, anchor, chain, host):
+    """Kette (Blatt zuerst) gültig mit anchor als einziger Wurzel, als Serverzertifikat für host?"""
+    leaf, ca, inter = Path(tmp, "leaf.pem"), Path(tmp, "anchor.pem"), Path(tmp, "untrusted.pem")
+    leaf.write_bytes(chain[0])
+    ca.write_bytes(anchor)
+    args = ["verify", "-no-CApath", "-no-CAstore", "-CAfile", str(ca), "-purpose", "sslserver"]
+    if len(chain) > 1:
+        inter.write_bytes(b"".join(chain[1:]))
+        args += ["-untrusted", str(inter)]
+    if host:
+        args += ["-verify_hostname", host]
+    return openssl(*args, str(leaf)).returncode == 0
+
+
+def key_matches(tmp, cert, key):
+    """Gehört der Schlüssel zum Zertifikat (gleicher öffentlicher Schlüssel)?"""
+    c, k = Path(tmp, "pub-cert.pem"), Path(tmp, "pub-key.pem")
+    c.write_bytes(cert)
+    fd = os.open(k, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(key)
+    try:
+        a = openssl("x509", "-noout", "-pubkey", "-in", str(c))
+        b = openssl("pkey", "-pubout", "-in", str(k))
+    finally:
+        k.unlink()
+    return a.returncode == 0 and b.returncode == 0 and a.stdout.strip() == b.stdout.strip()
+
+
+def system_anchor(tmp, chain, ca_path, host):
+    """Wurzel aus dem Zertifikatsspeicher (Verzeichnis mit Hash-Links wie /etc/ssl/certs), an der die
+    Kette hängt, als PEM; sonst None. Sucht über den Aussteller-Hash der Zertifikate der Kette, von oben."""
+    x = Path(tmp, "issuer.pem")
+    for cert in reversed(chain):
+        x.write_bytes(cert)
+        done = openssl("x509", "-noout", "-issuer_hash", "-in", str(x))
+        if done.returncode != 0:
+            continue
+        digest = done.stdout.strip()
+        for n in range(16):
+            path = Path(ca_path, f"{digest}.{n}")
+            if not path.exists():
+                break
+            anchor = split_chain(path.read_bytes())
+            if len(anchor) == 1 and verifies(tmp, anchor[0], chain, host):
+                return anchor[0]
+    return None
+
+
+def select(conf):
+    """((crt, key, ca), None) für das neueste passende Zertifikat, sonst (None, Grund)."""
+    wanted = names(conf)
+    found = candidates(conf["CADDY_CERTIFICATES"], wanted)
     if not found:
-        return None
-    _, crt, key = max(found)
-    return crt, key
+        return None, f"noch kein Zertifikat für {' bzw. '.join(wanted)} von havora-proxy"
+    root = conf.get("ROOT")
+    if root:
+        if safefs.stat(root) is None:
+            return None, f"{root} fehlt (havora-pki init)"
+        roots = split_chain(safefs.read_bytes(root))
+        if len(roots) != 1:
+            return None, f"{root}: kein einzelnes Zertifikat"
+    host = conf.get("HOST")
+    with tempfile.TemporaryDirectory(prefix="havora-certsync-") as tmp:
+        for crt_path, key_path in found:
+            crt, key = (safefs.read_bytes(str(p)) for p in (crt_path, key_path))
+            chain = split_chain(crt)
+            if not chain or not key_matches(tmp, chain[0], key):
+                continue
+            if root:
+                ca = roots[0] if verifies(tmp, roots[0], chain, host) else None
+            else:
+                ca = system_anchor(tmp, chain, conf.get("CA_PATH", SYSTEM_CA_PATH), host)
+            if ca is not None:
+                return (crt, key, ca), None
+    anchor = root or "einer Wurzel im Zertifikatsspeicher des Systems"
+    return None, (f"kein gültiges Zertifikat für {host or ' bzw. '.join(wanted)} mit Kette zu {anchor} "
+                  "(noch nicht ausgestellt?)")
 
 
 def write_in_place(d, name, data, mode, uid, gid):
@@ -84,16 +205,11 @@ def certsync(conf, run=subprocess.run):
     if safefs.stat(tls) is None:
         print(f"havora-identity certsync: {tls} fehlt noch (Samba nicht gestartet)")
         return []
-    found = newest(conf["CADDY_CERTIFICATES"], conf["NAME"])
-    if not found:
-        print(f"havora-identity certsync: noch kein Zertifikat für {conf['NAME']} von havora-proxy")
+    picked, reason = select(conf)
+    if picked is None:
+        print(f"havora-identity certsync: {reason}; Samba behält das bisherige Zertifikat")
         return []
-    root = conf["ROOT"]
-    if safefs.stat(root) is None:
-        print(f"havora-identity certsync: {root} fehlt (havora-pki init)")
-        return []
-    crt, key = (safefs.read_bytes(str(p)) for p in found)
-    ca = safefs.read_bytes(root)
+    crt, key, ca = picked
     changed = []
     with safefs.opendir(tls) as d:
         # Eigentümer wie die Dateien von Samba (root im Container = Dienstnutzer)
@@ -131,10 +247,81 @@ def restart(conf, units, run=subprocess.run):
     run(["systemctl", "--user", "-M", f"{user}@", "try-restart", *units], check=False)
 
 
+SERVICE = '"Identity_LDAPS_Zertifikat"'
+WARN_DAYS, CRIT_DAYS = 7, 2
+
+
+def days_left(tmp, cert):
+    """Resttage des Zertifikats (negativ: abgelaufen) bzw. None."""
+    path = Path(tmp, "end.pem")
+    path.write_bytes(cert)
+    done = openssl("x509", "-noout", "-enddate", "-in", str(path))
+    try:
+        end = ssl.cert_time_to_seconds(done.stdout.strip().split("=", 1)[1])
+    except (IndexError, ValueError):
+        return None
+    return (end - time.time()) / 86400
+
+
+def status(conf):
+    """Zeile für havora status: Zertifikat in TLS_DIR vom erwarteten Aussteller, gültig für HOST."""
+    issuer = "havora-pki" if conf.get("ROOT") else "Let's Encrypt"
+    stage = conf.get("CERT_STAGE")
+    want = issuer + (f" (Stufe {stage})" if not conf.get("ROOT") and stage else "")
+    tls = conf["TLS_DIR"]
+    if safefs.stat(tls) is None or safefs.stat(f"{tls}/cert.pem") is None:
+        return f"3 {SERVICE} - Samba hat noch kein Zertifikat ({tls})"
+    with safefs.opendir(tls) as d:
+        cert, ca = d.read("cert.pem"), (d.read("ca.pem") if d.stat("ca.pem") is not None else b"")
+        original = None
+        if d.stat("samba-selbstsigniert") is not None:
+            with d.opendir("samba-selbstsigniert") as b:
+                original = b.read("cert.pem") if b.stat("cert.pem") is not None else None
+    chain, anchors = split_chain(cert), split_chain(ca)
+    host = conf.get("HOST")
+    with tempfile.TemporaryDirectory(prefix="havora-certsync-") as tmp:
+        if original is None or cert == original:
+            return (f"1 {SERVICE} - LDAPS noch mit dem selbst signierten Zertifikat von Samba; "
+                    f"erwartet {want} für {host} (havora-identity-certsync.service, havora cert)")
+        if not chain or len(anchors) != 1:
+            return f"2 {SERVICE} - {tls}: cert.pem bzw. ca.pem ohne gültiges Zertifikat"
+        if not verifies(tmp, anchors[0], chain, None):
+            days = days_left(tmp, chain[0])
+            if days is not None and days < 0:
+                return f"2 {SERVICE} - LDAPS-Zertifikat für {host} abgelaufen; erwartet {want}"
+            return f"2 {SERVICE} - LDAPS-Zertifikat passt nicht zu ca.pem (Authelia/SAMADCON lehnen es ab)"
+        if host and not verifies(tmp, anchors[0], chain, host):
+            return f"2 {SERVICE} - LDAPS-Zertifikat gilt nicht für {host}"
+        if conf.get("ROOT"):
+            expected = split_chain(safefs.read_bytes(conf["ROOT"])) if safefs.stat(conf["ROOT"]) else []
+            current = expected[:1] == anchors
+        else:
+            current = system_anchor(tmp, chain, conf.get("CA_PATH", SYSTEM_CA_PATH), host) == anchors[0]
+        days = days_left(tmp, chain[0])
+    text = f"noch {days:.0f} Tage" if days is not None else "Ablauf unbekannt"
+    if not current:
+        return (f"1 {SERVICE} - LDAPS noch mit dem Zertifikat des bisherigen Ausstellers ({text}); "
+                f"Wechsel auf {want} steht aus, bis havora-proxy es ausgestellt hat")
+    if days is not None and days < CRIT_DAYS:
+        return f"2 {SERVICE} - LDAPS-Zertifikat von {want} läuft ab ({text}), Erneuerung hängt"
+    if days is not None and days < WARN_DAYS:
+        return f"1 {SERVICE} - LDAPS-Zertifikat von {want} läuft bald ab ({text})"
+    return f"0 {SERVICE} - LDAPS-Zertifikat von {want} für {host}, {text}"
+
+
 def main(argv):
     if os.geteuid() != 0:
         print("havora-identity certsync braucht root-Rechte", file=sys.stderr)
         return 1
+    if argv[:1] == ["status"]:
+        if not CONF.exists():
+            print(f"0 {SERVICE} - ohne havora-proxy: selbst signiertes Zertifikat von Samba")
+            return 0
+        try:
+            print(status(read_conf()))
+        except (OSError, KeyError, safefs.SafeFsError) as e:
+            print(f"3 {SERVICE} - nicht geprüft: {e}")
+        return 0
     if not CONF.exists():
         return 0
     try:

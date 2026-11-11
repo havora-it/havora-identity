@@ -1,8 +1,23 @@
 # Von havora verwaltet (Modul identity) – nicht von Hand ändern.
 # havora-identity certsync: LDAPS-Zertifikat des DC aus dem Speicher von
-# havora-proxy (eigene CA, certificates: pki) nach Samba
-NAME=dc.{{ config.identity.realm | lower }}
+# havora-proxy nach Samba (certificates: {{ config.get('certificates', 'letsencrypt') }}, ADR 0018/0027)
+{%- set realm = config.identity.realm | lower %}
+{%- set pki = config.get('certificates') == 'pki' %}
+# CERTIFICATES und CERT_STAGE: eine Änderung lässt certsync sofort laufen
+CERTIFICATES={{ 'pki' if pki else 'letsencrypt' }}
+CERT_STAGE={{ facts.cert.stage if facts.cert is defined else 1 }}
+HOST=dc.{{ realm }}
+# Namen im Speicher von Caddy; das neueste Zertifikat, dessen Kette zu TRUST
+# passt, gewinnt (Stufenwechsel, Wechsel pki <-> letsencrypt)
+NAMES={{ 'dc.' ~ realm if pki else 'wildcard_.' ~ realm ~ ' dc.' ~ realm }}
 CADDY_CERTIFICATES=/srv/hv/proxy/data/caddy/certificates
 TLS_DIR={{ home }}/lib/private/tls
+{%- if pki %}
+# Root von havora-pki: Anker der Kette und ca.pem
 ROOT=/etc/havora/pki/root.pem
+{%- else %}
+# Zertifikatsspeicher des Systems (ca-certificates): die Wurzel, an der die
+# Kette von Let's Encrypt hängt, wird ca.pem
+CA_PATH=/etc/ssl/certs
+{%- endif %}
 USER=hv-identity

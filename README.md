@@ -6,7 +6,6 @@ Verzeichnisdienst von Havora Workspace: Samba AD DC (rootless, Upstream-Stable i
 
 Stand 0.5.0: Modul `identity` für `havora` (auf VM geprüft, siehe unten) und Host-Wrapper für die Samba-Werkzeuge (ADR 0017). Noch offen:
 - **Images:** `registry.havora-it.de/havora-identity/{samba,authelia,samadcon}` aus `freehold-images`. Bis die eigene Registry steht, liegen sie in der Test-Registry der Sandbox.
-- **Zertifikat** für LDAPS (Let's Encrypt, ADR 0018). Authelia und SAMADCON vertrauen bis dahin der von Samba erzeugten CA (`lib/private/tls/ca.pem`).
 - **Dienstkonto `havora-gpo` in Domain Admins** (bekannter Punkt, Entscheidung Thorsten 2026-11-04: bleibt vorerst so). Engere Rechte scheitern an den NT-ACLs, die `gpo create` per SMB in SYSVOL setzt (siehe „Verwaltete GPOs“).
 - **Weitere Härtung** aus `dc-haertung.md` (nur die im Spike geprüften Werte sind aktiv).
 - **Selfhosting mit IPv6** im LAN.
@@ -219,13 +218,21 @@ smtp_password: "…"
 - **delete** (als letztes Modul): AD-Konto löschen, Sicherung entfernen. Vorübergehende Fehler wiederholt der Hook (3 Versuche, 10 s Abstand); meldet `samba-tool` einen Fehler, obwohl das Konto weg ist, gilt es als gelöscht (ab 0.42.1).
 - Exit 75, wenn der DC nicht läuft oder während der Phase wegfällt (core lässt den Schritt offen, `--resume` bzw. `--finish`). Fehlertexte stehen zusätzlich auf stderr und damit in der Zeile `FEHLER <phase> identity: …`.
 
-## LDAPS-Zertifikat von der eigenen CA (ab 0.26.0)
+## LDAPS-Zertifikat des DC (eigene CA ab 0.26.0, Let's Encrypt ab 0.49.0)
 
-Mit `certificates: pki` (gemeinsamer Schalter von havora-core, Pflicht bei lokaler Domain, ADR 0027) bekommt der DC sein LDAPS-Zertifikat von havora-pki statt des selbst signierten von Samba. Der Schalter gilt hart für alle Dienste (Entscheidung Thorsten 2026-11-10, ADR 0018 Nachtrag): `identity.certificates` wird nur noch abgeleitet, ein abweichender Wert ist für havora-core (≥ 0.128.0) ein Fehler. Mit `certificates: letsencrypt` soll der DC das Wildcard `*.ad.<domain>` per DNS-01 bekommen; das ist **noch nicht gebaut** (bis dahin selbst signiert von Samba, Folgeauftrag).
+Das LDAPS-Zertifikat des DC kommt vom selben Aussteller wie alle Dienste: Es folgt dem gemeinsamen Schalter `certificates` von havora-core (ADR 0018 mit Nachträgen 2026-11-10/11, ADR 0027). `identity.certificates` wird nur noch abgeleitet, ein abweichender Wert ist für havora-core (≥ 0.128.0) ein Fehler. Kein Mischbetrieb, kein Rückfall auf das selbst signierte Zertifikat von Samba.
 
-- `/etc/havora/proxy.d/identity-dc.caddy`: Site `dc.<realm>` bei havora-proxy (nur intern, leer). Caddy holt dafür per TLS-ALPN-01 ein Zertifikat von step-ca (bis havora-proxy 0.22 HTTP-01); unbound des Servers lässt `dc.<realm>` auf die interne Adresse zeigen (havora-core).
-- `havora-identity-certsync.timer` (alle 15 min, `scripts/certsync`): kopiert Zertifikat, Schlüssel und Root nach `/srv/hv/identity/lib/private/tls` (`cert.pem`, `key.pem`, `ca.pem`, an Ort und Stelle, Eigentümer bleibt), lädt Samba neu (`smbcontrol ldap_server reload-certs`, sonst Neustart) und startet Authelia und SAMADCON neu, wenn sich die CA geändert hat (sie binden `ca.pem` ein). Das selbst signierte Original bleibt in `tls/samba-selbstsigniert/`.
-- Clients im AD vertrauen dem DC mit der verteilten Root: GPO „Havora Root-CA“ (havora-pki ≥ 0.4.0 über die verwalteten GPOs, unten).
+| `certificates` | Site bei havora-proxy | Zertifikat | Anker (`ca.pem`) |
+|---|---|---|---|
+| `pki` (Pflicht bei lokaler Domain) | `dc.<realm>` | von havora-pki (step-ca) per TLS-ALPN-01 | Root `/etc/havora/pki/root.pem` |
+| `letsencrypt`, Stufe 1 (DNS-Token) | `*.<realm>` | Wildcard per DNS-01 über den globalen Aussteller von havora-proxy (TXT `_acme-challenge.<realm>`; beim Standard-Realm `ad.<domain>` die Policy `_acme-challenge.ad` des Server-Tokens, ADR 0016) | Wurzel im Zertifikatsspeicher des Systems (`/etc/ssl/certs`), an der die Kette hängt (ISRG Root X1 bzw. Nachfolger) |
+| `letsencrypt`, Stufe 2 (ohne Token) | `dc.<realm>` | je Name per TLS-ALPN-01 über 443; `dc.<realm>` muss im öffentlichen DNS auf den Server zeigen (`havora cert` listet es), havora-proxy ≥ 0.25.0 (`havora-internal` mit Let's Encrypt) | wie Stufe 1 |
+
+- `/etc/havora/proxy.d/identity-dc.caddy`: die Site aus der Tabelle (nur intern über `havora-internal`, leer). Stufe aus `facts.cert.stage` (havora-core); `proxy.acme.fallback: off` ist immer Stufe 1. unbound des Servers lässt `dc.<realm>` auf die interne Adresse zeigen (havora-core).
+- `/etc/havora/identity-certsync.conf`: Aussteller, Stufe, Namen im Speicher von Caddy (`dc.<realm>` bzw. `wildcard_.<realm>` und `dc.<realm>`) und Anker. Eine Änderung (Stufen- bzw. Ausstellerwechsel) lässt certsync sofort laufen.
+- `havora-identity-certsync.timer` (alle 15 min, `scripts/certsync`): nimmt unter den Namen das **neueste** Zertifikat, dessen Kette zum Anker passt (`openssl verify` für `dc.<realm>`, gültig, Serverzertifikat) und dessen Schlüssel dazu gehört. Nach einem Stufenwechsel oder einem Wechsel `pki` ↔ `letsencrypt` bleibt so das bisherige, bis das neue ausgestellt ist; ein Zertifikat des anderen Ausstellers oder ein abgelaufenes wird nie übernommen. Kopiert Zertifikat (mit Kette), Schlüssel und Anker nach `/srv/hv/identity/lib/private/tls` (`cert.pem`, `key.pem`, `ca.pem`, an Ort und Stelle, Eigentümer bleibt), lädt Samba neu (`smbcontrol ldap_server reload-certs`, sonst Neustart) und startet Authelia und SAMADCON neu, wenn sich `ca.pem` geändert hat (sie binden `ca.pem` ein und nehmen es als Anker für LDAPS; Authelia hat das Systembündel zusätzlich). havora-mail hängt `ca.pem` an sein CA-Bündel an. Das selbst signierte Original bleibt in `tls/samba-selbstsigniert/`.
+- Mit `proxy.acme.ca: letsencrypt-staging` bzw. `custom` liegt die Wurzel nicht im Systemspeicher: certsync übernimmt dann nichts (Meldung im Journal).
+- Clients im AD: bei `pki` vertrauen sie dem DC mit der verteilten Root (GPO „Havora Root-CA“, havora-pki ≥ 0.4.0 über die verwalteten GPOs, unten), bei `letsencrypt` ohne Zutun.
 
 ## Verwaltete GPOs (ab 0.28.0)
 

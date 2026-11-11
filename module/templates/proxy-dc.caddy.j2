@@ -1,9 +1,23 @@
 # Von havora verwaltet (Modul identity) – nicht von Hand ändern.
-# LDAPS-Zertifikat des DC von der eigenen CA (certificates: pki, ADR 0027):
-# havora-proxy holt es für dc.{{ config.identity.realm | lower }} per HTTP-01 von step-ca,
+# LDAPS-Zertifikat des DC (ADR 0018, ADR 0027): havora-proxy holt es,
 # havora-identity certsync kopiert es zu Samba. Die Site selbst ist nur
-# intern und leer.
-dc.{{ config.identity.realm | lower }} {
+# intern und leer. Derselbe Aussteller wie alle Dienste (certificates):
+{%- set realm = config.identity.realm | lower %}
+{%- set cert = facts.cert if facts.cert is defined else {"stage": 1} %}
+{%- if config.get('certificates') == 'pki' %}
+# pki: dc.<realm> per TLS-ALPN-01 von step-ca (havora-pki)
+dc.{{ realm }} {
+{%- elif cert.stage == 1 %}
+# letsencrypt, Stufe 1 (DNS-Token): Wildcard *.<realm> per DNS-01 über den
+# globalen Aussteller von havora-proxy (TXT _acme-challenge.<realm>, beim
+# Standard-Realm ad.<domain> die Policy _acme-challenge.ad aus ADR 0016)
+*.{{ realm }} {
+{%- else %}
+# letsencrypt, Stufe 2 (ohne DNS-Token): dc.<realm> per TLS-ALPN-01 über 443;
+# dc.<realm> muss im öffentlichen DNS auf den Server zeigen (havora cert
+# listet es), von außen sperrt havora-internal die Site
+dc.{{ realm }} {
+{%- endif %}
 	import havora-internal
 	error 404
 }
