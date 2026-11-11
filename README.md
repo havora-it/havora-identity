@@ -220,7 +220,7 @@ smtp_password: "…"
 
 ## LDAPS-Zertifikat des DC (eigene CA ab 0.26.0, Let's Encrypt ab 0.49.0)
 
-Das LDAPS-Zertifikat des DC kommt vom selben Aussteller wie alle Dienste: Es folgt dem gemeinsamen Schalter `certificates` von havora-core (ADR 0018 mit Nachträgen 2026-11-10/11, ADR 0027). `identity.certificates` wird nur noch abgeleitet, ein abweichender Wert ist für havora-core (≥ 0.128.0) ein Fehler. Kein Mischbetrieb, kein Rückfall auf das selbst signierte Zertifikat von Samba.
+Das LDAPS-Zertifikat des DC kommt vom selben Aussteller wie alle Dienste: Es folgt dem gemeinsamen Schalter `certificates` von havora-core (ADR 0018 mit Nachträgen 2026-11-10/11, ADR 0027). `identity.certificates` wird nur noch abgeleitet, ein abweichender Wert ist für havora-core (≥ 0.130.0) ein Fehler. Kein Mischbetrieb, kein Rückfall auf das selbst signierte Zertifikat von Samba.
 
 | `certificates` | Site bei havora-proxy | Zertifikat | Anker (`ca.pem`) |
 |---|---|---|---|
