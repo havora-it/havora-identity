@@ -10,9 +10,12 @@ havora-identity (0.49.0) unstable; urgency=medium
     passt (Root von havora-pki bzw. Wurzel aus /etc/ssl/certs, an der die
     Kette hängt) und dessen Schlüssel dazu gehört; ca.pem ist dieser
     Anker. Stufenwechsel und Wechsel pki <-> letsencrypt ohne Lücke (das
-    bisherige bleibt, bis das neue da ist), Neustart von Authelia und
-    SAMADCON wie bisher nur bei geändertem ca.pem. Kein Rückfall auf
-    selbst signiert.
+    bisherige bleibt, bis das neue da ist). Erneuerung per reload-certs;
+    bei geändertem ca.pem erst Neustart von Samba (reload-certs wirkt
+    verzögert, im Container-Test mit Samba 4.24.7 geprüft), dann Authelia
+    und SAMADCON. Kein Rückfall auf selbst signiert.
+  * Statusprüfung Identity_LDAPS_Zertifikat (scripts/certsync-status):
+    Aussteller wie certificates, Kette zu ca.pem, Name, Restlaufzeit.
   * certsync.conf und Timer bei jedem Aussteller (nur mit havora-proxy);
     Depends havora-core (>= 0.128.0), openssl, ca-certificates.
 

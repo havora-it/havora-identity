@@ -166,7 +166,8 @@ def test_certsync(tmp_path, pki):
     assert (tls / "ca.pem").stat().st_ino == inode                 # Datei-Mounts sehen den Inhalt
     assert oct((tls / "key.pem").stat().st_mode & 0o777) == "0o600"
     assert (tls / "samba-selbstsigniert" / "cert.pem").read_text() == "selbst-cert"
-    assert run.calls[0][1:] == ["smbcontrol", "ldap_server", "reload-certs"]
+    # Neuer Anker: erst Samba neu (reload-certs wirkt verzögert), dann Authelia und SAMADCON
+    assert run.calls[0][-2:] == ["try-restart", "havora-identity-samba.service"]
     assert run.calls[1][-2:] == ["havora-identity-authelia.service", "havora-identity-samadcon.service"]
     # Zweiter Lauf: nichts zu tun
     run.calls.clear()
@@ -174,7 +175,7 @@ def test_certsync(tmp_path, pki):
     # Erneuerung: nur das Zertifikat (gleicher Schlüssel), Authelia bleibt
     store_cert(tmp_path, PKI_DIR, "dc.ad.muster.de", pki["certs"]["pki2"])
     assert cs.certsync(conf, run) == ["cert.pem"]
-    assert len(run.calls) == 1
+    assert run.calls == [["/usr/sbin/havora-samba-exec", "smbcontrol", "ldap_server", "reload-certs"]]
     assert (tls / "samba-selbstsigniert" / "cert.pem").read_text() == "selbst-cert"
 
 
@@ -190,9 +191,11 @@ def test_alte_konfiguration_mit_name(tmp_path, pki):
 def test_reload_fails_restarts_samba(tmp_path, pki):
     cs = load()
     conf = setup(tmp_path, pki)
+    cs.certsync(conf, Runner())
+    store_cert(tmp_path, PKI_DIR, "dc.ad.muster.de", pki["certs"]["pki2"])
     run = Runner(fail=("smbcontrol",))
-    cs.certsync(conf, run)
-    assert run.calls[1][-1] == "havora-identity-samba.service"
+    assert cs.certsync(conf, run) == ["cert.pem"]
+    assert run.calls[1][-1] == "havora-identity-samba.service" and len(run.calls) == 2
 
 
 def test_without_certificate(tmp_path, pki, capsys):
@@ -215,7 +218,7 @@ def test_letsencrypt_stufe1_wildcard(tmp_path, pki):
     assert cs.certsync(conf, run) == ["key.pem", "cert.pem", "ca.pem"]
     assert (tls / "cert.pem").read_bytes() == pki["certs"]["wildcard"][0]
     assert (tls / "ca.pem").read_bytes() == pki["le_root"]
-    assert run.calls[0][1:] == ["smbcontrol", "ldap_server", "reload-certs"]
+    assert run.calls[0][-1] == "havora-identity-samba.service"
     assert run.calls[1][-2:] == ["havora-identity-authelia.service", "havora-identity-samadcon.service"]
     # ca.pem prüft die Kette wirklich (wie Authelia/SAMADCON mit der Datei als Anker)
     done = subprocess.run(["openssl", "verify", "-CAfile", str(tls / "ca.pem"), "-untrusted",

@@ -19,10 +19,11 @@ anderen Ausstellers oder ein abgelaufenes wird nie übernommen.
 
 Dieses Programm kopiert es mit dem Anker nach <home>/lib/private/tls
 (key.pem, cert.pem mit Kette, ca.pem), wo Samba seine selbst erzeugten
-Dateien hat. Samba lädt neu (smbcontrol ldap_server reload-certs, sonst
-Neustart); hat sich ca.pem geändert, starten Authelia und SAMADCON neu (sie
-binden ca.pem ein und lesen es nur beim Start; beide nehmen eine PEM-Datei
-mit Wurzeln als Anker für LDAPS).
+Dateien hat. Bei einer Erneuerung (gleicher Anker) lädt Samba neu
+(smbcontrol ldap_server reload-certs, wirkt nach wenigen Sekunden; sonst
+Neustart). Hat sich ca.pem geändert (Ausstellerwechsel), startet erst Samba
+und danach Authelia und SAMADCON neu (sie binden ca.pem ein und lesen es nur
+beim Start; beide nehmen eine PEM-Datei mit Wurzeln als Anker für LDAPS).
 
 Dateien werden an Ort und Stelle überschrieben (gleiche Inode, Eigentümer
 und Rechte bleiben): Container binden ca.pem als Datei ein. Das
@@ -232,13 +233,19 @@ def certsync(conf, run=subprocess.run):
     if not changed:
         return []
     print("havora-identity certsync: aktualisiert: " + ", ".join(changed))
+    if "ca.pem" in changed:
+        # Anderer Aussteller: Samba neu starten statt reload-certs. reload-certs
+        # wirkt asynchron (Samba 4.24: einige Sekunden lang noch das alte
+        # Zertifikat); Authelia prüft LDAPS beim Start mit dem neuen ca.pem.
+        # try-restart wartet, bis Samba gesund ist (Notify=healthy)
+        restart(conf, ["havora-identity-samba.service"], run)
+        restart(conf, list(RESTART_ON_CA), run)
+        return changed
     done = run([SAMBA_EXEC, "smbcontrol", "ldap_server", "reload-certs"], capture_output=True, text=True)
     if done.returncode != 0:
         print(f"havora-identity certsync: reload-certs scheiterte ({(done.stderr or done.stdout).strip()}), "
               "Samba wird neu gestartet")
         restart(conf, ["havora-identity-samba.service"], run)
-    if "ca.pem" in changed:
-        restart(conf, list(RESTART_ON_CA), run)
     return changed
 
 
