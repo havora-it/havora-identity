@@ -1,3 +1,12 @@
+havora-identity (0.48.0) unstable; urgency=medium
+
+  * Samba AD DC auf Reihe 4.25: alle Quadlets ziehen
+    havora-identity/samba:4.25 (eigener Bau des Debian-Quellpakets statt
+    trixie-backports, ADR 0017 Nachtrag). Bestehende Domänen laufen nach
+    dem Upgrade unverändert weiter (Upgrade-Test 4.24 -> 4.25).
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Wed, 11 Nov 2026 14:00:00 +0100
+
 havora-identity (0.47.0) unstable; urgency=medium
 
   * Erreichbarkeit nach ADR 0042 (module.yaml: exposure, havora-core

@@ -7,7 +7,7 @@ ConditionPathExists=!%h/lib/private/sam.ldb
 ConditionPathIsMountPoint=%h/lib
 
 [Container]
-Image=registry.havora-it.de/havora-identity/samba:4.24
+Image=registry.havora-it.de/havora-identity/samba:4.25
 ContainerName=havora-identity-samba-provision
 # Ausgabe ins Journal (havora logs), ausdrücklich statt Vorgabe aus containers.conf
 LogDriver=journald
