@@ -120,7 +120,9 @@ def test_cleanup(store):
     used, _ = store.create("anna", "w", 3600, now=NOW)
     store.consume(store_mod.token_hash(used), now=NOW)
     store.create("ben", "w", 3600, now=NOW)       # bleibt offen
-    later = NOW + datetime.timedelta(days=40)
+    # used_at setzt mark() mit der echten Uhrzeit (nach dem Passwort-Setzen),
+    # daher ab der echten Zeit rechnen, sonst scheitert der Test ab NOW + 10 Tagen
+    later = max(NOW, datetime.datetime.now(UTC)) + datetime.timedelta(days=40)
     assert store.cleanup(now=NOW) == 0
     # ben ist inzwischen abgelaufen (seit 40 Tagen), anna benutzt: beide weg
     assert store.cleanup(now=later) == 2 and store.records() == []
