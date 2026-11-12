@@ -5,7 +5,7 @@ havora-identity (0.51.0) unstable; urgency=medium
     trixie-backports, ADR 0017 Nachtrag). Bestehende Domänen laufen nach
     dem Upgrade unverändert weiter (Upgrade-Test 4.24 -> 4.25).
 
- -- Thorsten Spille <thorsten.spille@gmail.com>  Wed, 11 Nov 2026 16:00:00 +0100
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Thu, 12 Nov 2026 14:28:14 +0100
 
 havora-identity (0.49.0) unstable; urgency=medium
 
