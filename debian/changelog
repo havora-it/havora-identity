@@ -1,3 +1,12 @@
+havora-identity (0.51.0) unstable; urgency=medium
+
+  * Samba AD DC auf Reihe 4.25: alle Quadlets ziehen
+    havora-identity/samba:4.25 (eigener Bau des Debian-Quellpakets statt
+    trixie-backports, ADR 0017 Nachtrag). Bestehende Domänen laufen nach
+    dem Upgrade unverändert weiter (Upgrade-Test 4.24 -> 4.25).
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Thu, 12 Nov 2026 14:28:14 +0100
+
 havora-identity (0.49.0) unstable; urgency=medium
 
   * LDAPS des DC mit Let's Encrypt bei certificates: letsencrypt

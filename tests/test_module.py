@@ -905,7 +905,7 @@ def test_invite_quadlet_and_config():
     helper = render("havora-identity-invite-helper.container", quadlet=True)
     for content in (public, helper):
         assert setting(content, "Pod") == "havora-identity.pod" and setting(content, "ReadOnly") == "true"
-        assert setting(content, "Image") == "registry.havora-it.de/havora-identity/samba:4.24"
+        assert setting(content, "Image") == "registry.havora-it.de/havora-identity/samba:4.25"
         assert setting(content, "DropCapability") == "all"
         assert "%h/invite-socket:/run/havora-invite-socket" in re.findall(r"^Volume=(.*)$", content, re.MULTILINE)
     pv = re.findall(r"^Volume=(.*)$", public, re.MULTILINE)

@@ -11,7 +11,7 @@ Requires=havora-identity-invite-helper.service
 After=havora-identity-invite-helper.service
 
 [Container]
-Image=registry.havora-it.de/havora-identity/samba:4.24
+Image=registry.havora-it.de/havora-identity/samba:4.25
 ContainerName=havora-identity-invite
 # Ausgabe ins Journal mit der Kennung havora-invite (CrowdSec-Parser
 # havora/identity-invite: Fehlversuche je Adresse)
