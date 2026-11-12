@@ -1080,7 +1080,7 @@ def test_exposure():
 
 
 def test_id_token_claims_policy():
-    """id_token_claims (havora-core >= 0.133.0): eigene claims_policy mit id_token, havora_ad bleibt erhalten."""
+    """id_token_claims (havora-core >= 0.136.0): eigene claims_policy mit id_token, havora_ad bleibt erhalten."""
     sign = dict(CLIENTS[0], id="sign", id_token_claims=["email", "email_verified", "name"])
     both = dict(CLIENTS[0], id="beides", id_token_claims=["name"],
                 scopes=["openid", "profile", "email", "groups", "havora_ad"])

@@ -251,7 +251,7 @@ identity_providers:
             attribute: havora_ad_created
 {%- for client in oidc_clients if client.get('id_token_claims') %}
       # Claims zusätzlich im ID-Token (oidc_clients[].id_token_claims,
-      # havora-core >= 0.133.0): Die Anwendung liest sie nicht über UserInfo
+      # havora-core >= 0.136.0): Die Anwendung liest sie nicht über UserInfo
       {{ claims_name(client) }}:
         id_token: [{{ client.id_token_claims | join(', ') }}]
 {%- if 'havora_ad' in client.scopes %}
