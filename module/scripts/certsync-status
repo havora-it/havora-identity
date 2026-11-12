@@ -1,0 +1,4 @@
+#!/bin/sh
+# Dienst „Identity_LDAPS_Zertifikat“ für havora status (module.yaml: status_checks):
+# LDAPS-Zertifikat des DC vom erwarteten Aussteller, gültig (scripts/certsync)
+exec python3 "$(dirname "$0")/certsync" status
