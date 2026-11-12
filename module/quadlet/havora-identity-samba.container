@@ -7,7 +7,7 @@ After=havora-identity-samba-provision.service
 ConditionPathIsMountPoint=%h/lib
 
 [Container]
-Image=registry.havora-it.de/havora-identity/samba:4.24
+Image=registry.havora-it.de/havora-identity/samba:4.25
 ContainerName=havora-identity-samba
 # Ausgabe ins Journal (havora logs), ausdrücklich statt Vorgabe aus containers.conf
 LogDriver=journald

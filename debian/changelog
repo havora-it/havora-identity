@@ -1,4 +1,4 @@
-havora-identity (0.50.0) unstable; urgency=medium
+havora-identity (0.52.0) unstable; urgency=medium
 
   * Authelia: Clients mit oidc_clients[].id_token_claims (havora-core
     >= 0.133.0) bekommen eine eigene claims_policy havora_<id> mit id_token
@@ -9,6 +9,45 @@ havora-identity (0.50.0) unstable; urgency=medium
     nicht).
 
  -- Thorsten Spille <thorsten.spille@gmail.com>  Wed, 11 Nov 2026 15:10:00 +0100
+
+havora-identity (0.51.0) unstable; urgency=medium
+
+  * Samba AD DC auf Reihe 4.25: alle Quadlets ziehen
+    havora-identity/samba:4.25 (eigener Bau des Debian-Quellpakets statt
+    trixie-backports, ADR 0017 Nachtrag). Bestehende Domänen laufen nach
+    dem Upgrade unverändert weiter (Upgrade-Test 4.24 -> 4.25).
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Thu, 12 Nov 2026 14:28:14 +0100
+
+havora-identity (0.49.0) unstable; urgency=medium
+
+  * LDAPS des DC mit Let's Encrypt bei certificates: letsencrypt
+    (Entscheidung Thorsten 2026-11-11, ADR 0018): Site bei havora-proxy
+    auch für letsencrypt, Stufe 1 *.<realm> (DNS-01 über den globalen
+    Aussteller, _acme-challenge.<realm>), Stufe 2 dc.<realm> (TLS-ALPN-01);
+    intern und leer. Stufe aus facts.cert.stage.
+  * certsync für beide Aussteller: neuestes Zertifikat unter
+    wildcard_.<realm> bzw. dc.<realm>, das per openssl verify zum Anker
+    passt (Root von havora-pki bzw. Wurzel aus /etc/ssl/certs, an der die
+    Kette hängt) und dessen Schlüssel dazu gehört; ca.pem ist dieser
+    Anker. Stufenwechsel und Wechsel pki <-> letsencrypt ohne Lücke (das
+    bisherige bleibt, bis das neue da ist). Erneuerung per reload-certs;
+    bei geändertem ca.pem erst Neustart von Samba (reload-certs wirkt
+    verzögert, im Container-Test mit Samba 4.24.7 geprüft), dann Authelia
+    und SAMADCON. Kein Rückfall auf selbst signiert.
+  * Statusprüfung Identity_LDAPS_Zertifikat (scripts/certsync-status):
+    Aussteller wie certificates, Kette zu ca.pem, Name, Restlaufzeit.
+  * certsync.conf und Timer bei jedem Aussteller (nur mit havora-proxy);
+    Depends havora-core (>= 0.130.0, Rückfallkette Variante b), openssl,
+    ca-certificates.
+  * Willkommensseite (invite.json): Link „Zertifikat einrichten“ mit dem
+    Standard von havora-pki 0.9.0 (pki.download off bei Let's Encrypt,
+    internal bei certificates: pki bzw. lokaler Domain; Entscheidung
+    Thorsten 2026-11-11).
+  * Texte: deSEC-Policy für _acme-challenge.<realm> nach dem tatsächlichen
+    Realm (havora-core 0.130.0).
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Wed, 11 Nov 2026 16:00:00 +0100
 
 havora-identity (0.48.0) unstable; urgency=medium
 

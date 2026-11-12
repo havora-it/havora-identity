@@ -1,5 +1,5 @@
 [Unit]
-Description=Havora Workspace: LDAPS-Zertifikat des DC von der eigenen CA bereitstellen
+Description=Havora Workspace: LDAPS-Zertifikat des DC aus dem Speicher von havora-proxy bereitstellen
 After=havora-unlock.service
 # Nur mit entsperrten Daten
 ConditionPathIsMountPoint=/srv/hv/identity

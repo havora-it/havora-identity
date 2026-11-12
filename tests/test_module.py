@@ -8,6 +8,7 @@ authelia validate-config und quadlet -dryrun).
 import copy
 import ipaddress
 import json
+import os
 import re
 from pathlib import Path
 
@@ -673,8 +674,6 @@ def test_proxy_routes():
     assert entries["proxy-start.caddy.j2"]["dest"] == "/etc/havora/proxy.d/start/identity.caddy"
     with_proxy = dict(CONFIG, proxy={})
     for name, entry in entries.items():
-        if name == "proxy-dc.caddy.j2":
-            continue
         assert condition(entry["when"], with_proxy) and not condition(entry["when"], CONFIG)
         assert entry["reload"] == ["havora-proxy-reload.service"]
     # identity.sso folgt (ADR 0042): ohne öffentlichen Dienst, der die Anmeldung braucht, intern
@@ -851,23 +850,51 @@ def pki_config():
 
 
 def test_ldaps_von_der_eigenen_ca():
-    """LDAPS-Zertifikat des DC von havora-pki (ADR 0027): Site dc.<realm>, certsync, Timer nur bei pki."""
+    """LDAPS-Zertifikat des DC von havora-pki (ADR 0027): Site dc.<realm>, certsync mit Root als Anker."""
     entries = {e["template"]: e for e in META["files"]}
     dc, conf = entries["proxy-dc.caddy.j2"], entries["certsync.conf.j2"]
     timer = next(e for e in META["enable"] if isinstance(e, dict) and e["unit"] == "havora-identity-certsync.timer")
     config = pki_config()
     for entry in (dc, conf, timer):
+        # Beide Aussteller (ADR 0018 Nachtrag 2026-11-11), nur mit havora-proxy
         assert condition(entry["when"], config)
-        assert not condition(entry["when"], dict(CONFIG, proxy={}))
-        other = copy.deepcopy(config)
-        other["identity"]["certificates"] = "letsencrypt"
-        assert not condition(entry["when"], other)
+        assert condition(entry["when"], dict(CONFIG, proxy={}))
+        assert not condition(entry["when"], CONFIG)
     site = render("proxy-dc.caddy.j2", config)
-    assert "dc.ad.firma.internal {" in site and "import havora-internal" in site
+    assert "\ndc.ad.firma.internal {" in site and "import havora-internal" in site and "*." not in site
     text = render("certsync.conf.j2", config)
-    assert "NAME=dc.ad.firma.internal" in text and "TLS_DIR=/srv/hv/identity/lib/private/tls" in text
+    assert "\nNAMES=dc.ad.firma.internal\n" in text and "TLS_DIR=/srv/hv/identity/lib/private/tls" in text
+    assert "\nROOT=/etc/havora/pki/root.pem\n" in text and "CA_PATH" not in text
+    assert "\nHOST=dc.ad.firma.internal\n" in text and "\nCERTIFICATES=pki\n" in text
+    # havora status: Prüfung des LDAPS-Zertifikats (scripts/certsync status)
+    assert {"run": "scripts/certsync-status"} in META["status_checks"]
+    assert os.access(MODULE / "scripts" / "certsync-status", os.X_OK)
     # Standardwert kommt aus certificates (havora-core), nicht aus dem Schema
     assert "default" not in SCHEMA["properties"]["identity"]["properties"]["certificates"]
+
+
+def test_ldaps_von_lets_encrypt(monkeypatch):
+    """certificates: letsencrypt (Entscheidung Thorsten 2026-11-11): Stufe 1 Wildcard *.<realm> per
+    DNS-01, Stufe 2 dc.<realm> per TLS-ALPN-01; certsync mit der Wurzel aus dem Systemspeicher."""
+    config = dict(CONFIG, proxy={}, certificates="letsencrypt")
+    for stage, address in ((1, "*.ad.muster.de"), (2, "dc.ad.muster.de")):
+        monkeypatch.setitem(FACTS, "cert", {"mode": "auto", "stage": stage, "issuer": "acme"})
+        site = render("proxy-dc.caddy.j2", config)
+        blocks = [line for line in site.splitlines() if line.endswith("{")]
+        assert blocks == [f"{address} {{"], site
+        assert "import havora-internal" in site and "error 404" in site
+        text = render("certsync.conf.j2", config)
+        assert f"\nCERT_STAGE={stage}\n" in text
+        assert "\nNAMES=wildcard_.ad.muster.de dc.ad.muster.de\n" in text
+        assert "\nCA_PATH=/etc/ssl/certs\n" in text and "ROOT=" not in text
+        assert "\nHOST=dc.ad.muster.de\n" in text and "\nCERTIFICATES=letsencrypt\n" in text
+    # proxy.acme.fallback off: immer Stufe 1
+    monkeypatch.setitem(FACTS, "cert", {"mode": "off", "stage": 1, "issuer": "acme", "token": True})
+    assert "\n*.ad.muster.de {" in render("proxy-dc.caddy.j2", config)
+    # Großbuchstaben im Realm
+    upper = copy.deepcopy(config)
+    upper["identity"]["realm"] = "AD.Muster.DE"
+    assert "\n*.ad.muster.de {" in render("proxy-dc.caddy.j2", upper)
 
 
 def test_invite_quadlet_and_config():
@@ -878,7 +905,7 @@ def test_invite_quadlet_and_config():
     helper = render("havora-identity-invite-helper.container", quadlet=True)
     for content in (public, helper):
         assert setting(content, "Pod") == "havora-identity.pod" and setting(content, "ReadOnly") == "true"
-        assert setting(content, "Image") == "registry.havora-it.de/havora-identity/samba:4.24"
+        assert setting(content, "Image") == "registry.havora-it.de/havora-identity/samba:4.25"
         assert setting(content, "DropCapability") == "all"
         assert "%h/invite-socket:/run/havora-invite-socket" in re.findall(r"^Volume=(.*)$", content, re.MULTILINE)
     pv = re.findall(r"^Volume=(.*)$", public, re.MULTILINE)
@@ -897,8 +924,11 @@ def test_invite_quadlet_and_config():
     assert cfg["links"][-1] == {"key": "sso", "url": "https://sso.muster.de"}
     # Seite „Zertifikat einrichten“ (pki.download, havora-pki >= 0.3.0)
     assert cfg["cert_url"] is None
-    for pki, mode, url in (({}, "public", "https://start.muster.de/zertifikat/"),
+    # Standard bei Let's Encrypt off (Entscheidung Thorsten 2026-11-11, havora-pki 0.9.0)
+    for pki, mode, url in (({}, "public", None),
+                           ({"download": "public"}, "public", "https://start.muster.de/zertifikat/"),
                            ({"download": "internal"}, "public", "https://ca.muster.de/zertifikat/"),
+                           ({}, "local", "https://ca.muster.de/zertifikat/"),
                            ({"download": "off"}, "public", None),
                            ({"download": "public"}, "local", "https://ca.muster.de/zertifikat/")):
         with_pki = copy.deepcopy(CONFIG)
