@@ -10,6 +10,14 @@
 	# unbound auf dem Host (DNSSEC, DNS-over-TLS); pasta bildet 169.254.1.3
 	# auf 127.0.0.1 des Hosts ab (--map-host-loopback im Quadlet)
 	dns forwarder = 169.254.1.3
+	# Nur IPv4 im AD (intern vorerst nur IPv4, Issue #67): Samba trägt nur
+	# die Adressen aus interfaces ins DNS ein (Provisionierung und der Lauf
+	# von samba_dnsupdate alle 10 min). Ohne die Zeile übernähme es auch die
+	# IPv6-Adresse, die pasta vom Host in den Pod kopiert; auf der lauscht der
+	# DC aber nicht (nftables leitet nur IPv4 um), und Mitglieder bzw.
+	# Windows-Clients liefen in Timeouts. Ohne bind interfaces only lauscht
+	# Samba weiter auf allen Adressen im Pod (pasta liefert dorthin).
+	interfaces = {{ facts.service_ip }}
 	idmap_ldb:use rfc2307 = yes
 	# Rootless: security.*-xattrs sind im User-Namespace nicht schreibbar (Spike A)
 	acl_xattr:security_acl_name = user.NTACL

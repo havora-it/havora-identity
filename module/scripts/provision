@@ -7,6 +7,11 @@
 # Zufallspasswort gelangt nicht ins Journal.
 # Werte aus der Umgebung (Quadlet): REALM DOMAIN PRIMARY_DOMAIN HOST_IP LEVEL
 # FORWARDER ADMINPASS
+#
+# interfaces = HOST_IP: Ohne --host-ip6 sucht provision selbst eine
+# IPv6-Adresse (die pasta vom Host in den Pod kopiert) und trüge sie als AAAA
+# für dc, die Domäne und gc._msdcs ein. Intern gilt vorerst nur IPv4
+# (Issue #67); dieselbe Zeile steht in smb.conf (templates/smb.conf.j2).
 set -eu
 
 conf=/var/lib/samba/provision-smb.conf
@@ -20,7 +25,8 @@ samba-tool domain provision --configfile="$conf" \
 	--function-level="$LEVEL" \
 	--option="acl_xattr:security_acl_name = user.NTACL" \
 	--option="ad dc functional level = $LEVEL" \
-	--option="dns forwarder = $FORWARDER" >"$log" 2>&1 || rc=$?
+	--option="dns forwarder = $FORWARDER" \
+	--option="interfaces = $HOST_IP" >"$log" 2>&1 || rc=$?
 grep -iv 'admin password' "$log" || true
 rm -f "$log"
 [ "$rc" -eq 0 ] || exit "$rc"

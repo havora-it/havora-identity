@@ -1,0 +1,83 @@
+#!/usr/bin/python3
+"""AAAA-Einträge des DC aus dem AD-DNS entfernen (intern nur IPv4, Issue #67).
+
+Bis 0.52.0 trug Samba neben der IPv4-Dienst-Adresse auch die IPv6-Adresse
+ein, die pasta vom Host in den Pod kopiert: bei der Provisionierung (ohne
+--host-ip6 sucht provision selbst eine) und alle 10 Minuten über
+samba_dnsupdate. Auf IPv6 lauscht der DC aber nicht (nftables leitet nur
+IPv4 um, intern vorerst nur IPv4). Mitglieder, die zuerst AAAA fragen
+(`net ads dns register`, Windows mit IPv6 zuerst), liefen in Fehler bzw.
+Timeouts.
+
+Neue AAAA entstehen ab 0.53.0 nicht mehr (`interfaces` in smb.conf,
+--option bei provision). Dieses Skript räumt bestehende Domänen auf: Es
+entfernt die AAAA-Einträge an den Namen, die nur der DC selbst einträgt
+(dc.<realm>, <realm>, gc._msdcs.<forest>, DomainDnsZones.<realm>,
+ForestDnsZones.<forest>). A, NS, SOA, SRV und AAAA anderer Rechner bleiben.
+
+Läuft im Container havora-identity-samba bei jedem Start (ExecStartPost im
+Quadlet), direkt auf sam.ldb. Ohne AAAA ändert es nichts.
+
+Aufruf: dns-ipv4 [--dry-run]
+"""
+import argparse
+import sys
+
+SAM = "/var/lib/samba/private/sam.ldb"
+CONF = "/etc/samba/smb.conf"
+# dnsp.DNS_TYPE_AAAA
+TYPE_AAAA = 28
+
+
+def dc_names(host, domain, forest):
+    """Namen, unter denen der DC seine eigenen Adressen einträgt."""
+    return [f"{host}.{domain}", domain, f"gc._msdcs.{forest}",
+            f"DomainDnsZones.{domain}", f"ForestDnsZones.{forest}"]
+
+
+def without_aaaa(records):
+    return [r for r in records if r.wType != TYPE_AAAA]
+
+
+def clean(samdb, names, dry_run=False):
+    """Entfernt AAAA an names; Rückgabe: Liste (Name, Anzahl entfernt)."""
+    removed = []
+    for name in names:
+        try:
+            records = samdb.dns_lookup(name)
+        except Exception:  # Name bzw. Zone nicht vorhanden (WERRORError)
+            continue
+        keep = without_aaaa(records)
+        if len(keep) == len(records):
+            continue
+        if not dry_run:
+            samdb.dns_replace(name, keep)
+        removed.append((name, len(records) - len(keep)))
+    return removed
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="AAAA-Einträge des DC entfernen (nur IPv4 im AD)")
+    parser.add_argument("--dry-run", action="store_true", help="nur anzeigen")
+    args = parser.parse_args(argv)
+
+    from samba.auth import system_session
+    from samba.param import LoadParm
+    from samba.samdb import SamDB
+
+    lp = LoadParm()
+    lp.load(CONF)
+    samdb = SamDB(url=SAM, session_info=system_session(), lp=lp)
+    host = lp.get("netbios name").lower()
+    names = dc_names(host, samdb.domain_dns_name(), samdb.forest_dns_name())
+    removed = clean(samdb, names, args.dry_run)
+    verb = "würde entfernen" if args.dry_run else "entfernt"
+    for name, count in removed:
+        print(f"AAAA des DC {verb}: {name} ({count})")
+    if not removed:
+        print("Keine AAAA-Einträge des DC")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
