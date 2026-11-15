@@ -55,6 +55,9 @@ def clean(samdb, names, dry_run=False, log=print):
             if not missing(error):
                 log(f"FEHLER {name}: {error}")
             continue
+        # Samba 4.25: (Dn, [Einträge]); ältere Versionen nur die Liste
+        if isinstance(records, tuple):
+            records = records[1]
         keep = without_aaaa(records)
         if len(keep) == len(records):
             continue

@@ -26,8 +26,9 @@ class FakeSamDB:
 
     def dns_lookup(self, name):
         if name not in self.zone:
-            raise RuntimeError("WERR_DNS_ERROR_NAME_DOES_NOT_EXIST")
-        return list(self.zone[name])
+            raise RuntimeError(9714, "WERR_DNS_ERROR_NAME_DOES_NOT_EXIST")
+        # Wie Samba 4.25: (Dn, Einträge)
+        return (f"DC={name}", list(self.zone[name]))
 
     def dns_replace(self, name, records):
         self.replaced.append(name)
@@ -98,3 +99,13 @@ def test_other_errors_logged_not_fatal():
     removed = dns.clean(db, names(), log=log.append)
     assert log == ["FEHLER gc._msdcs.ad.muster.de: (5, 'WERR_ACCESS_DENIED')"]
     assert [n for n, _ in removed] == ["dc.ad.muster.de", "ad.muster.de"]
+
+
+def test_record_list_without_dn():
+    """Ältere Samba-Versionen liefern nur die Liste der Einträge."""
+    class Old(FakeSamDB):
+        def dns_lookup(self, name):
+            return super().dns_lookup(name)[1]
+
+    db = Old(zone())
+    assert [n for n, _ in dns.clean(db, names())] == ["dc.ad.muster.de", "ad.muster.de", "gc._msdcs.ad.muster.de"]
