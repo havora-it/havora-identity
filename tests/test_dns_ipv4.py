@@ -83,3 +83,18 @@ def test_dry_run_changes_nothing():
     assert [n for n, _ in removed] == ["dc.ad.muster.de", "ad.muster.de", "gc._msdcs.ad.muster.de"]
     assert db.replaced == []
     assert AAAA in [r.wType for r in db.zone["dc.ad.muster.de"]]
+
+
+def test_other_errors_logged_not_fatal():
+    """Fehlender Name still, andere Fehler gemeldet; die übrigen Namen laufen weiter."""
+    class Broken(FakeSamDB):
+        def dns_lookup(self, name):
+            if name == "gc._msdcs.ad.muster.de":
+                raise RuntimeError(5, "WERR_ACCESS_DENIED")
+            return super().dns_lookup(name)
+
+    db = Broken(zone())
+    log = []
+    removed = dns.clean(db, names(), log=log.append)
+    assert log == ["FEHLER gc._msdcs.ad.muster.de: (5, 'WERR_ACCESS_DENIED')"]
+    assert [n for n, _ in removed] == ["dc.ad.muster.de", "ad.muster.de"]

@@ -39,13 +39,21 @@ def without_aaaa(records):
     return [r for r in records if r.wType != TYPE_AAAA]
 
 
-def clean(samdb, names, dry_run=False):
-    """Entfernt AAAA an names; Rückgabe: Liste (Name, Anzahl entfernt)."""
+def missing(error):
+    """Name bzw. Zone gibt es nicht (WERRORError mit WERR_DNS_ERROR_NAME_DOES_NOT_EXIST)."""
+    return "NAME_DOES_NOT_EXIST" in str(error) or (error.args and error.args[0] == 9714)
+
+
+def clean(samdb, names, dry_run=False, log=print):
+    """Entfernt AAAA an names; Rückgabe: Liste (Name, Anzahl entfernt).
+    Andere Fehler als ein fehlender Name meldet log, ohne abzubrechen."""
     removed = []
     for name in names:
         try:
             records = samdb.dns_lookup(name)
-        except Exception:  # Name bzw. Zone nicht vorhanden (WERRORError)
+        except Exception as error:
+            if not missing(error):
+                log(f"FEHLER {name}: {error}")
             continue
         keep = without_aaaa(records)
         if len(keep) == len(records):
