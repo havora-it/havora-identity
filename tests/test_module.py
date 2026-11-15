@@ -1077,3 +1077,20 @@ def test_exposure():
     for entry in entries.values():
         assert entry["label"]["de"] and entry["label"]["en"] and entry["reason"]["de"] and entry["reason"]["en"]
     assert condition(entries["samadcon"]["when"], CONFIG)
+
+
+def test_id_token_claims_policy():
+    """id_token_claims (havora-core >= 0.136.0): eigene claims_policy mit id_token, havora_ad bleibt erhalten."""
+    sign = dict(CLIENTS[0], id="sign", id_token_claims=["email", "email_verified", "name"])
+    both = dict(CLIENTS[0], id="beides", id_token_claims=["name"],
+                scopes=["openid", "profile", "email", "groups", "havora_ad"])
+    oidc = authelia(clients=CLIENTS + [sign, both])["identity_providers"]["oidc"]
+    policies = oidc["claims_policies"]
+    assert policies["havora_sign"] == {"id_token": ["email", "email_verified", "name"]}
+    assert policies["havora_beides"] == {"id_token": ["name"], "custom_claims": {
+        "havora_ad_created": {"attribute": "havora_ad_created"}}}
+    assert "havora_ad" in policies
+    clients = {c["client_id"]: c for c in oidc["clients"]}
+    assert clients["sign"]["claims_policy"] == "havora_sign"
+    assert clients["beides"]["claims_policy"] == "havora_beides"
+    assert "claims_policy" not in clients[CLIENTS[0]["id"]]

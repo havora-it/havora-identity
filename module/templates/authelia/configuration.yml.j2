@@ -8,6 +8,8 @@
 {% macro client_policy(client) %}havora_{{ client.id | replace('-', '_') }}{% endmacro -%}
 {#- Name der eigenen Laufzeiten eines Clients (lifespans.custom) #}
 {% macro lifespan_name(client) %}havora_{{ client.id | replace('-', '_') }}{% endmacro -%}
+{#- Eigene claims_policy eines Clients mit id_token_claims -#}
+{% macro claims_name(client) %}havora_{{ client.id | replace('-', '_') }}{% endmacro -%}
 theme: auto
 # CA des DC (selbst signiert, von Samba erzeugt) für LDAPS
 certificates_directory: /etc/havora/certs
@@ -247,6 +249,17 @@ identity_providers:
         custom_claims:
           havora_ad_created:
             attribute: havora_ad_created
+{%- for client in oidc_clients if client.get('id_token_claims') %}
+      # Claims zusätzlich im ID-Token (oidc_clients[].id_token_claims,
+      # havora-core >= 0.136.0): Die Anwendung liest sie nicht über UserInfo
+      {{ claims_name(client) }}:
+        id_token: [{{ client.id_token_claims | join(', ') }}]
+{%- if 'havora_ad' in client.scopes %}
+        custom_claims:
+          havora_ad_created:
+            attribute: havora_ad_created
+{%- endif %}
+{%- endfor %}
 {%- set restricted = oidc_clients | selectattr('allowed_groups', 'defined') | rejectattr('allowed_groups', 'none') | list %}
 {%- if restricted %}
     # Zugang nur für Mitglieder der Gruppen, die das Modul nennt
@@ -301,7 +314,9 @@ identity_providers:
 {%- else %}
         authorization_policy: two_factor
 {%- endif %}
-{%- if 'havora_ad' in client.scopes %}
+{%- if client.get('id_token_claims') %}
+        claims_policy: {{ claims_name(client) }}
+{%- elif 'havora_ad' in client.scopes %}
         claims_policy: havora_ad
 {%- endif %}
 {%- if authelia.consent == 'pre-configured' %}
