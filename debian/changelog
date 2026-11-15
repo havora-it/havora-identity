@@ -13,7 +13,19 @@ havora-identity (0.53.0) unstable; urgency=medium
     ForestDnsZones aus früheren Versionen; A, SRV und AAAA anderer Rechner
     bleiben.
 
- -- Thorsten Spille <thorsten.spille@gmail.com>  Sun, 15 Nov 2026 13:55:29 +0100
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Sun, 15 Nov 2026 18:07:01 +0100
+
+havora-identity (0.52.0) unstable; urgency=medium
+
+  * Authelia: Clients mit oidc_clients[].id_token_claims (havora-core
+    >= 0.136.0) bekommen eine eigene claims_policy havora_<id> mit id_token
+    (z. B. email, email_verified, name für Documenso in havora-sign, das
+    diese Claims nur aus dem ID-Token liest). Fordert der Client auch
+    havora_ad an, enthält die Policy zusätzlich havora_ad_created. Ohne
+    Angabe bleibt alles wie bisher (ältere havora-core liefern das Feld
+    nicht).
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Sun, 15 Nov 2026 13:52:08 +0100
 
 havora-identity (0.51.0) unstable; urgency=medium
 
