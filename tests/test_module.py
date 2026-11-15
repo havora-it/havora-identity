@@ -1084,7 +1084,7 @@ def test_dc_registers_only_ipv4():
     smb = render("smb.conf.j2")
     assert re.search(rf"^\s*interfaces = {re.escape(FACTS['service_ip'])}$", smb, re.MULTILINE)
     # Lauschen bleibt auf allen Adressen im Pod (pasta liefert an die Dienst-Adresse)
-    assert "bind interfaces only" not in smb
+    assert not re.search(r"^\s*bind interfaces only\s*=", smb, re.MULTILINE)
     provision = (MODULE / "scripts" / "provision").read_text()
     assert '--option="interfaces = $HOST_IP"' in provision
     assert "--host-ip6" not in provision
