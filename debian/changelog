@@ -1,3 +1,20 @@
+havora-identity (0.53.0) unstable; urgency=medium
+
+  * Intern nur IPv4 im AD-DNS (#67): Der DC trug neben seiner A- auch eine
+    AAAA-Adresse ein (IPv6 des Hosts, die pasta in den Pod kopiert), lauscht
+    aber nur auf IPv4. net ads dns register auf Mitgliedern scheiterte,
+    Windows-Clients mit IPv6 zuerst liefen in Timeouts. Jetzt steht
+    interfaces = <Dienst-Adresse> in smb.conf und bei provision: Samba
+    trägt nur noch die IPv4-Adresse ein (Provisionierung und
+    samba_dnsupdate). Lauschen bleibt unverändert (ohne bind interfaces
+    only).
+  * scripts/dns-ipv4 entfernt bei jedem Start des DC (ExecStartPost) die
+    AAAA-Einträge von dc, Domäne, gc._msdcs, DomainDnsZones und
+    ForestDnsZones aus früheren Versionen; A, SRV und AAAA anderer Rechner
+    bleiben.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Sun, 15 Nov 2026 18:07:01 +0100
+
 havora-identity (0.52.0) unstable; urgency=medium
 
   * Authelia: Clients mit oidc_clients[].id_token_claims (havora-core

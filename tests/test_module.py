@@ -1079,6 +1079,22 @@ def test_exposure():
     assert condition(entries["samadcon"]["when"], CONFIG)
 
 
+def test_dc_registers_only_ipv4():
+    """Issue #67: Samba trägt nur die IPv4-Dienst-Adresse ins DNS ein, alte AAAA räumt der Start weg."""
+    smb = render("smb.conf.j2")
+    assert re.search(rf"^\s*interfaces = {re.escape(FACTS['service_ip'])}$", smb, re.MULTILINE)
+    # Lauschen bleibt auf allen Adressen im Pod (pasta liefert an die Dienst-Adresse)
+    assert not re.search(r"^\s*bind interfaces only\s*=", smb, re.MULTILINE)
+    provision = (MODULE / "scripts" / "provision").read_text()
+    assert '--option="interfaces = $HOST_IP"' in provision
+    assert not [x for x in provision.splitlines() if "--host-ip6" in x and not x.lstrip().startswith("#")]
+    samba = render("havora-identity-samba.container", quadlet=True).splitlines()
+    assert ("Volume=/usr/share/havora/modules/identity/scripts/dns-ipv4:/usr/local/sbin/havora-dns-ipv4:ro"
+            in samba)
+    assert ("ExecStartPost=-/usr/bin/podman exec havora-identity-samba python3 /usr/local/sbin/havora-dns-ipv4"
+            in samba)
+
+
 def test_id_token_claims_policy():
     """id_token_claims (havora-core >= 0.136.0): eigene claims_policy mit id_token, havora_ad bleibt erhalten."""
     sign = dict(CLIENTS[0], id="sign", id_token_claims=["email", "email_verified", "name"])
