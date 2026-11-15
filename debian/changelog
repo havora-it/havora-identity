@@ -8,7 +8,7 @@ havora-identity (0.52.0) unstable; urgency=medium
     Angabe bleibt alles wie bisher (ältere havora-core liefern das Feld
     nicht).
 
- -- Thorsten Spille <thorsten.spille@gmail.com>  Wed, 11 Nov 2026 15:10:00 +0100
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Sun, 15 Nov 2026 13:52:08 +0100
 
 havora-identity (0.51.0) unstable; urgency=medium
 
