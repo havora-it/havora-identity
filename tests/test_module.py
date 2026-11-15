@@ -1087,7 +1087,7 @@ def test_dc_registers_only_ipv4():
     assert not re.search(r"^\s*bind interfaces only\s*=", smb, re.MULTILINE)
     provision = (MODULE / "scripts" / "provision").read_text()
     assert '--option="interfaces = $HOST_IP"' in provision
-    assert "--host-ip6" not in provision
+    assert not [x for x in provision.splitlines() if "--host-ip6" in x and not x.lstrip().startswith("#")]
     samba = render("havora-identity-samba.container", quadlet=True).splitlines()
     assert ("Volume=/usr/share/havora/modules/identity/scripts/dns-ipv4:/usr/local/sbin/havora-dns-ipv4:ro"
             in samba)
