@@ -1,3 +1,10 @@
+havora-identity (0.54.0) unstable; urgency=medium
+
+  * module.yaml: tier required (Grundsystem, ADR 0045) statt base.
+  * Depends: havora-core (>= 0.138.0) für die neuen Werte von tier.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Mon, 16 Nov 2026 19:39:02 +0100
+
 havora-identity (0.53.0) unstable; urgency=medium
 
   * Intern nur IPv4 im AD-DNS (#67): Der DC trug neben seiner A- auch eine
