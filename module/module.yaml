@@ -4,7 +4,7 @@
 # (Verwaltung des AD).
 name: identity
 package: havora-identity
-tier: base
+tier: required
 user: hv-identity
 # Samba vergibt Unix-IDs ab 3 000 000 (idmap.ldb); mit kleinerem Bereich
 # scheitert die Provisionierung (Spike A)
