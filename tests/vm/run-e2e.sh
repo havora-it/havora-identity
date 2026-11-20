@@ -55,7 +55,7 @@ check "Forward-Auth (admin): ohne Anmeldung, mit 2FA, nur Passwort" e2e forward-
 check "Forward-Auth: Nicht-Admin an admin abgewiesen, an anderer Adresse zugelassen" e2e forward-auth-deny
 check "Sitzungen in Valkey (Socket, Gruppe), überstehen Neustart von Authelia; 1h, kein Angemeldet bleiben" e2e session-valkey
 check "OIDC: Code-Flow mit PKCE, Token, userinfo" e2e oidc
-check "OIDC: Nutzer ohne Gruppe abgewiesen, Seite „Kein Zugang“ von havora-proxy (ab 0.27.0)" e2e oidc-denied
+check "OIDC: Nutzer ohne Gruppe abgewiesen, Seite 'Kein Zugang' von havora-proxy (ab 0.27.0)" e2e oidc-denied
 
 echo "== SAMADCON"
 check "SAMADCON: Anmeldeseite, Anmeldung mit AD-Konto" e2e samadcon
