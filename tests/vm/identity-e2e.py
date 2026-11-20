@@ -526,7 +526,7 @@ def step_oidc_denied():
             fail(f"Seite über Caddy: HTTP {code}, {want!r} fehlt: {page[:300]!r}")
     if code != "403":
         fail(f"Seite über Caddy: HTTP {code}, erwartet 403")
-    print(f"OK havora-proxy zeigt „Kein Zugang zu „E2E-Gruppe““ (403) mit Gruppe und Link zur Startseite")
+    print("OK havora-proxy zeigt „Kein Zugang zu „E2E-Gruppe““ (403) mit Gruppe und Link zur Startseite")
 
 
 def step_samadcon_without_sso():
