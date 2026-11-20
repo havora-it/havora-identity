@@ -11,5 +11,12 @@ oidc_clients:
     name: E2E-Test
     redirect_uris: ["https://e2e-client.{{ config.domain.primary }}/callback"]
     scopes: [openid, profile, email, groups]
+  # Nur für Mitglieder von havora-e2e-gruppe (gibt es nicht): Abweisung
+  # mit access_denied und Seite „Kein Zugang“ von havora-proxy
+  - id: havora-e2e-gruppe
+    name: E2E-Gruppe
+    redirect_uris: ["https://e2e-client.{{ config.domain.primary }}/gruppe/callback"]
+    scopes: [openid, profile]
+    allowed_groups: "['havora-e2e-gruppe']"
 ldap_accounts:
   - name: e2e

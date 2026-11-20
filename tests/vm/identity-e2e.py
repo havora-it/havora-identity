@@ -485,6 +485,50 @@ def samadcon_request(method, path, body=None, idp="e2e-anna"):
     return response.status, response.read()
 
 
+def step_oidc_denied():
+    """Nutzer ohne Gruppe (allowed_groups des Clients havora-e2e-gruppe aus oidctest):
+    Authelia weist mit error=access_denied an die Redirect-URI ab, havora-proxy (ab
+    0.27.0) fängt die Rückleitung ab und zeigt „Kein Zugang“ mit Gruppe und Link zur
+    Startseite, statt sie an die Anwendung weiterzugeben."""
+    d = domain()
+    client = "havora-e2e-gruppe"
+    redirect = f"https://e2e-client.{d}/gruppe/callback"
+    s = second_factor("e2e-anna")
+    verifier = secrets.token_urlsafe(48)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+    query = urllib.parse.urlencode({
+        "client_id": client, "response_type": "code", "redirect_uri": redirect, "scope": "openid profile",
+        "state": secrets.token_urlsafe(16), "nonce": secrets.token_urlsafe(16),
+        "code_challenge": challenge, "code_challenge_method": "S256"})
+    status, headers, _ = s.request("GET", "/api/oidc/authorization?" + query)
+    location = headers.get("location", "")
+    params = urllib.parse.parse_qs(urllib.parse.urlparse(location).query)
+    if status not in (302, 303) or not location.startswith(redirect + "?") or params.get("error") != ["access_denied"]:
+        fail(f"Authelia: HTTP {status}, erwartet Rückleitung mit error=access_denied: {location[:200]}")
+    print(f"OK Authelia weist e2e-anna (nicht in havora-e2e-gruppe) ab: {params.get('error_description', [''])[0][:90]}")
+    # Rückleitung über Caddy wie im Browser (443 → 10443, SNI des Clients)
+    target = urllib.parse.urlparse(location)
+    context = ssl.create_default_context()
+    context.check_hostname, context.verify_mode = False, ssl.CERT_NONE
+    raw = socket.create_connection(("127.0.0.1", 10443), timeout=30)
+    with context.wrap_socket(raw, server_hostname=target.hostname) as tls:
+        tls.sendall(f"GET {target.path}?{target.query} HTTP/1.1\r\nHost: {target.hostname}\r\n"
+                    "Connection: close\r\nAccept: text/html\r\n\r\n".encode())
+        data = b""
+        while chunk := tls.recv(65536):
+            data += chunk
+    head, _, body = data.partition(b"\r\n\r\n")
+    page = body.decode(errors="replace")
+    code = head.split(b" ", 2)[1].decode() if head else "?"
+    for want in ("Kein Zugang zu „E2E-Gruppe“", "Mitglieder der Gruppe „havora-e2e-gruppe“",
+                 f'<a href="https://start.{d}/">Zur Startseite</a>'):
+        if want not in page:
+            fail(f"Seite über Caddy: HTTP {code}, {want!r} fehlt: {page[:300]!r}")
+    if code != "403":
+        fail(f"Seite über Caddy: HTTP {code}, erwartet 403")
+    print(f"OK havora-proxy zeigt „Kein Zugang zu „E2E-Gruppe““ (403) mit Gruppe und Link zur Startseite")
+
+
 def step_samadcon_without_sso():
     """Notfallweg identity.samadcon.require_sso: false: Anmeldung direkt ohne Remote-User."""
     status, data = samadcon_request("POST", "/api/v1/auth/login",
@@ -962,7 +1006,7 @@ def step_system_ou(*extra):
 
 def main():
     steps = {"users": step_users, "totp": step_totp, "forward-auth": step_forward_auth,
-             "forward-auth-deny": step_forward_auth_deny, "session-valkey": lambda: step_session_valkey(*sys.argv[2:3]), "oidc": step_oidc, "samadcon": step_samadcon, "samadcon-without-sso": step_samadcon_without_sso,
+             "forward-auth-deny": step_forward_auth_deny, "session-valkey": lambda: step_session_valkey(*sys.argv[2:3]), "oidc": step_oidc, "oidc-denied": step_oidc_denied, "samadcon": step_samadcon, "samadcon-without-sso": step_samadcon_without_sso,
              "service-account": step_service_account,
              "system-ou": lambda: step_system_ou(*sys.argv[2:]),
              "reserved-placeholder": lambda: step_reserved_placeholder(*sys.argv[2:3]),
