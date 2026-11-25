@@ -261,7 +261,7 @@ def certsync(conf, run=subprocess.run, follow=True):
     picked, reason = select(conf)
     if picked is None:
         print(f"havora-identity certsync: {reason}; Samba behält das bisherige Zertifikat")
-        if follow and proxy_busy(run):
+        if follow and proxy_busy():
             # Upgrade-Lauf 2026-11-25: certsync lief 3 s vor dem Reload von
             # havora-proxy; erst der Timer übernahm das Zertifikat (15 min WARN)
             print(f"havora-identity certsync: havora-proxy holt es gerade, {WAIT_UNIT} wartet bis zu {PROXY_WAIT} s")
@@ -311,7 +311,7 @@ def certsync(conf, run=subprocess.run, follow=True):
 def wait(conf, run=subprocess.run, sleep=time.sleep):
     """Nachläufer: bis zu PROXY_WAIT warten, solange havora-proxy holt und kein Zertifikat passt; dann certsync."""
     for _ in range(PROXY_WAIT // PROXY_PAUSE):
-        if select(conf)[0] is not None or not proxy_busy(run):
+        if select(conf)[0] is not None or not proxy_busy():
             break
         sleep(PROXY_PAUSE)
     return certsync(conf, run, follow=False)
