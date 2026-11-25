@@ -378,3 +378,94 @@ def test_certsync_symlink_in_caddy_storage(tmp_path, pki):
     with pytest.raises(Exception, match="Symlink"):
         cs.certsync(conf, Runner())
     assert b"GEHEIM" not in (tmp_path / "tls" / "key.pem").read_bytes()
+
+
+# --- Upgrade-Lauf 2026-11-25: certsync lief 3 s vor dem Reload von
+# havora-proxy, das Zertifikat kam erst mit dem Timer (15 min WARN)
+
+class States(Runner):
+    """systemctl is-active liefert states[unit] (Liste: nacheinander, letzter Wert bleibt)."""
+    def __init__(self, states):
+        super().__init__()
+        self.states = states
+
+    def __call__(self, argv, **kw):
+        self.calls.append(argv)
+        out = ""
+        if "is-active" in argv:
+            seq = self.states.get(argv[-1], [""])
+            out = seq.pop(0) if len(seq) > 1 else seq[0]
+        return type("R", (), {"returncode": 0, "stdout": out + "\n", "stderr": ""})()
+
+
+def test_proxy_busy(tmp_path, monkeypatch):
+    cs = load()
+    conf_dir = tmp_path / "proxy.d"
+    (conf_dir / "sub").mkdir(parents=True)
+    site = conf_dir / "sub" / "identity-dc.caddy"
+    site.write_text("x")
+    old = time.time() - 1000
+    for p in (site, conf_dir / "sub", conf_dir):
+        os.utime(p, (old, old))
+    monkeypatch.setattr(cs, "PROXY_CONF", (str(conf_dir), str(tmp_path / "fehlt")))
+    assert not cs.proxy_busy(States({}))
+    assert cs.proxy_busy(States({"havora-proxy-caddy.service": ["reloading"]}))
+    assert cs.proxy_busy(States({"havora-proxy-reload.service": ["activating"]}))
+    os.utime(site)                                                  # frisch geschrieben
+    assert cs.proxy_busy(States({}))
+    assert not cs.proxy_busy(States({}), now=time.time() + cs.PROXY_WAIT + 1)
+
+
+def test_follow_up_when_proxy_busy(tmp_path, pki, monkeypatch, capsys):
+    cs = load()
+    conf = setup_le(tmp_path, pki)
+    monkeypatch.setattr(cs, "proxy_busy", lambda run=None: True)
+    run = Runner()
+    assert cs.certsync(conf, run) == []
+    assert run.calls[-1][:2] == ["systemd-run", "--no-block"]
+    assert run.calls[-1][-1] == "wait" and f"--unit={cs.WAIT_UNIT}" in run.calls[-1]
+    assert "wartet bis zu 330 s" in capsys.readouterr().out
+    # Nachläufer startet keinen weiteren; ohne laufendes Holen auch der Dienst nicht
+    run.calls.clear()
+    assert cs.certsync(conf, run, follow=False) == [] and run.calls == []
+    monkeypatch.setattr(cs, "proxy_busy", lambda run=None: False)
+    assert cs.certsync(conf, run) == [] and run.calls == []
+
+
+def test_wait_takes_certificate(tmp_path, pki, monkeypatch):
+    cs = load()
+    conf = setup_le(tmp_path, pki)
+    monkeypatch.setattr(cs, "proxy_busy", lambda run=None: True)
+    sleeps = []
+
+    def sleep(s):
+        sleeps.append(s)
+        if len(sleeps) == 2:                                       # havora-proxy hat es geholt
+            store_cert(tmp_path, LE_DIR, "wildcard_.ad.muster.de", pki["certs"]["wildcard"])
+
+    run = Runner()
+    assert cs.wait(conf, run, sleep) == ["key.pem", "cert.pem", "ca.pem"]
+    assert sleeps == [cs.PROXY_PAUSE] * 2
+    assert not any(c[0] == "systemd-run" for c in run.calls)
+
+
+def test_wait_bounded(tmp_path, pki, monkeypatch):
+    cs = load()
+    conf = setup_le(tmp_path, pki)
+    monkeypatch.setattr(cs, "proxy_busy", lambda run=None: True)
+    sleeps, run = [], Runner()
+    assert cs.wait(conf, run, sleeps.append) == []
+    assert len(sleeps) == cs.PROXY_WAIT // cs.PROXY_PAUSE
+    assert run.calls == []                                         # kein weiterer Nachläufer
+    # havora-proxy fertig, ohne Zertifikat: sofort weiter wie bisher
+    sleeps.clear()
+    monkeypatch.setattr(cs, "proxy_busy", lambda run=None: False)
+    assert cs.wait(conf, run, sleeps.append) == [] and sleeps == []
+
+
+def test_status_waiting(tmp_path, pki):
+    cs = load()
+    conf = setup(tmp_path, pki)
+    line = cs.status(conf, States({cs.WAIT_UNIT: ["active"]}))
+    assert line.startswith('0 "Identity_LDAPS_Zertifikat" - LDAPS wartet auf das Zertifikat von havora-proxy')
+    assert cs.status(conf, States({cs.WAIT_UNIT: ["inactive"]})).startswith("1 ")

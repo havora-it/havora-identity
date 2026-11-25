@@ -30,6 +30,14 @@ und Rechte bleiben): Container binden ca.pem als Datei ein. Das
 selbst signierte Original bleibt einmal in tls/samba-selbstsigniert/; einen
 automatischen Rückfall darauf gibt es nicht.
 
+Fehlt das Zertifikat noch, während havora-proxy es gerade holt (seine
+Konfiguration ist jünger als PROXY_WAIT bzw. Reload oder Start laufen),
+startet certsync einen Nachläufer (havora-identity-certsync-wait, transient
+über systemd-run): Er wartet bis zu PROXY_WAIT (330 s) auf das Zertifikat
+und übernimmt es dann. Nicht im Dienst selbst gewartet: havora apply lädt
+certsync vor havora-proxy neu und wartet auf den Dienst (Upgrade-Lauf
+2026-11-25). Der Timer bleibt der Rückfall.
+
 Ohne /etc/havora/identity-certsync.conf (kein havora-proxy) tut es nichts.
 Läuft als root (havora-identity-certsync.service, Timer 15 min).
 """
@@ -54,6 +62,50 @@ SAMBA_EXEC = os.environ.get("HAVORA_SAMBA_EXEC", "/usr/sbin/havora-samba-exec")
 RESTART_ON_CA = ("havora-identity-authelia.service", "havora-identity-samadcon.service")
 SYSTEM_CA_PATH = "/etc/ssl/certs"
 PEM = re.compile(rb"-----BEGIN CERTIFICATE-----\r?\n.+?-----END CERTIFICATE-----", re.S)
+
+
+# Höchstens so lange auf ein Zertifikat warten, das havora-proxy gerade holt
+# (wie havora-turn certsync: Start mit TimeoutStartSec=300 plus Luft)
+PROXY_WAIT = 330
+PROXY_PAUSE = 3
+PROXY_CONF = ("/etc/havora/proxy.d", "/etc/havora/proxy")
+PROXY_UNITS = ((None, "havora-proxy-reload.service"), ("hv-proxy", "havora-proxy-caddy.service"))
+WAIT_UNIT = "havora-identity-certsync-wait.service"
+
+
+def unit_state(unit, user=None, run=subprocess.run):
+    """systemctl is-active (Nutzer-Manager mit user), "" ohne systemd."""
+    argv = (["systemctl", "--user", "-M", f"{user}@"] if user else ["systemctl"]) + ["is-active", unit]
+    try:
+        done = run(argv, capture_output=True, text=True)
+    except OSError:
+        return ""
+    return (done.stdout or "").strip()
+
+
+def newest_mtime(top):
+    """Jüngste mtime unter top (ohne Symlinks zu folgen), 0 wenn es fehlt."""
+    newest = 0
+    for root, dirs, files in os.walk(top):
+        for name in dirs + files:
+            try:
+                newest = max(newest, os.lstat(os.path.join(root, name)).st_mtime)
+            except OSError:
+                pass
+    try:
+        newest = max(newest, os.lstat(top).st_mtime)
+    except OSError:
+        pass
+    return newest
+
+
+def proxy_busy(run=subprocess.run, conf_dirs=None, now=None):
+    """Holt havora-proxy gerade Zertifikate? Konfiguration frisch geschrieben (apply, Upgrade) oder
+    Reload bzw. Start von Caddy laufen."""
+    now = time.time() if now is None else now
+    if any(newest_mtime(d) > now - PROXY_WAIT for d in (PROXY_CONF if conf_dirs is None else conf_dirs)):
+        return True
+    return any(unit_state(unit, user, run) in ("activating", "reloading") for user, unit in PROXY_UNITS)
 
 
 def read_conf(path=CONF):
@@ -200,8 +252,8 @@ def write_in_place(d, name, data, mode, uid, gid):
     return True
 
 
-def certsync(conf, run=subprocess.run):
-    """Gibt die geänderten Dateien zurück."""
+def certsync(conf, run=subprocess.run, follow=True):
+    """Gibt die geänderten Dateien zurück. follow: Nachläufer starten, wenn havora-proxy noch holt."""
     tls = conf["TLS_DIR"]
     if safefs.stat(tls) is None:
         print(f"havora-identity certsync: {tls} fehlt noch (Samba nicht gestartet)")
@@ -209,6 +261,13 @@ def certsync(conf, run=subprocess.run):
     picked, reason = select(conf)
     if picked is None:
         print(f"havora-identity certsync: {reason}; Samba behält das bisherige Zertifikat")
+        if follow and proxy_busy():
+            # Upgrade-Lauf 2026-11-25: certsync lief 3 s vor dem Reload von
+            # havora-proxy; erst der Timer übernahm das Zertifikat (15 min WARN)
+            print(f"havora-identity certsync: havora-proxy holt es gerade, {WAIT_UNIT} wartet bis zu {PROXY_WAIT} s")
+            run(["systemd-run", "--no-block", "--collect", "--quiet", f"--unit={WAIT_UNIT}",
+                 "--description=Havora Workspace: auf das LDAPS-Zertifikat von havora-proxy warten",
+                 os.path.abspath(__file__), "wait"], check=False)
         return []
     crt, key, ca = picked
     changed = []
@@ -249,6 +308,15 @@ def certsync(conf, run=subprocess.run):
     return changed
 
 
+def wait(conf, run=subprocess.run, sleep=time.sleep):
+    """Nachläufer: bis zu PROXY_WAIT warten, solange havora-proxy holt und kein Zertifikat passt; dann certsync."""
+    for _ in range(PROXY_WAIT // PROXY_PAUSE):
+        if select(conf)[0] is not None or not proxy_busy():
+            break
+        sleep(PROXY_PAUSE)
+    return certsync(conf, run, follow=False)
+
+
 def restart(conf, units, run=subprocess.run):
     user = conf.get("USER", "hv-identity")
     run(["systemctl", "--user", "-M", f"{user}@", "try-restart", *units], check=False)
@@ -270,7 +338,7 @@ def days_left(tmp, cert):
     return (end - time.time()) / 86400
 
 
-def status(conf):
+def status(conf, run=subprocess.run):
     """Zeile für havora status: Zertifikat in TLS_DIR vom erwarteten Aussteller, gültig für HOST."""
     issuer = "havora-pki" if conf.get("ROOT") else "Let's Encrypt"
     stage = conf.get("CERT_STAGE")
@@ -288,6 +356,9 @@ def status(conf):
     host = conf.get("HOST")
     with tempfile.TemporaryDirectory(prefix="havora-certsync-") as tmp:
         if original is None or cert == original:
+            if unit_state(WAIT_UNIT, None, run) in ("active", "activating"):
+                return (f"0 {SERVICE} - LDAPS wartet auf das Zertifikat von havora-proxy ({want} für {host}, "
+                        f"bis zu {PROXY_WAIT} s, {WAIT_UNIT})")
             return (f"1 {SERVICE} - LDAPS noch mit dem selbst signierten Zertifikat von Samba; "
                     f"erwartet {want} für {host} (havora-identity-certsync.service, havora cert)")
         if not chain or len(anchors) != 1:
@@ -332,7 +403,10 @@ def main(argv):
     if not CONF.exists():
         return 0
     try:
-        certsync(read_conf())
+        if argv[:1] == ["wait"]:
+            wait(read_conf())
+        else:
+            certsync(read_conf())
     except (OSError, KeyError, safefs.SafeFsError) as e:
         print(f"havora-identity certsync: {e}", file=sys.stderr)
         return 1

@@ -1,3 +1,21 @@
+havora-identity (0.54.1) unstable; urgency=medium
+
+  * certsync wartet auf havora-proxy (Upgrade-Lauf 2026-11-25): Nach einem
+    Upgrade lief certsync 3 s vor dem Reload von havora-proxy, fand noch
+    kein Zertifikat für *.<realm>, und erst der 15-min-Timer übernahm es
+    (bis dahin WARN „LDAPS noch mit dem selbst signierten Zertifikat“).
+    Fehlt das Zertifikat, während havora-proxy es gerade holt
+    (Konfiguration jünger als 330 s, Reload bzw. Start von Caddy laufen),
+    startet certsync den transienten Nachläufer
+    havora-identity-certsync-wait (systemd-run): Er wartet wie havora-turn
+    certsync bis zu 330 s und übernimmt es dann. Nicht im Dienst selbst,
+    sonst hielte havora apply den Reload von havora-proxy auf. Der Timer
+    bleibt der Rückfall.
+  * Status: Solange der Nachläufer wartet, OK „wartet auf das Zertifikat
+    von havora-proxy“ statt WARN.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Wed, 25 Nov 2026 18:00:00 +0100
+
 havora-identity (0.54.0) unstable; urgency=medium
 
   * module.yaml: tier required (Grundsystem, ADR 0045) statt base.
