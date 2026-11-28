@@ -57,6 +57,7 @@
               "description": "Zustimmung bei OIDC-Anmeldungen an Modulen: pre-configured (einmal je Anwendung, ein Jahr gemerkt), explicit (jedes Mal), implicit (nie fragen)"
             },
             "log_level": {
+              "description": "Protokollstufe von Authelia; debug nur zur Fehlersuche (protokolliert viel)",
               "enum": [
                 "error",
                 "warn",
