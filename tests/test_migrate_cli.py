@@ -115,7 +115,7 @@ def test_apply_snapshot_then_move_then_refresh(container):
     assert tool.migrate(apply=True, yes=True, snapshot_run=snap, unit_run=unit, out=out) == 0
     assert snap.calls == [[tool.HAVORA, "snapshot", "manuell"]]
     assert [c[0] for c in container.calls] == ["migrate-plan", "migrate-apply"]
-    started = [c[-1] for c in unit.calls if c[1] == "start"]
+    started = [c[-1] for c in unit.calls if c[1] == "restart"]
     assert started == ["havora-identity-directory.service", "havora-archive-setup.service"]
     text = out.getvalue()
     assert "Snapshot update-manuell-20261130T120000Z" in text and "3 Objekt(e) umgezogen, 0 Fehler" in text

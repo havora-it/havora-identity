@@ -1058,7 +1058,7 @@ def migrate_snapshot(run=subprocess.run):
 
 
 def refresh_units(run=subprocess.run, out=sys.stdout):
-    """Abgleiche der Module neu starten, die DNs lesen; gibt die gescheiterten zurück."""
+    """Abgleiche der Module neu laufen lassen, die DNs lesen; gibt die gescheiterten zurück."""
     failed = []
     for unit in REFRESH_UNITS:
         known = run(["systemctl", "show", "-P", "LoadState", unit], capture_output=True, text=True,
@@ -1066,7 +1066,8 @@ def refresh_units(run=subprocess.run, out=sys.stdout):
         if known.stdout.strip() != "loaded":
             continue
         try:
-            done = run(["systemctl", "start", unit], capture_output=True, text=True, stdin=subprocess.DEVNULL,
+            # restart: oneshot mit RemainAfterExit (archive setup) liefe bei start nicht erneut (E2E 2026-11-30)
+            done = run(["systemctl", "restart", unit], capture_output=True, text=True, stdin=subprocess.DEVNULL,
                        timeout=900)
             ok = done.returncode == 0
         except subprocess.TimeoutExpired:
