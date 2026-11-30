@@ -1,0 +1,13 @@
+[Unit]
+Description=Havora Workspace: Verzeichnis im AD abgleichen (OU-Baum, Gruppen der Module)
+After=havora-unlock.service
+ConditionPathIsMountPoint=/srv/hv/identity
+
+[Service]
+Type=oneshot
+# Startet den Container havora-identity-directory (hv-identity) und kopiert
+# dessen Ergebnis für havora status und havora-core (ADR 0052)
+ExecStart=/usr/bin/python3 /usr/share/havora/modules/identity/scripts/directory sync
+StateDirectory=havora-identity
+StateDirectoryMode=0700
+TimeoutStartSec=900

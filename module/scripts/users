@@ -73,9 +73,10 @@ class SamAD:
         result["groups"].add("domain users")
         return result
 
-    def create(self, user, password):
+    def create(self, user, password, ou=None):
+        """ou: OU ohne Domänenteil (z. B. OU=Users,OU=Havora); None: Standardcontainer."""
         self.db.newuser(user["username"], password, useusernameascn=True, givenname=user["given_name"],
-                        surname=user["surname"], mailaddress=user["email"])
+                        surname=user["surname"], mailaddress=user["email"], userou=ou)
 
     def set(self, dn, attr, value):
         msg = self.ldb.Message()
@@ -87,8 +88,16 @@ class SamAD:
         return self._find("(&(objectClass=group)(sAMAccountName=%s))" % self.ldb.binary_encode(group),
                           ["cn"]) is not None
 
-    def create_group(self, group):
-        self.db.newgroup(group, description="Havora: angelegt aus der Antwortdatei (users.groups)")
+    def create_group(self, group, ou=None):
+        self.db.newgroup(group, groupou=ou, description="Havora: angelegt aus der Antwortdatei (users.groups)")
+
+    def ou_exists(self, ou):
+        """Gibt es die OU (ohne Domänenteil) in dieser Domäne?"""
+        try:
+            return len(self.db.search(base=f"{ou},{self.db.domain_dn()}", scope=self.ldb.SCOPE_BASE,
+                                      attrs=["1.1"])) == 1
+        except self.ldb.LdbError:
+            return False
 
     def add_member(self, group, name):
         self.db.add_remove_group_members(group, [name], add_members_operation=True)
@@ -131,8 +140,15 @@ def log(text):
     print(text, flush=True)
 
 
-def sync_user(ad, user):
-    """Ein Nutzer; gibt die Zahl der Änderungen zurück."""
+def relative(dn):
+    """DN ohne Domänenteil (DC=…), wie newuser/newgroup ihn als userou/groupou erwarten."""
+    return ",".join(p for p in (dn or "").split(",") if not p.strip().upper().startswith("DC=")) or None
+
+
+def sync_user(ad, user, userou=None, groupou=None):
+    """Ein Nutzer; gibt die Zahl der Änderungen zurück. userou/groupou: OUs
+    für neue Nutzer bzw. Gruppen ohne Domänenteil (ADR 0052), None:
+    Standardcontainer der Domäne."""
     name = user["username"]
     state = load_state(name)
     current = ad.user(name)
@@ -144,7 +160,7 @@ def sync_user(ad, user):
         problem = policy_problem(user["password"])
         if problem:
             raise ValueError(f"Erstpasswort (Secret user_{name}) {problem}, Konto nicht angelegt")
-        ad.create(user, user["password"])
+        ad.create(user, user["password"], userou)
         current = ad.user(name)
         log(f"{name}: angelegt (Erstpasswort aus dem Secret user_{name})")
         if user.get("must_change_password"):
@@ -176,7 +192,7 @@ def sync_user(ad, user):
         if group.lower() in known or group.lower() in current["groups"]:
             continue
         if not ad.group_exists(group):
-            ad.create_group(group)
+            ad.create_group(group, groupou)
             log(f"Gruppe {group} angelegt")
         ad.add_member(group, name)
         log(f"{name}: in {group} aufgenommen")
@@ -186,12 +202,21 @@ def sync_user(ad, user):
     return changes
 
 
-def sync(ad, users):
+def target_ous(ad, data):
+    """(userou, groupou) aus users.json ohne Domänenteil; fehlt die OU im AD: None (Standardcontainer)."""
+    result = []
+    for key in ("userou", "groupou"):
+        ou = relative(data.get(key))
+        result.append(ou if ou and ad.ou_exists(ou) else None)
+    return tuple(result)
+
+
+def sync(ad, users, userou=None, groupou=None):
     """Alle Nutzer; ein Fehler bei einem Nutzer hält die anderen nicht auf. Gibt (Änderungen, Fehler) zurück."""
     changes, errors = 0, 0
     for user in users:
         try:
-            changes += sync_user(ad, user)
+            changes += sync_user(ad, user, userou, groupou)
         except Exception as e:  # Samba wirft ldb.LdbError u. a.; Passwort nie ausgeben
             errors += 1
             log(f"FEHLER {user['username']}: {str(e)[:200]}")
@@ -201,11 +226,13 @@ def sync(ad, users):
 def main(argv):
     path = Path(argv[1] if len(argv) > 1 else "/etc/havora/users.json")
     try:
-        users = json.loads(path.read_text())["users"]
+        data = json.loads(path.read_text())
+        users = data["users"]
     except FileNotFoundError:
         log("keine Nutzerliste, nichts zu tun")
         return 0
-    changes, errors = sync(SamAD(), users)
+    ad = SamAD()
+    changes, errors = sync(ad, users, *target_ous(ad, data))
     log(f"Nutzer aus der Antwortdatei: {len(users)}, {changes} Änderung(en)"
         + (f", {errors} FEHLER" if errors else ""))
     # Ein fehlerhafter Nutzer darf die Anmeldung (Authelia startet nach

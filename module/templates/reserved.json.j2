@@ -3,6 +3,11 @@
     (module.yaml: reserved_accounts, havora-smtp-<modul>, havora-bot-<modul>).
     Liest scripts/reserved: apply im Container havora-identity-samba-accounts
     (Platzhalter), scan auf dem Host (havora status). Ohne Secrets. -#}
+{#- OUs und Gruppe der Dienstkonten aus havora-core (>= 0.165.0, ADR 0052):
+    folgen dem Baum, den havora-identity meldet (alt: alles in Havora-System,
+    neu: Reserved, Service Accounts unter OU=System,OU=Havora). -#}
 {{ {"prefixes": reserved.prefixes, "names": reserved.names, "ou": reserved.ou,
     "base_dn": "DC=" ~ config.identity.realm.lower().split(".") | join(",DC="),
+    "ou_dn": directory_ou('reserved'), "service_ou_dn": directory_ou('service_accounts'),
+    "system_ou_dn": directory_ou('system'), "service_group_dn": service_group_dn(),
     "accounts": reserved_accounts} | tojson(indent=1) }}

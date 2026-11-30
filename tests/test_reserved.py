@@ -95,6 +95,7 @@ class FakeAD:
         self.fail = set()
         # Mitglieder von havora-service-accounts; Schreibweise je Konto
         self.service, self.names = set(), {}
+        self.group_dn = f"CN=havora-service-accounts,CN=Users,{DOMAIN}"
 
     def domain_dn(self):
         return DOMAIN
@@ -115,8 +116,8 @@ class FakeAD:
         if name in self.fail:
             raise RuntimeError("samba-tool user: Name zu lang")
         assert "Platzhalter" in description
-        # samba-tool user add legt das Konto aktiv an
-        self.accounts[name.lower()] = [f"CN={name},OU={ou},{DOMAIN}", 512]
+        # samba-tool user add legt das Konto aktiv an (ou ohne Domänenteil)
+        self.accounts[name.lower()] = [f"CN={name},{ou},{DOMAIN}", 512]
 
     def disable(self, name):
         self.calls.append(("disable", name))
@@ -129,8 +130,8 @@ class FakeAD:
         self.calls.append(("ace", dn, ace))
         self.acl[dn] = ace + self.acl.get(dn, "(A;;RP;;;AU)")
 
-    def service_accounts(self, domain_dn, names):
-        assert domain_dn == DOMAIN
+    def service_accounts(self, group_dn, names):
+        assert group_dn == self.group_dn
         self.calls.append(("search", tuple(names)))
         return [(dn, name) for key, (dn, _) in self.accounts.items()
                 for name in [self.names.get(key, key)]
@@ -271,14 +272,14 @@ def test_samba_tool_commands():
     ad = reserved.SambaTool(run)
     assert ad.domain_dn() == DOMAIN
     assert ad.account("havora-admin") == (f"CN=havora-admin,{OU}", 514)
-    ad.create_placeholder("havora-admin", "Havora-System", "Havora: Platzhalter")
+    ad.create_placeholder("havora-admin", "OU=Havora-System", "Havora: Platzhalter")
     assert calls[-1][:6] == ["samba-tool", "user", "add", "havora-admin", "--random-password",
                              "--userou=OU=Havora-System"]
     ad.add_ace(OU, "(D;;DCSDDT;;;WD)")
     assert calls[-1][:5] == ["samba-tool", "dsacl", "set", f"--objectdn={OU}", "--sddl=(D;;DCSDDT;;;WD)"]
     ad.move("havora-authelia", OU)
     assert calls[-1] == ["samba-tool", "user", "move", "havora-authelia", OU, "-H", reserved.SAM]
-    ad.service_accounts(DOMAIN, ["havora-adressbuch", "a*b"])
+    ad.service_accounts(f"CN=havora-service-accounts,CN=Users,{DOMAIN}", ["havora-adressbuch", "a*b"])
     expr = calls[-1][3]
     assert calls[-1][:3] == ["ldbsearch", "-H", reserved.SAM] and calls[-1][4] == "sAMAccountName"
     assert expr == ("(&(objectClass=user)(!(objectClass=computer))(|"
@@ -389,3 +390,39 @@ def test_status_lines_match_havora_status_format(tmp_path):
     assert line_re.match(reserved.status(state))
     state.write_text(json.dumps({"time": int(time.time()), "findings": []}))
     assert line_re.match(reserved.status(state))
+
+
+# --- Baum OU=Havora (ADR 0052) ---------------------------------------------
+
+NEW = {**CONFIG, "base_dn": DOMAIN, "ou_dn": f"OU=Reserved,OU=System,OU=Havora,{DOMAIN}",
+       "service_ou_dn": f"OU=Service Accounts,OU=System,OU=Havora,{DOMAIN}",
+       "system_ou_dn": f"OU=System,OU=Havora,{DOMAIN}",
+       "service_group_dn": f"CN=havora-service-accounts,OU=Groups,OU=System,OU=Havora,{DOMAIN}"}
+
+
+def test_new_tree_move_and_placeholders():
+    """Neuer Baum: Dienstkonten nach Service Accounts, Platzhalter in Reserved; OUs und Schutz legt directory an."""
+    ad = FakeAD()
+    ad.objects |= {NEW["ou_dn"], NEW["service_ou_dn"]}
+    ad.group_dn = NEW["service_group_dn"]
+    users(ad, "havora-authelia")
+    assert reserved.move(NEW, ad) == [f"Dienstkonto havora-authelia nach {NEW['service_ou_dn']} verschoben "
+                                      f"(vorher CN=havora-authelia,CN=Users,{DOMAIN})"]
+    reserved.apply(NEW, ad)
+    assert ad.accounts["havora-admin"][0] == f"CN=havora-admin,{NEW['ou_dn']}"
+    assert not [c for c in ad.calls if c[0] == "create_ou"]
+    assert not [c for c in ad.calls if c[0] == "ace" and c[1] in (NEW["ou_dn"], NEW["service_ou_dn"])]
+
+
+def test_new_tree_missing_ou_raises():
+    with pytest.raises(RuntimeError, match="scripts/directory"):
+        reserved.apply(NEW, FakeAD())
+
+
+def test_findings_new_tree():
+    entries = [{"dn": [f"CN=havora-admin,{NEW['ou_dn']}"], "samaccountname": ["havora-admin"]},
+               {"dn": [f"CN=havora-x,OU=Users,OU=Havora,{DOMAIN}"], "samaccountname": ["havora-x"]},
+               {"dn": [f"CN=havora-y,CN=Users,{DOMAIN}"], "samaccountname": ["havora-y"],
+                "memberof": [NEW["service_group_dn"]]}]
+    found = reserved.findings(entries, NEW, DOMAIN)
+    assert [f["value"] for f in found] == ["havora-x"]

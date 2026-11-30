@@ -4,7 +4,7 @@
 plan: liefert die Kontodaten an havora-core (Entscheidung Thorsten 2026-11-08,
   C): eine Zeile {"user": {username, when_created, sid, email, aliases,
   display_name}} und, mit Nachfolger, {"successor": {…}}; verweigert (result
-  failed) unbekannte Konten, Dienstkonten (OU Havora-System, Gruppe
+  failed) unbekannte Konten, Dienstkonten (OU Havora-System bzw. System, Gruppe
   havora-service-accounts, Namen havora-*), den letzten aktiven Domain Admin
   und gesperrte bzw. unbekannte Nachfolger. Ändert nichts.
 lock: AD-Konto sperren, Zufallspasswort (über stdin), alle Gruppen außer der
@@ -149,7 +149,7 @@ def groups(entry):
 def service_account(entry):
     dn = one(entry, "dn").lower()
     name = one(entry, "sAMAccountName").lower()
-    return (name.startswith("havora-") or ",ou=havora-system," in dn
+    return (name.startswith("havora-") or ",ou=havora-system," in dn or ",ou=system,ou=havora," in dn
             or any(g.lower().startswith("cn=havora-service-accounts,") for g in entry.get("memberof", [])))
 
 

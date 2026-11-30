@@ -39,12 +39,19 @@ Environment=SAMADCON_PROXY_USER_REQUIRED={{ '1' if config.identity.samadcon.requ
 Environment=SAMADCON_DEFAULT_LANGUAGE={{ config.identity.samadcon.language }}
 # Fallback LDAPS: CA des DC (Standard ist LDAP mit Kerberos-Verschlüsselung)
 # Reservierte Namen (ab SAMADCON 0.6.27): lehnt havora-* bzw. havora als
-# Konto, UPN, mail und SMTP-Adresse ab; Objekte in Havora-System (Platzhalter)
-# nur anzeigen. Eine Hilfe in der Oberfläche, Schutz geben Platzhalter und
+# Konto, UPN, mail und SMTP-Adresse ab; Objekte in der OU System
+# (Havora-System bzw. OU=System,OU=Havora: Dienstkonten, Platzhalter) nur
+# anzeigen. Eine Hilfe in der Oberfläche, Schutz geben Platzhalter und
 # Rechte im AD (scripts/reserved)
 Environment=SAMADCON_RESERVED_PREFIXES={{ reserved.prefixes | join(',') }}
 Environment=SAMADCON_RESERVED_NAMES={{ reserved.names | join(',') }}
-Environment=SAMADCON_PROTECTED_OUS=OU={{ reserved.ou }},DC={{ config.identity.realm.lower().split('.') | join(',DC=') }}
+Environment=SAMADCON_PROTECTED_OUS={{ directory_ou('system') }}
+{#- Startansicht nach der Anmeldung (SAMADCON_START_DN, ADR 0052 Frage 13):
+    die Nutzer der Firma im Baum OU=Havora; im alten Baum die Wurzel wie
+    bisher. Ältere SAMADCON-Images ignorieren die Variable. #}
+{%- if directory_layout == 'havora' %}
+Environment=SAMADCON_START_DN={{ directory_ou('users') }}
+{%- endif %}
 Environment=SAMADCON_LDAP_CA_FILE=/etc/samadcon/ca/samba-ca.pem
 Environment=TZ={{ config.customer.timezone }}
 # Läuft als UID 1000 im Container: U übergibt die Verzeichnisse

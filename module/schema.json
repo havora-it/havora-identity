@@ -100,6 +100,18 @@
             }
           }
         },
+        "directory": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Verzeichnis im AD (ADR 0052): Nutzer, Gruppen und Computer der Firma unter OU=Havora (Users, Groups, Computers), Havoras eigene Objekte unter OU=System,OU=Havora. Die OU-Namen sind fest.",
+          "properties": {
+            "redirect_defaults": {
+              "type": "boolean",
+              "default": true,
+              "description": "true: Standardcontainer der Domäne umleiten (wie redirusr/redircmp), damit Nutzer und Computer ohne OU-Angabe (samba-tool, RSAT, Domänenbeitritt) in OU=Users bzw. OU=Computers unter OU=Havora landen. false: CN=Users bzw. CN=Computers wie in einer frischen Domäne"
+            }
+          }
+        },
         "samadcon": {
           "type": "object",
           "additionalProperties": false,

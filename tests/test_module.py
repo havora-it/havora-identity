@@ -124,6 +124,17 @@ def env(directory, config, clients, accounts=ACCOUNTS):
                                      "socket_dir": "/run/havora-valkey", "group": "hv-valkey-clients"},
                      # visibility() aus havora-core 0.109.0 (ADR 0042): _public nennt öffentliche Namen
                      visibility=lambda label: "public" if label in config.get("_public", ()) else "internal")
+    # Verzeichnis aus havora-core 0.165.0 (ADR 0052, havora.directory aus
+    # HAVORA_CORE_SRC): Baum aus _directory_layout, Gruppen aus _directory_groups
+    from havora import directory as core_dir
+    realm = config["identity"]["realm"]
+    layout = config.get("_directory_layout", "legacy")
+    e.globals.update(directory_layout=layout,
+                     directory_ou=lambda role, layout_=None: core_dir.directory_ou(role, realm, layout_ or layout),
+                     directory_ous=lambda layout_=None: core_dir.directory_ous(realm, layout_ or layout),
+                     directory_tree=lambda: core_dir.tree(realm),
+                     service_group_dn=lambda layout_=None: core_dir.service_group_dn(realm, layout_ or layout),
+                     directory_groups=config.get("_directory_groups", []))
     return e
 
 
@@ -1006,7 +1017,10 @@ def test_authelia_users_filter_excludes_reserved():
 def test_reserved_json():
     data = json.loads(render("reserved.json.j2"))
     base_dn = "DC=" + ",DC=".join(CONFIG["identity"]["realm"].lower().split("."))
-    assert data == {**RESERVED, "base_dn": base_dn, "accounts": RESERVED_ACCOUNTS}
+    legacy = f"OU=Havora-System,{base_dn}"
+    assert data == {**RESERVED, "base_dn": base_dn, "accounts": RESERVED_ACCOUNTS, "ou_dn": legacy,
+                    "service_ou_dn": legacy, "system_ou_dn": legacy,
+                    "service_group_dn": f"CN=havora-service-accounts,CN=Users,{base_dn}"}
     entry = next(e for e in META["files"] if e["template"] == "reserved.json.j2")
     assert entry["dest"] == "{{ home }}/reserved.json"
     assert "havora-identity-reserved.timer" in META["enable"]
@@ -1110,3 +1124,77 @@ def test_id_token_claims_policy():
     assert clients["sign"]["claims_policy"] == "havora_sign"
     assert clients["beides"]["claims_policy"] == "havora_beides"
     assert "claims_policy" not in clients[CLIENTS[0]["id"]]
+
+
+# --- Verzeichnis: OU-Baum und Gruppen der Module (ADR 0052) ---------------------
+
+NEW_TREE = dict(CONFIG, _directory_layout="havora")
+BASE = "DC=ad,DC=muster,DC=de"
+
+
+def test_authelia_follows_directory_tree():
+    """Bind-DN und Gruppe der Dienstkonten aus havora-core; Administrator & Co. ausgeschlossen (Frage 14)."""
+    old = authelia()["authentication_backend"]["ldap"]
+    assert old["user"] == f"CN=havora-authelia,OU=Havora-System,{BASE}"
+    assert "(!(isCriticalSystemObject=TRUE))" in old["users_filter"]
+    new = authelia(NEW_TREE)["authentication_backend"]["ldap"]
+    assert new["user"] == f"CN=havora-authelia,OU=Service Accounts,OU=System,OU=Havora,{BASE}"
+    assert f"(!(memberOf=CN=havora-service-accounts,OU=Groups,OU=System,OU=Havora,{BASE}))" in new["users_filter"]
+    assert new["base_dn"] == BASE   # Suchbasis bleibt die Wurzel
+
+
+def test_samadcon_follows_directory_tree():
+    old = render("havora-identity-samadcon.container", quadlet=True)
+    assert "SAMADCON_START_DN" not in old
+    assert f"SAMADCON_PROTECTED_OUS=OU=Havora-System,{BASE}\nEnvironment=SAMADCON_LDAP_CA_FILE" in old
+    new = render("havora-identity-samadcon.container", NEW_TREE, quadlet=True)
+    assert (f"Environment=SAMADCON_PROTECTED_OUS=OU=System,OU=Havora,{BASE}\n"
+            f"Environment=SAMADCON_START_DN=OU=Users,OU=Havora,{BASE}\nEnvironment=SAMADCON_LDAP_CA_FILE") in new
+
+
+def test_directory_json():
+    groups = [{"name": "havora-books-owners", "module": "books", "modules": ["books"], "kind": "access",
+               "role": "groups", "description": "Havora: Inhaber", "initial_members": "admins",
+               "marker": "havora:books"}]
+    config = dict(CONFIG, _directory_groups=groups, users=[
+        {"username": "anna", "admin": True}, {"username": "ben"}])
+    data = json.loads(render("directory.json.j2", config))
+    assert data["layout"] == "legacy" and data["mode"] == "dc" and data["redirect_defaults"] is True
+    assert data["base_dn"] == BASE and data["groups"] == groups
+    assert data["admins"] == ["anna"] and data["all_users"] == ["anna", "ben"]
+    assert data["ous"]["groups"] == f"CN=Users,{BASE}"
+    assert [n["role"] for n in data["tree"]][:2] == ["base", "users"]
+    assert {n["role"]: n["protected"] for n in data["tree"]}["system"] is True
+    off = dict(config, identity=dict(CONFIG["identity"], directory={"redirect_defaults": False}))
+    assert json.loads(render("directory.json.j2", off))["redirect_defaults"] is False
+    new = json.loads(render("directory.json.j2", dict(config, _directory_layout="havora")))
+    assert new["layout"] == "havora" and new["ous"]["groups"] == f"OU=Groups,OU=Havora,{BASE}"
+
+
+def test_users_and_reserved_json_ous():
+    config = dict(NEW_TREE, users=[])
+    data = json.loads(render("users.json.j2", config))
+    assert data["userou"] == f"OU=Users,OU=Havora,{BASE}" and data["groupou"] == f"OU=Groups,OU=Havora,{BASE}"
+    reserved_json = json.loads(render("reserved.json.j2", NEW_TREE))
+    assert reserved_json["ou_dn"] == f"OU=Reserved,OU=System,OU=Havora,{BASE}"
+    assert reserved_json["service_ou_dn"] == f"OU=Service Accounts,OU=System,OU=Havora,{BASE}"
+    assert reserved_json["system_ou_dn"] == f"OU=System,OU=Havora,{BASE}"
+    assert reserved_json["service_group_dn"] == f"CN=havora-service-accounts,OU=Groups,OU=System,OU=Havora,{BASE}"
+    assert json.loads(render("reserved.json.j2"))["ou_dn"] == f"OU=Havora-System,{BASE}"
+
+
+def test_directory_module_contract():
+    hook = META["hooks"]["apply"]
+    assert hook["run"] == "scripts/apply-hook"
+    assert "directory_layout != 'havora'" in hook["when"]
+    assert {"run": "scripts/directory-status"} in META["status_checks"]
+    assert "havora-identity-directory.timer" in META["enable"]
+    assert {"file": "havora-identity-directory.container"} in META["quadlets"]
+    for name in ("directory", "directory-status", "apply-hook"):
+        assert os.access(MODULE / "scripts" / name, os.X_OK), name
+    accounts = render("havora-identity-samba-accounts.container", quadlet=True)
+    assert "Volume=%h/directory.json:/etc/havora/directory.json:ro" in accounts
+    directory = render("havora-identity-directory.container", quadlet=True)
+    assert "Exec=python3 /usr/local/sbin/havora-directory apply" in directory
+    entry = next(f for f in META["files"] if f["template"] == "directory.json.j2")
+    assert entry["reload"] == ["havora-identity-authelia.service"] and entry["restart"] is True
