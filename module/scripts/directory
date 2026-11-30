@@ -620,7 +620,11 @@ def main(argv):
     if command == "sync":
         return sync()
     if command == "status":
-        if not STATE.exists() and os.geteuid() == 0:
+        # Als root immer das neueste Ergebnis übernehmen: Der Lauf vor
+        # Authelia (Extra-Durchgang von apply) schreibt nur ins Home von
+        # hv-identity; sonst zeigte havora status bis zum Timer den Stand vor
+        # dem Umzug (E2E 2026-11-30)
+        if os.geteuid() == 0:
             try:
                 copy_result()
             except (OSError, ValueError, ImportError):

@@ -488,3 +488,17 @@ def test_helpers():
     assert directory.same_dn("ou=users, OU=Havora,dc=x", "OU=Users,OU=Havora,DC=X")
     assert directory.denied("O:DAD:(D;;DCSDDT;;;WD)", "DCSDDT")
     assert not directory.denied("O:DAD:(D;;SD;;;WD)", "DCSDDT")
+
+
+def test_status_refreshes_copy_as_root(tmp_path, monkeypatch, capsys):
+    """E2E 2026-11-30: nach dem Umzug im Extra-Durchgang zeigte status bis zum Timer den alten Stand."""
+    source, state = tmp_path / "src.json", tmp_path / "state.json"
+    state.write_text(json.dumps({"time": 1, "layout": "havora", "migrated": False}))
+    source.write_text(json.dumps({"time": 2, "layout": "havora", "migrated": True}))
+    monkeypatch.setattr(directory, "SOURCE", str(source))
+    monkeypatch.setattr(directory, "STATE", state)
+    monkeypatch.setattr(directory.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(directory, "copy_result", lambda: directory.write_json(state, json.loads(source.read_text())))
+    assert directory.main(["directory", "status"]) == 0
+    assert json.loads(state.read_text())["migrated"] is True
+    capsys.readouterr()
