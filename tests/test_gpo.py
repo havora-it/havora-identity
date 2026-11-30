@@ -1079,11 +1079,15 @@ def test_admx_erste_pruefung_per_apply(tmp_path):
     hook = META["hooks"]["apply"]
     script = ROOT / "module" / hook["run"]
     assert script.is_file() and os.access(script, os.X_OK)
-    assert "systemctl start --no-block havora-identity-admx.service" in script.read_text()
+    # Gemeinsamer Hook (ab 0.55.0, mit dem Verzeichnis von ADR 0052) ruft admx-first
+    assert "admx-first" in script.read_text()
+    assert "systemctl start --no-block havora-identity-admx.service" in \
+        (ROOT / "module" / "scripts" / "admx-first").read_text()
     # Bedingung zeigt auf die Ergebnisdatei von scripts/admx
     assert f"'{str(admx.STATE).removeprefix('/srv/hv/identity')}'" in hook["when"]
     e = jinja2.Environment(undefined=jinja2.StrictUndefined)
-    e.globals.update(home=str(tmp_path), exists=lambda p: Path(p).exists())
+    # Baum OU=Havora gemeldet: nur noch die ADMX-Bedingung zählt
+    e.globals.update(home=str(tmp_path), exists=lambda p: Path(p).exists(), directory_layout="havora")
     when = e.compile_expression(hook["when"])
     assert when()
     (tmp_path / "lib").mkdir()

@@ -1,0 +1,635 @@
+#!/usr/bin/python3
+"""Verzeichnis im AD (ADR 0052): OU-Baum OU=Havora, Umzug von Havora-System,
+Umleitung der Standardcontainer, AD-Gruppen der Module samt Startmitgliedern.
+
+Die Module deklarieren ihre Gruppen (module.yaml: directory.groups),
+havora-core sammelt sie und rendert sie mit dem Zielbaum nach
+/srv/hv/identity/directory.json (templates/directory.json.j2). Dieses Skript
+setzt sie durch, direkt auf sam.ldb mit den Python-Bindungen von Samba
+(Systemkontext, prüft keine Rechte):
+
+tree (im Container havora-identity-samba-accounts zuerst, vor Authelia):
+- Baum OU=Havora mit Users, Groups, Computers und System (darunter Service
+  Accounts, Groups, Reserved, Servers). Jede OU trägt das Kennzeichen
+  adminDescription havora:<rolle>; gesucht wird über das Kennzeichen, eine
+  umbenannte OU wird nicht ein zweites Mal angelegt. Löschschutz (Deny für
+  Jeder: Löschen, Teilbaum, Unterobjekte) an OU=Havora und OU=System.
+- Umzug, sobald havora-core die neuen DNs rendert (layout havora in
+  directory.json, also im Durchgang nach der ersten Meldung des Baums):
+  OU=Server,OU=Havora-System samt Rechten nach OU=Servers,OU=System; aus
+  OU=Havora-System Platzhalter nach Reserved, übrige Konten nach Service
+  Accounts, Gruppen nach System/Groups, Computer nach Servers; die
+  technischen Gruppen (havora-service-accounts, kind technical) aus CN=Users
+  nach System/Groups. Die leere OU Havora-System wird gelöscht. Scheitert
+  der Umzug, scheitert der Lauf: Authelia bände sonst mit einem DN, den es
+  nicht gibt.
+- Standardcontainer umleiten (wellKnownObjects, wie redirusr/redircmp):
+  Nutzer nach OU=Users,OU=Havora, Computer nach OU=Computers,OU=Havora.
+  Nur im Modus dc (eigene Domäne) und mit identity.directory.redirect_defaults
+  (Standard ja); aus: zurück auf CN=Users bzw. CN=Computers, wenn er auf
+  Havoras OU zeigt.
+
+groups (nach Dienstkonten und Platzhaltern, vor den Nutzern): fehlende
+Gruppen anlegen, in der OU ihrer Rolle (kind access: Groups, technical:
+System/Groups) mit Beschreibung und Kennzeichen havora:<modul>. Bestehende
+Gruppen bleiben, wo sie sind, und unverändert (gesucht per sAMAccountName).
+Gelöscht wird nie.
+
+members (nach den Nutzern): Startmitglieder (initial_members admins bzw.
+all_users aus der Antwortdatei) einmalig aufnehmen. Vermerk je Gruppe
+(objectGUID) mit Name|whenCreated des Nutzers in havora-directory-members.json;
+wer herausgenommen wird, kommt nicht zurück. Eine Gruppe, die es schon gab,
+bevor dieses Skript sie kannte (Bestand der Module), bekommt keine
+Startmitglieder: Ihr Stand gilt als vermerkt. Danach das Ergebnis nach
+havora-directory.json (layout, OUs, Gruppen mit DN und Mitgliederzahl,
+Probleme); scripts/directory sync kopiert es für havora-core und havora status
+nach /var/lib/havora-identity/directory.json.
+
+apply: tree, groups und members nacheinander (Container
+havora-identity-directory, Timer und Hook von apply).
+
+sync (Host, root; Timer havora-identity-directory und hooks.apply): startet
+den Container havora-identity-directory und kopiert dessen Ergebnis (aus dem
+Home von hv-identity, per havora.safefs) nach /var/lib/havora-identity.
+
+status (havora status, module.yaml: status_checks über directory-status):
+eine Zeile im Format von Checkmk, Dienst Identity_Verzeichnis.
+
+Aufruf: directory tree|groups|members|apply [DATEI] | sync | status
+DATEI: /etc/havora/directory.json (im Container).
+"""
+import fcntl
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+SAM = "/var/lib/samba/private/sam.ldb"
+CONFIG = "/etc/havora/directory.json"
+RESERVED = "/etc/havora/reserved.json"
+PRIVATE = Path(os.environ.get("HAVORA_DIRECTORY_PRIVATE", "/var/lib/samba/private"))
+RESULT = "havora-directory.json"
+MEMBERS = "havora-directory-members.json"
+LOCK = "havora-directory.lock"
+# Host: Ergebnis im Home von hv-identity bzw. Kopie für havora-core
+SOURCE = os.environ.get("HAVORA_DIRECTORY_SOURCE", "/srv/hv/identity/lib/private/" + RESULT)
+STATE = Path(os.environ.get("HAVORA_DIRECTORY_STATE", "/var/lib/havora-identity/directory.json"))
+USER = "hv-identity"
+UNIT = "havora-identity-directory.service"
+MAX_AGE = 2 * 3600
+
+LEGACY_OU = "OU=Havora-System"
+LEGACY_SERVERS = "OU=Server,OU=Havora-System"
+# Rollen, ohne die der Baum nicht steht; servers entsteht beim Umzug (mit
+# den Rechten von havora-files) bzw. neu
+REQUIRED = ("base", "users", "groups", "computers", "system", "service_accounts", "system_groups", "reserved")
+DESCRIPTIONS = {
+    "base": "Havora: Nutzer, Gruppen und Computer der Firma; System gehört Havora (nicht löschen)",
+    "users": "Havora: Nutzer (Standardcontainer für neue Nutzer)",
+    "groups": "Havora: Gruppen, Mitglieder pflegt die Firma (auch Zugangsgruppen der Module)",
+    "computers": "Havora: Computer (Standardcontainer für den Domänenbeitritt)",
+    "system": "Havora: Dienstkonten, technische Gruppen, Platzhalter und Server (nicht ändern)",
+    "service_accounts": "Havora: Dienstkonten (nicht ändern)",
+    "system_groups": "Havora: technische Gruppen, Mitglieder setzt Havora (nicht ändern)",
+    "reserved": "Havora: Platzhalter für reservierte Namen (nicht ändern)",
+    "servers": "Havora: Server (Computerkonten von Havora, z. B. havora-files)",
+}
+# Löschschutz der OU (wie scripts/reserved): Deny für Jeder (WD)
+OU_ACE = "(D;;DCSDDT;;;WD)"
+RIGHTS = {"CC": 0x1, "DC": 0x2, "LC": 0x4, "SW": 0x8, "RP": 0x10, "WP": 0x20, "DT": 0x40, "LO": 0x80,
+          "CR": 0x100, "SD": 0x10000, "RC": 0x20000, "WD": 0x40000, "WO": 0x80000}
+ACE = re.compile(r"\(([A-Z]+);([^;()]*);([^;()]*);([^;()]*);([^;()]*);([^;()]*)\)")
+# wellKnownObjects der Domäne (GUID_USERS_CONTAINER_W, GUID_COMPUTERS_CONTAINER_W)
+WELL_KNOWN = {"users": "A9D1CA15768811D1ADED00C04FD8D5CD", "computers": "AA312825768811D1ADED00C04FD8D5CD"}
+DEFAULT_CONTAINERS = {"users": "CN=Users", "computers": "CN=Computers"}
+NORMAL_ACCOUNT = "805306368"
+
+
+def log(text):
+    print(text, flush=True)
+
+
+# --- Hilfen für DNs und Rechte ----------------------------------------------
+
+def split_dn(dn):
+    """RDNs eines DN, Komma mit Backslash gehört zum Wert."""
+    parts, current, escaped = [], "", False
+    for char in dn:
+        if escaped:
+            current += char
+            escaped = False
+        elif char == "\\":
+            current += char
+            escaped = True
+        elif char == ",":
+            parts.append(current.strip())
+            current = ""
+        else:
+            current += char
+    if current.strip():
+        parts.append(current.strip())
+    return parts
+
+
+def dn_key(dn):
+    return tuple(part.lower() for part in split_dn(dn))
+
+
+def same_dn(a, b):
+    return dn_key(a) == dn_key(b)
+
+
+def within(dn, ancestor):
+    d, a = dn_key(dn), dn_key(ancestor)
+    return len(d) >= len(a) and d[len(d) - len(a):] == a
+
+
+def relative(dn, base_dn):
+    """DN ohne den Domänenteil (für newgroup/newuser: groupou, userou)."""
+    parts, base = split_dn(dn), split_dn(base_dn)
+    if [p.lower() for p in parts[len(parts) - len(base):]] == [p.lower() for p in base]:
+        parts = parts[:len(parts) - len(base)]
+    return ",".join(parts)
+
+
+def rights_mask(text):
+    if text.lower().startswith("0x"):
+        return int(text, 16)
+    return sum(RIGHTS.get(text[i:i + 2], 0) for i in range(0, len(text), 2))
+
+
+def denied(sddl, rights):
+    """Verweigern Deny-ACEs für Jeder auf dem Objekt selbst mindestens diese Rechte?"""
+    dacl = sddl.partition("D:")[2].partition("S:")[0]
+    mask = 0
+    for kind, flags, access, guid, _, sid in ACE.findall(dacl):
+        if kind == "D" and sid in ("WD", "S-1-1-0") and not guid and "IO" not in flags:
+            mask |= rights_mask(access)
+    needed = rights_mask(rights)
+    return mask & needed == needed
+
+
+def escape(value):
+    return (value.replace("\\", "\\5c").replace("*", "\\2a").replace("(", "\\28").replace(")", "\\29")
+            .replace("\0", "\\00"))
+
+
+def first(entry, attr, default=None):
+    values = entry.get(attr.lower()) or []
+    return values[0] if values else default
+
+
+# --- Zugriff auf sam.ldb (nur im Samba-Image) ------------------------------
+
+class SamAD:
+    """sam.ldb im Systemkontext; Einträge als {"dn": DN, attribut klein: [Texte]}."""
+
+    def __init__(self, url=SAM):
+        import ldb
+        from samba import sd_utils
+        from samba.auth import system_session
+        from samba.dcerpc import misc
+        from samba.ndr import ndr_unpack
+        from samba.param import LoadParm
+        from samba.samdb import SamDB
+        self.ldb, self.misc, self.ndr_unpack = ldb, misc, ndr_unpack
+        lp = LoadParm()
+        lp.load_default()
+        self.db = SamDB(url=url, session_info=system_session(), lp=lp)
+        self.sd = sd_utils.SDUtils(self.db)
+        self.scopes = {"sub": ldb.SCOPE_SUBTREE, "one": ldb.SCOPE_ONELEVEL, "base": ldb.SCOPE_BASE}
+
+    def domain_dn(self):
+        return str(self.db.domain_dn())
+
+    def _text(self, attr, value):
+        if attr.lower() == "objectguid":
+            return str(self.ndr_unpack(self.misc.GUID, bytes(value)))
+        return str(value)
+
+    def search(self, expression, attrs, base=None, scope="sub"):
+        try:
+            res = self.db.search(base=base or self.db.domain_dn(), scope=self.scopes[scope], expression=expression,
+                                 attrs=attrs)
+        except self.ldb.LdbError as e:
+            if e.args[0] == self.ldb.ERR_NO_SUCH_OBJECT:
+                return []
+            raise
+        result = []
+        for msg in res:
+            entry = {"dn": str(msg.dn)}
+            for attr in msg.keys():
+                if attr.lower() != "dn":
+                    entry[attr.lower()] = [self._text(attr, v) for v in msg[attr]]
+            result.append(entry)
+        return result
+
+    def exists(self, dn):
+        return bool(self.search("(objectClass=*)", ["1.1"], base=dn, scope="base"))
+
+    def add_ou(self, dn, description, marker):
+        self.db.add({"dn": dn, "objectClass": "organizationalUnit", "description": description,
+                     "adminDescription": marker})
+
+    def set_attr(self, dn, attr, value):
+        msg = self.ldb.Message()
+        msg.dn = self.ldb.Dn(self.db, dn)
+        msg[attr] = self.ldb.MessageElement(value, self.ldb.FLAG_MOD_REPLACE, attr)
+        self.db.modify(msg)
+
+    def move(self, dn, parent, rdn=None):
+        """Objekt (samt Teilbaum) unter parent verschieben, optional mit neuem RDN; gibt den neuen DN zurück."""
+        old = self.ldb.Dn(self.db, dn)
+        if rdn is None:
+            rdn_dn = self.ldb.Dn(self.db, dn)
+            rdn_dn.remove_base_components(len(rdn_dn) - 1)
+        else:
+            rdn_dn = self.ldb.Dn(self.db, rdn)
+        new = self.ldb.Dn(self.db, parent)
+        new.add_child(rdn_dn)
+        self.db.rename(old, new)
+        return str(new)
+
+    def delete(self, dn):
+        self.db.delete(dn)
+
+    def sddl(self, dn):
+        return self.sd.get_sd_as_sddl(dn)
+
+    def add_ace(self, dn, ace):
+        self.sd.dacl_add_ace(dn, ace)
+
+    def new_group(self, name, ou, description):
+        self.db.newgroup(name, groupou=ou, description=description)
+
+    def add_member(self, group, member):
+        self.db.add_remove_group_members(group, [member], add_members_operation=True)
+
+    def well_known(self):
+        found = self.search("(objectClass=*)", ["wellKnownObjects"], base=self.domain_dn(), scope="base")
+        return found[0].get("wellknownobjects", []) if found else []
+
+    def replace_well_known(self, old, new):
+        self.db.modify_ldif(f"dn: {self.domain_dn()}\nchangetype: modify\ndelete: wellKnownObjects\n"
+                            f"wellKnownObjects: {old}\n-\nadd: wellKnownObjects\nwellKnownObjects: {new}\n-\n")
+
+
+# --- tree: Baum, Umzug, Umleitung -------------------------------------------
+
+def find_marked(ad, marker):
+    found = ad.search(f"(&(objectClass=organizationalUnit)(adminDescription={escape(marker)}))", ["1.1"])
+    return found[0]["dn"] if found else None
+
+
+def ensure_tree(cfg, ad, messages):
+    """{Rolle: tatsächlicher DN} der OUs im Baum OU=Havora; legt Fehlendes an, mit Kennzeichen und Löschschutz."""
+    domain = cfg["base_dn"]
+    roles = {node["dn"].lower(): node["role"] for node in cfg["tree"]}
+    actual = {}
+    for node in cfg["tree"]:
+        dn = find_marked(ad, node["marker"])
+        if dn is None:
+            parent_role = roles.get(node["parent"].lower())
+            parent = actual.get(parent_role) if parent_role else node["parent"]
+            if parent is None:
+                continue  # Eltern-OU fehlt (Fehler steht schon in messages)
+            dn = f"OU={node['name']},{parent}"
+            if ad.exists(dn):
+                ad.set_attr(dn, "adminDescription", node["marker"])
+                messages.append(f"OU {dn}: Kennzeichen {node['marker']} gesetzt")
+            elif node["role"] == "servers" and ad.exists(f"{LEGACY_SERVERS},{domain}"):
+                # Zieht beim Umzug samt den Rechten von havora-files hierher
+                continue
+            else:
+                ad.add_ou(dn, DESCRIPTIONS.get(node["role"], "Havora"), node["marker"])
+                messages.append(f"OU {dn} angelegt")
+        actual[node["role"]] = dn
+        if node.get("protected") and not denied(ad.sddl(dn), "DCSDDT"):
+            ad.add_ace(dn, OU_ACE)
+            messages.append(f"{dn}: Löschschutz gesetzt")
+    return actual
+
+
+def placeholder_names(reserved):
+    """Namen der Platzhalter (reserved.json: accounts ohne kind ad), klein."""
+    return {a["name"].lower() for a in reserved.get("accounts", []) if a.get("kind") != "ad"}
+
+
+def migrate(cfg, ad, ous, reserved, messages, problems):
+    """Havoras eigene Objekte aus dem alten Baum in OU=Havora umziehen (idempotent)."""
+    domain = cfg["base_dn"]
+    legacy, old_servers = f"{LEGACY_OU},{domain}", f"{LEGACY_SERVERS},{domain}"
+    if ad.exists(old_servers):
+        target = ous.get("servers") or f"OU=Servers,{ous['system']}"
+        if not ad.exists(target):
+            # Die OU selbst umziehen: explizite ACEs (Beitrittsrecht von
+            # havora-files-join) ziehen mit
+            target = ad.move(old_servers, ous["system"], rdn="OU=Servers")
+            ad.set_attr(target, "adminDescription", "havora:servers")
+            messages.append(f"OU {old_servers} nach {target} verschoben (samt Rechten)")
+        else:
+            for child in ad.search("(objectClass=*)", ["1.1"], base=old_servers, scope="one"):
+                messages.append(f"{child['dn']} nach {ad.move(child['dn'], target)} verschoben")
+            if not ad.search("(objectClass=*)", ["1.1"], base=old_servers, scope="one"):
+                ad.delete(old_servers)
+                messages.append(f"leere OU {old_servers} gelöscht (Rechte an {target} setzt havora-files neu)")
+        ous["servers"] = target
+    if ad.exists(legacy):
+        placeholders = placeholder_names(reserved)
+        for child in ad.search("(objectClass=*)", ["objectClass", "sAMAccountName"], base=legacy, scope="one"):
+            classes = [c.lower() for c in child.get("objectclass", [])]
+            name = (first(child, "samaccountname") or "").lower()
+            if "computer" in classes:
+                role = "servers"
+            elif "user" in classes:
+                role = "reserved" if name in placeholders else "service_accounts"
+            elif "group" in classes:
+                role = "system_groups"
+            else:
+                problems.append(f"{child['dn']} bleibt in {legacy} (unbekannte Art)")
+                continue
+            target = ous.get(role)
+            if target is None and role == "servers":
+                target = ous["servers"] = f"OU=Servers,{ous['system']}"
+                ad.add_ou(target, DESCRIPTIONS["servers"], "havora:servers")
+                messages.append(f"OU {target} angelegt")
+            elif target is None:
+                raise RuntimeError(f"OU für {role} fehlt, {child['dn']} nicht verschoben")
+            messages.append(f"{child['dn']} nach {ad.move(child['dn'], target)} verschoben")
+        if ad.search("(objectClass=*)", ["1.1"], base=legacy, scope="one"):
+            problems.append(f"OU {legacy} ist nicht leer, bleibt bestehen")
+        else:
+            ad.delete(legacy)
+            messages.append(f"leere OU {legacy} gelöscht")
+    # Technische Gruppen aus dem Standardort CN=Users (vom Kunden verschobene bleiben)
+    technical = [cfg.get("service_group", "havora-service-accounts")]
+    technical += [g["name"] for g in cfg.get("groups", []) if g.get("kind") == "technical"]
+    users_container = f"CN=Users,{domain}"
+    for name in dict.fromkeys(technical):
+        found = ad.search(f"(&(objectClass=group)(sAMAccountName={escape(name)}))", ["1.1"], base=users_container,
+                          scope="one")
+        if found:
+            messages.append(f"Gruppe {name} nach {ad.move(found[0]['dn'], ous['system_groups'])} verschoben")
+
+
+def redirect(cfg, ad, ous, messages, problems):
+    """Standardcontainer für Nutzer und Computer (wellKnownObjects) auf OU=Havora bzw. zurück."""
+    domain = cfg["base_dn"]
+    wanted = cfg.get("redirect_defaults", True) and cfg.get("mode", "dc") == "dc"
+    values = ad.well_known()
+    redirected = {}
+    for role, guid in WELL_KNOWN.items():
+        current = next((v for v in values if v.upper().startswith(f"B:32:{guid}:")), None)
+        if current is None:
+            problems.append(f"wellKnownObjects ohne {role} ({guid})")
+            continue
+        now = current.split(":", 3)[3]
+        ours = ous.get(role)
+        if wanted and ours:
+            target = ours
+        elif ours and same_dn(now, ours):
+            target = f"{DEFAULT_CONTAINERS[role]},{domain}"
+        else:
+            redirected[role] = now
+            continue
+        if not same_dn(now, target):
+            try:
+                ad.replace_well_known(current, f"B:32:{guid}:{target}")
+                messages.append(f"Standardcontainer für {role} umgeleitet: {now} → {target}")
+                now = target
+            except Exception as e:  # ldb.LdbError: Anmeldung geht weiter, Meldung in havora status
+                problems.append(f"Standardcontainer für {role} nicht umgeleitet: {str(e)[:200]}")
+        redirected[role] = now
+    return redirected
+
+
+def tree(cfg, ad, reserved, messages, problems):
+    ous = ensure_tree(cfg, ad, messages)
+    complete = all(role in ous for role in REQUIRED)
+    if cfg.get("layout") == "havora":
+        if not complete:
+            raise RuntimeError("Baum OU=Havora unvollständig, Umzug nicht möglich: fehlt "
+                               + ", ".join(r for r in REQUIRED if r not in ous))
+        migrate(cfg, ad, ous, reserved, messages, problems)
+        redirect(cfg, ad, ous, messages, problems)
+    return ous
+
+
+# --- groups und members -------------------------------------------------------
+
+def group_entry(ad, name):
+    found = ad.search(f"(&(objectClass=group)(sAMAccountName={escape(name)}))",
+                      ["objectGUID", "adminDescription", "member", "whenCreated"])
+    return found[0] if found else None
+
+
+def target_ous(cfg, ous):
+    """OUs, in denen neue Objekte entstehen: Baum OU=Havora, solange core noch alt rendert der alte Baum."""
+    return ous if cfg.get("layout") == "havora" else cfg.get("ous", {})
+
+
+def ensure_groups(cfg, ad, ous, messages, problems):
+    domain = cfg["base_dn"]
+    places = target_ous(cfg, ous)
+    for group in cfg.get("groups", []):
+        if group_entry(ad, group["name"]) is not None:
+            continue
+        ou = places.get(group["role"])
+        try:
+            ad.new_group(group["name"], relative(ou, domain) if ou else None, group["description"])
+            created = group_entry(ad, group["name"])
+            ad.set_attr(created["dn"], "adminDescription", group["marker"])
+            messages.append(f"Gruppe {group['name']} angelegt ({created['dn']}, Modul {group['module']})")
+        except Exception as e:  # ldb.LdbError u. a.
+            problems.append(f"Gruppe {group['name']} nicht angelegt: {str(e)[:200]}")
+
+
+def load_json(path, default):
+    try:
+        data = json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return default
+    return data if isinstance(data, type(default)) else default
+
+
+def write_json(path, data, mode=0o600):
+    path = Path(path)
+    tmp = path.with_name(f".{path.name}.neu")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1, sort_keys=True) + "\n")
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+
+def initial_members(cfg, ad, known, messages):
+    """Startmitglieder einmalig; known: {objectGUID: [name|whenCreated]} (wird ergänzt)."""
+    for group in cfg.get("groups", []):
+        entry = group_entry(ad, group["name"])
+        if entry is None:
+            continue
+        guid = first(entry, "objectguid")
+        mode = group.get("initial_members", "none")
+        names = cfg.get("admins", []) if mode == "admins" else cfg.get("all_users", []) if mode == "all_users" else []
+        # Erster Abgleich einer Gruppe, die dieses Skript nicht (leer, mit
+        # eigenem Kennzeichen) angelegt hat, z. B. Bestand der Module mit
+        # eigenem Vermerk: nur vermerken, niemanden aufnehmen
+        seed = guid not in known and (first(entry, "admindescription", "") != group["marker"]
+                                      or bool(entry.get("member")))
+        done = known.setdefault(guid, [])
+        members = {m.lower() for m in entry.get("member", [])}
+        for name in names:
+            user = ad.search(f"(&(objectClass=user)(sAMAccountName={escape(name)}))", ["whenCreated"])
+            if not user:
+                continue
+            key = f"{name.lower()}|{first(user[0], 'whencreated', '')}"
+            if key in done:
+                continue
+            if not seed and user[0]["dn"].lower() not in members:
+                ad.add_member(group["name"], name)
+                messages.append(f"{name} in {group['name']} aufgenommen (Startmitglied, einmalig)")
+            done.append(key)
+
+
+def result(cfg, ad, ous, redirected, problems, now):
+    domain = cfg["base_dn"]
+    groups, missing = [], []
+    for group in cfg.get("groups", []):
+        entry = group_entry(ad, group["name"])
+        if entry is None:
+            missing.append(group["name"])
+            continue
+        groups.append({"name": group["name"], "module": group["module"], "dn": entry["dn"],
+                       "members": len(entry.get("member", [])),
+                       "marked": first(entry, "admindescription", "").lower().startswith("havora")})
+    in_users = ad.search(f"(&(sAMAccountType={NORMAL_ACCOUNT})(!(isCriticalSystemObject=TRUE))"
+                         "(!(sAMAccountName=havora-*)))", ["1.1"], base=f"CN=Users,{domain}", scope="one")
+    return {"time": int(now), "layout": "havora" if all(r in ous for r in REQUIRED) else "legacy",
+            "rendered": cfg.get("layout", "legacy"), "migrated": not ad.exists(f"{LEGACY_OU},{domain}"),
+            "ous": ous, "redirected": redirected, "groups": groups, "missing_groups": missing,
+            "missing_ous": [r for r in REQUIRED if r not in ous], "users_in_cn_users": len(in_users),
+            "problems": problems}
+
+
+def current_redirect(ad):
+    found = {}
+    for role, guid in WELL_KNOWN.items():
+        value = next((v for v in ad.well_known() if v.upper().startswith(f"B:32:{guid}:")), None)
+        if value:
+            found[role] = value.split(":", 3)[3]
+    return found
+
+
+def run(command, cfg, ad, reserved, private=PRIVATE, now=time.time):
+    """tree, groups, members oder apply; gibt (Meldungen, Probleme) zurück."""
+    messages, problems = [], []
+    ous = tree(cfg, ad, reserved, messages, problems) if command in ("tree", "apply") else \
+        ensure_tree(cfg, ad, messages)
+    if command in ("groups", "apply"):
+        ensure_groups(cfg, ad, ous, messages, problems)
+    if command in ("members", "apply"):
+        known = load_json(private / MEMBERS, {})
+        initial_members(cfg, ad, known, messages)
+        write_json(private / MEMBERS, known)
+    if command in ("tree", "members", "apply"):
+        write_json(private / RESULT, result(cfg, ad, ous, current_redirect(ad), problems, now()), 0o644)
+    return messages, problems
+
+
+# --- Host: sync und status ---------------------------------------------------
+
+def copy_result(source=SOURCE, state=STATE):
+    """Ergebnis aus dem Home von hv-identity sicher (ohne Symlink-Folge) nach /var/lib/havora-identity."""
+    # havora.safefs aus havora-core (nur auf dem Host; im Container nicht nötig)
+    sys.path.insert(0, os.environ.get("HAVORA_CORE_LIB", "/usr/share/havora-core"))
+    from havora import safefs
+    data = json.loads(safefs.read_text(source))
+    if not isinstance(data, dict) or data.get("layout") not in ("legacy", "havora"):
+        raise ValueError(f"{source}: kein Ergebnis von scripts/directory")
+    state.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    write_json(state, data)
+    return data
+
+
+def sync(runner=subprocess.run, source=SOURCE, state=STATE):
+    done = runner(["systemctl", "--user", "-M", f"{USER}@", "start", UNIT], capture_output=True, text=True,
+                  stdin=subprocess.DEVNULL, timeout=600)
+    if done.returncode != 0:
+        log(f"WARNUNG {UNIT}: {(done.stderr or done.stdout).strip()[-300:]}")
+    data = copy_result(source, state)
+    log(f"Verzeichnis: Baum {data['layout']}, {len(data.get('groups', []))} Gruppe(n), "
+        f"{len(data.get('problems', []))} Problem(e)")
+    return 0 if done.returncode == 0 else 1
+
+
+def status(state=STATE, now=time.time):
+    service = '"Identity_Verzeichnis"'
+    try:
+        data = json.loads(state.read_text())
+    except FileNotFoundError:
+        return f"3 {service} - noch nicht geprüft (havora-identity-directory.timer)"
+    except PermissionError:
+        return f"3 {service} - Ergebnis {state} nicht lesbar (havora status als root)"
+    except ValueError:
+        return f"3 {service} - Ergebnis {state} unlesbar"
+    age = int(now()) - int(data.get("time", 0))
+    groups, missing = data.get("groups", []), data.get("missing_groups", [])
+    metrics = f"directory_groups={len(groups)}|directory_missing={len(missing)};;1"
+    warn = []
+    if data.get("layout") != "havora":
+        warn.append("Baum OU=Havora fehlt: " + ", ".join(data.get("missing_ous", [])))
+    elif not data.get("migrated", True):
+        warn.append("OU Havora-System noch da (Umzug beim nächsten apply)")
+    if missing:
+        warn.append("Gruppen fehlen: " + ", ".join(missing))
+    warn += data.get("problems", [])
+    if age > MAX_AGE:
+        warn.append(f"letzte Prüfung vor {age // 60} min (havora-identity-directory.timer)")
+    if warn:
+        return f"1 {service} {metrics} " + "; ".join(warn)
+    text = f"Baum OU=Havora, {len(groups)} Gruppe(n) der Module vorhanden"
+    count = data.get("users_in_cn_users", 0)
+    if count:
+        text += (f"; {count} Nutzer noch in CN=Users (Umzug später mit havora-identity directory migrate, "
+                 "ADR 0052)")
+    return f"0 {service} {metrics} {text}"
+
+
+def main(argv):
+    command = argv[1] if len(argv) > 1 else ""
+    if command in ("tree", "groups", "members", "apply"):
+        cfg = load_json(argv[2] if len(argv) > 2 else CONFIG, {})
+        if not cfg.get("tree"):
+            log("keine Verzeichnis-Einstellungen (directory.json), nichts zu tun")
+            return 0
+        reserved = load_json(RESERVED, {})
+        with open(PRIVATE / LOCK, "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                messages, problems = run(command, cfg, SamAD(), reserved)
+            except Exception as e:  # Umzug gescheitert: Authelia darf nicht mit neuen DNs starten
+                log(f"FEHLER Verzeichnis ({command}): {str(e)[:300]}")
+                return 1
+        for message in messages:
+            log(message)
+        for problem in problems:
+            log(f"WARNUNG {problem}")
+        log(f"Verzeichnis ({command}) aktuell")
+        return 0
+    if command == "sync":
+        return sync()
+    if command == "status":
+        if not STATE.exists() and os.geteuid() == 0:
+            try:
+                copy_result()
+            except (OSError, ValueError, ImportError):
+                pass
+        print(status())
+        return 0
+    print("Aufruf: directory tree|groups|members|apply [DATEI] | sync | status", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

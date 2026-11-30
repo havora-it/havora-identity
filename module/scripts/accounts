@@ -22,11 +22,14 @@
 # - darf das eigene Konto nicht ändern: verweigerte Schreibrechte für SELF
 #   (Standard im AD: Telefon, Adresse u. ä. am eigenen Konto)
 #
-# Alle Dienstkonten liegen in der OU Havora-System (ab 0.24.0, Entscheidung
-# Thorsten 2026-11-02): Vor dem Anlegen legt scripts/reserved move die OU an
-# und verschiebt bestehende Konten aus CN=Users dorthin; neue Konten entstehen
-# gleich dort (--userou). havora-core (ab 0.28.0) rendert ihre DNs in dieser
-# OU, Authelia und die Module binden erst nach diesem Lauf damit.
+# Alle Dienstkonten liegen in der OU der Dienstkonten (ab 0.24.0 Havora-System,
+# ab 0.55.0 OU=Service Accounts,OU=System,OU=Havora; ADR 0052): Zuerst legt
+# scripts/directory tree den Baum OU=Havora an und zieht, sobald havora-core
+# die neuen DNs rendert, Havoras Objekte aus Havora-System um. Dann
+# verschiebt scripts/reserved move übrige Dienstkonten (z. B. aus CN=Users)
+# in die OU; neue Konten entstehen gleich dort (--userou). havora-core
+# rendert ihre DNs in dieser OU (directory_ou), Authelia und die Module
+# binden erst nach diesem Lauf damit.
 #
 # Danach legt scripts/reserved apply die Platzhalter für reservierte Namen
 # an, scripts/users die Nutzer aus der Antwortdatei an, und
@@ -67,18 +70,39 @@ if [ -x /usr/local/sbin/havora-password-policy ]; then
 	sh /usr/local/sbin/havora-password-policy
 fi
 
+# Verzeichnis (ADR 0052): Baum OU=Havora, Umzug von Havora-System (sobald
+# havora-core die neuen DNs rendert), Umleitung der Standardcontainer.
+# Scheitert der Umzug, startet Authelia nicht: Sie bände mit dem neuen DN ins
+# Leere
+directory=/etc/havora/directory.json
+if [ -x /usr/local/sbin/havora-directory ] && [ -f "$directory" ]; then
+	python3 /usr/local/sbin/havora-directory tree "$directory"
+fi
+
+# ou_of <rolle>: OU des wirksamen Baums ohne Domänenteil (für --userou bzw.
+# --groupou), aus directory.json (havora-core: directory_ous); fehlt sie:
+# Vorgabe <alt>
+ou_of() {
+	python3 - "$directory" "$1" "$2" <<-'PY' 2>/dev/null || echo "$2"
+		import json, sys
+		path, role, default = sys.argv[1:4]
+		dn = json.load(open(path)).get("ous", {}).get(role)
+		print(",".join(p for p in dn.split(",") if not p.strip().upper().startswith("DC=")) if dn else default)
+	PY
+}
+
 if ! tool group show "$group" >/dev/null 2>&1; then
-	tool group add "$group" --description="Havora: Dienstkonten (keine Anmeldung an Diensten)" >/dev/null
+	tool group add "$group" --groupou="$(ou_of system_groups CN=Users)" \
+		--description="Havora: Dienstkonten (keine Anmeldung an Diensten)" >/dev/null
 	echo "Gruppe $group angelegt"
 fi
 
-# Dienstkonten in die OU Havora-System (scripts/reserved move). Scheitert das,
-# startet Authelia nicht: Sie bände mit dem neuen DN ins Leere
+# Übrige Dienstkonten in die OU der Dienstkonten (scripts/reserved move).
+# Scheitert das, startet Authelia nicht (wie oben)
 ou=
 if [ -x /usr/local/sbin/havora-reserved ]; then
 	python3 /usr/local/sbin/havora-reserved move /etc/havora/reserved.json
-	ou=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("ou", "Havora-System"))' \
-		/etc/havora/reserved.json 2>/dev/null || echo Havora-System)
+	ou=$(ou_of service_accounts OU=Havora-System)
 fi
 
 # account <konto> <passwort> <beschreibung>
@@ -86,7 +110,7 @@ account() {
 	user=$1
 	password=$2
 	if ! tool user show "$user" >/dev/null 2>&1; then
-		tool user add "$user" --random-password --description="$3" ${ou:+--userou="OU=$ou"} >/dev/null
+		tool user add "$user" --random-password --description="$3" ${ou:+--userou="$ou"} >/dev/null
 		rm -f "$mark/$user"
 		echo "Dienstkonto $user angelegt"
 	fi
@@ -162,8 +186,9 @@ for user in $(ldbsearch -H "$db" '(sAMAccountName=havora-ldap-*)' sAMAccountName
 done
 echo "Dienstkonten aktuell"
 
-# Reservierte Namen: in der OU Havora-System deaktivierte Platzhalter für
-# Konten, die nur lokal in Modulen existieren (scripts/reserved apply)
+# Reservierte Namen: in der OU der Platzhalter (Havora-System bzw.
+# OU=Reserved,OU=System,OU=Havora) deaktivierte Platzhalter für Konten, die
+# nur lokal in Modulen existieren (scripts/reserved apply)
 if [ -x /usr/local/sbin/havora-reserved ]; then
 	# Scheitert der Abgleich, startet Authelia trotzdem: Die Prüfung in
 	# havora status meldet Konflikte ohnehin
@@ -171,9 +196,23 @@ if [ -x /usr/local/sbin/havora-reserved ]; then
 		echo "WARNUNG reservierte Namen: Abgleich gescheitert (siehe oben)"
 fi
 
+# AD-Gruppen der Module (module.yaml: directory.groups, ADR 0052) vor den
+# Nutzern: users[].groups kann sie nennen. Scheitert das, startet Authelia
+# trotzdem (havora status meldet fehlende Gruppen)
+if [ -x /usr/local/sbin/havora-directory ] && [ -f "$directory" ]; then
+	python3 /usr/local/sbin/havora-directory groups "$directory" ||
+		echo "WARNUNG Verzeichnis: Gruppen nicht abgeglichen (siehe oben)"
+fi
+
 # Nutzer aus der Antwortdatei (scripts/users, Liste /etc/havora/users.json)
 if [ -x /usr/local/sbin/havora-users ]; then
 	python3 /usr/local/sbin/havora-users /etc/havora/users.json
+fi
+
+# Startmitglieder der Gruppen (einmalig) und Ergebnis für havora status
+if [ -x /usr/local/sbin/havora-directory ] && [ -f "$directory" ]; then
+	python3 /usr/local/sbin/havora-directory members "$directory" ||
+		echo "WARNUNG Verzeichnis: Startmitglieder nicht abgeglichen (siehe oben)"
 fi
 
 # Passwort-Reset über Authelia: Recht an Nutzerkonten, Admins (auch eben aus

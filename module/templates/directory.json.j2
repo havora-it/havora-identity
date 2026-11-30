@@ -1,0 +1,26 @@
+{#- Verzeichnis im AD (ADR 0052, scripts/directory im Container
+    havora-identity-samba-accounts bzw. havora-identity-directory): Baum
+    OU=Havora aus havora-core (>= 0.165.0), der Baum, den core gerade
+    rendert (layout; havora erst, wenn scripts/directory ihn gemeldet hat),
+    die AD-Gruppen der aktiven Module (directory.groups) und die Nutzer der
+    Antwortdatei für die Startmitglieder. Ohne Secrets. -#}
+{%- set realm = config.identity.realm | lower -%}
+{%- set settings = config.identity.directory | default({}) -%}
+{%- set ns = namespace(admins=[], users=[]) -%}
+{%- for u in config.users | default([]) -%}
+{%- set ns.users = ns.users + [u.username] -%}
+{%- if u.get('admin') -%}{%- set ns.admins = ns.admins + [u.username] -%}{%- endif -%}
+{%- endfor -%}
+{{ {
+  "comment": "Von havora verwaltet (havora-identity) - nicht von Hand ändern.",
+  "layout": directory_layout,
+  "mode": "dc",
+  "redirect_defaults": settings.get('redirect_defaults', true),
+  "base_dn": 'DC=' ~ realm.split('.') | join(',DC='),
+  "tree": directory_tree(),
+  "ous": directory_ous(),
+  "service_group": "havora-service-accounts",
+  "groups": directory_groups,
+  "admins": ns.admins,
+  "all_users": ns.users
+} | tojson(indent=1) }}

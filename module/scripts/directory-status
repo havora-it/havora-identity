@@ -1,0 +1,4 @@
+#!/bin/sh
+# Dienst „Identity_Verzeichnis“ für havora status (module.yaml:
+# status_checks): Ergebnis des letzten Laufs von scripts/directory
+exec python3 "$(dirname "$0")/directory" status

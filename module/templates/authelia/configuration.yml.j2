@@ -84,8 +84,9 @@ authentication_backend:
       server_name: dc.{{ realm }}
       minimum_version: TLS1.2
     base_dn: {{ base_dn }}
-    # Dienstkonto in der OU Havora-System (ab 0.24.0, scripts/reserved move)
-    user: CN=havora-authelia,OU={{ reserved.ou }},{{ base_dn }}
+    # Dienstkonto in der OU der Dienstkonten (havora-core directory_ou, ADR
+    # 0052: Havora-System bzw. OU=Service Accounts,OU=System,OU=Havora)
+    user: CN=havora-authelia,{{ directory_ou('service_accounts') }}
     password: {{ secret('authelia_ldap') | tojson }}
     # Gruppen wie die Vorgabe von Authelia (Sicherheits- und
     # Verteilergruppen), aber auch verschachtelt (LDAP_MATCHING_RULE_IN_CHAIN:
@@ -104,8 +105,12 @@ authentication_backend:
     # weist den Bind ab, Fehler 773), aber "Passwort vergessen?" findet sie,
     # und das Zurücksetzen hebt den Zwang auf. Ohne Konten mit reserviertem
     # Namen bzw. reservierter Mailadresse (havora-*, ldap_user_filter() aus
-    # havora-core): Sie könnten mit technischen Konten kollidieren
-    users_filter: '(&(|({username_attribute}={input})({mail_attribute}={input}))(sAMAccountType=805306368)(!(userAccountControl:1.2.840.113556.1.4.803:=2))(|(!(accountExpires=*))(accountExpires=0)(accountExpires>={date-time:microsoft-nt}))(!(memberOf=CN=havora-service-accounts,CN=Users,{{ base_dn }})){{ ldap_user_filter() }})'
+    # havora-core): Sie könnten mit technischen Konten kollidieren. Ohne
+    # kritische Systemobjekte (Administrator, Guest, krbtgt:
+    # isCriticalSystemObject, ADR 0052 Frage 14): Verwaltet wird mit den
+    # eigenen Admin-Konten, Administrator bleibt für samba-tool und den Notfall.
+    # DN der Gruppe havora-service-accounts aus havora-core (folgt dem OU-Baum)
+    users_filter: '(&(|({username_attribute}={input})({mail_attribute}={input}))(sAMAccountType=805306368)(!(userAccountControl:1.2.840.113556.1.4.803:=2))(!(isCriticalSystemObject=TRUE))(|(!(accountExpires=*))(accountExpires=0)(accountExpires>={date-time:microsoft-nt}))(!(memberOf={{ service_group_dn() }})){{ ldap_user_filter() }})'
     attributes:
       extra:
         # Erstellzeit des AD-Kontos (systemOnly, nie änderbar): mit dem

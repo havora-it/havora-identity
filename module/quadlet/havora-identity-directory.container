@@ -1,0 +1,30 @@
+# Verzeichnis im AD (ADR 0052, scripts/directory apply): Baum OU=Havora,
+# Umzug von Havora-System, Umleitung der Standardcontainer, AD-Gruppen der
+# Module und Startmitglieder; Ergebnis nach %h/lib/private/havora-directory.json.
+# Dasselbe läuft vor jedem Start von Authelia im Container
+# havora-identity-samba-accounts; diesen Lauf startet scripts/directory sync
+# (root: Timer havora-identity-directory und Hook von havora apply), ohne
+# Authelia anzufassen.
+[Unit]
+Description=Havora: Verzeichnis im AD (OU-Baum, Gruppen der Module)
+Requires=havora-identity-samba.service
+After=havora-identity-samba.service
+ConditionPathIsMountPoint=%h/lib
+
+[Container]
+Image=registry.havora-it.de/havora-identity/samba:4.25
+ContainerName=havora-identity-directory
+# Ausgabe ins Journal (havora logs), ausdrücklich statt Vorgabe aus containers.conf
+LogDriver=journald
+# Schreibt direkt in sam.ldb, wie samba-tool auf dem DC; braucht kein Netz
+Network=none
+Volume=%h/etc:/etc/samba
+Volume=%h/lib:/var/lib/samba
+Volume=%h/directory.json:/etc/havora/directory.json:ro
+Volume=%h/reserved.json:/etc/havora/reserved.json:ro
+Volume=/usr/share/havora/modules/identity/scripts/directory:/usr/local/sbin/havora-directory:ro
+Exec=python3 /usr/local/sbin/havora-directory apply
+
+[Service]
+Type=oneshot
+TimeoutStartSec=300

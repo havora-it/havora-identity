@@ -1,0 +1,17 @@
+#!/bin/sh
+# Hook von havora apply (module.yaml: hooks.apply):
+# - erste Prüfung der ADMX-Vorlagen anstoßen, solange es kein Ergebnis gibt
+#   (scripts/admx-first);
+# - Verzeichnis (ADR 0052): solange havora-core den alten Baum rendert, den
+#   Container havora-identity-directory starten (legt OU=Havora an) und das
+#   Ergebnis nach /var/lib/havora-identity/directory.json kopieren
+#   (scripts/directory sync). Meldet es den Baum, schreibt havora-core im
+#   selben apply die Dateien mit den neuen DNs. Scheitert das, läuft apply
+#   weiter: Der Timer havora-identity-directory holt es nach.
+set -eu
+here=$(dirname "$0")
+if [ ! -e "${HAVORA_HOME:-/srv/hv/identity}/lib/havora-admx.json" ]; then
+	sh "$here/admx-first"
+fi
+python3 "$here/directory" sync ||
+	echo "WARNUNG Verzeichnis: Abgleich gescheitert, der Timer havora-identity-directory versucht es wieder"

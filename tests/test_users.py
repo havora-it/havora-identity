@@ -35,8 +35,8 @@ class FakeAD:
         groups = {g for g, members in self.groups.items() if name in members} | {"domain users"}
         return dict(a, dn=f"CN={name},CN=Users", groups=groups)
 
-    def create(self, user, password):
-        self.calls.append(("create", user["username"]))
+    def create(self, user, password, ou=None):
+        self.calls.append(("create", user["username"]) + ((ou,) if ou else ()))
         self.accounts[user["username"]] = {"givenName": user["given_name"], "sn": user["surname"],
                                            "displayName": f"{user['given_name']} {user['surname']}",
                                            "mail": user["email"], "pwdLastSet": "100", "password": password}
@@ -48,8 +48,8 @@ class FakeAD:
     def group_exists(self, group):
         return group.lower() in self.groups
 
-    def create_group(self, group):
-        self.calls.append(("group", group))
+    def create_group(self, group, ou=None):
+        self.calls.append(("group", group) + ((ou,) if ou else ()))
         self.groups[group.lower()] = set()
 
     def add_member(self, group, name):
@@ -378,3 +378,18 @@ def test_must_change_state_hardlink(tmp_path, monkeypatch):
     assert tool.must_change("anna", run=FakeDC(anna={"pwdLastSet": "100"}), acl_run=no_acl, out=io.StringIO()) == 0
     assert victim_intact(victim)
     assert json.loads((d / "anna.json").read_text())["pwdLastSet"] == "0"
+
+
+def test_users_and_groups_in_rendered_ous():
+    """ADR 0052: neue Nutzer und Gruppen in userou/groupou (ohne Domänenteil); fehlt die OU, Standardcontainer."""
+    ad = FakeAD()
+    ad.ou_exists = lambda ou: ou == "OU=Users,OU=Havora"
+    data = {"userou": "OU=Users,OU=Havora,DC=ad,DC=muster,DC=de", "groupou": "OU=Groups,OU=Havora,DC=ad,DC=muster,DC=de"}
+    userou, groupou = users.target_ous(ad, data)
+    assert (userou, groupou) == ("OU=Users,OU=Havora", None)
+    users.sync(ad, [anna()], userou, groupou)
+    assert ("create", "anna", "OU=Users,OU=Havora") in ad.calls
+    assert ("group", "Buchhaltung") in ad.calls
+    ad.ou_exists = lambda ou: True
+    assert users.target_ous(ad, data)[1] == "OU=Groups,OU=Havora"
+    assert users.target_ous(ad, {}) == (None, None)

@@ -1,0 +1,11 @@
+[Unit]
+Description=Havora Workspace: Verzeichnis im AD abgleichen (stündlich)
+
+[Timer]
+OnActiveSec=2min
+OnBootSec=5min
+OnUnitActiveSec=1h
+Unit=havora-identity-directory.service
+
+[Install]
+WantedBy=timers.target

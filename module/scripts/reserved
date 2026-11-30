@@ -47,6 +47,13 @@ status (havora status, module.yaml: status_checks über reserved-status):
 eine Zeile im Format von Checkmk aus dem Ergebnis von scan; CRIT mit den
 Objekten, WARN wenn die Prüfung älter als zwei Stunden ist.
 
+Baum OU=Havora (ADR 0052, ab 0.55.0): Die DNs kommen aus havora-core
+(reserved.json: ou_dn, service_ou_dn, system_ou_dn, service_group_dn) und
+folgen dem Baum, den havora-identity meldet. Im neuen Baum liegen die
+Platzhalter in OU=Reserved, die Dienstkonten in OU=Service Accounts, beide
+unter OU=System,OU=Havora; die OUs samt Löschschutz legt scripts/directory
+an. Ohne diese Schlüssel gilt der alte Baum (alles in Havora-System).
+
 Aufruf: reserved apply|move [DATEI] | scan [DATEI] | status
 DATEI: gerenderte Liste (templates/reserved.json.j2), Standard
 /etc/havora/reserved.json im Container bzw. /srv/hv/identity/reserved.json
@@ -68,6 +75,8 @@ SAMBA_EXEC = os.environ.get("HAVORA_SAMBA_EXEC", "/usr/sbin/havora-samba-exec")
 STATE = Path(os.environ.get("HAVORA_RESERVED_STATE", "/var/lib/havora-identity/reserved.json"))
 SERVICE_GROUP = "havora-service-accounts"
 DEFAULTS = {"prefixes": ["havora-"], "names": ["havora"], "ou": "Havora-System", "accounts": []}
+# DNs aus havora-core (ADR 0052, reserved.json: ou_dn, service_ou_dn,
+# system_ou_dn, service_group_dn); fehlen sie, gilt der alte Baum
 # Löschschutz (SDDL): Platzhalter bzw. OU, verweigert für Jeder (WD)
 PLACEHOLDER_ACE = "(D;;WPSWCRSDDT;;;WD)"
 OU_ACE = "(D;;DCSDDT;;;WD)"
@@ -153,10 +162,18 @@ def dn_within(dn, ancestor):
     return len(d) >= len(a) and d[len(d) - len(a):] == a
 
 
+def dns(config, domain_dn):
+    """(OU der Platzhalter, OU der Dienstkonten, OU System, DN der Gruppe der Dienstkonten)."""
+    legacy = f"OU={config['ou']},{domain_dn}"
+    return (config.get("ou_dn") or legacy, config.get("service_ou_dn") or legacy,
+            config.get("system_ou_dn") or legacy,
+            config.get("service_group_dn") or f"CN={SERVICE_GROUP},CN=Users,{domain_dn}")
+
+
 def findings(entries, config, domain_dn):
-    """Objekte mit reservierten Werten außerhalb der OU: [{dn, attribute, value, rule}]."""
-    ou_dn = f"OU={config['ou']},{domain_dn}"
-    service = f"CN={SERVICE_GROUP},CN=Users,{domain_dn}".lower()
+    """Objekte mit reservierten Werten außerhalb der OU System: [{dn, attribute, value, rule}]."""
+    _, _, ou_dn, service = dns(config, domain_dn)
+    service = service.lower()
     # Dienstkonten der Module im AD (module.yaml: ad_accounts)
     own = {a["name"].lower() for a in config["accounts"] if a.get("kind") == "ad"}
     result = []
@@ -212,6 +229,11 @@ def parse_ldif(text):
     return entries
 
 
+def relative(dn):
+    """DN ohne Domänenteil (DC=…), für samba-tool --userou."""
+    return ",".join(p for p in dn.split(",") if not p.strip().upper().startswith("DC="))
+
+
 def ldap_escape(value):
     return value.replace("\\", "\\5c").replace("*", "\\2a").replace("(", "\\28").replace(")", "\\29")
 
@@ -261,13 +283,14 @@ class SambaTool:
         self._call("samba-tool", "ou", "create", f"OU={ou}", f"--description={description}", "-H", SAM)
 
     def create_placeholder(self, name, ou, description):
-        self._call("samba-tool", "user", "add", name, "--random-password", f"--userou=OU={ou}",
+        """ou: OU ohne Domänenteil, z. B. OU=Havora-System."""
+        self._call("samba-tool", "user", "add", name, "--random-password", f"--userou={ou}",
                    f"--description={description}", "-H", SAM)
 
-    def service_accounts(self, domain_dn, names):
-        """[(dn, sAMAccountName)] der Dienstkonten: Gruppe havora-service-accounts, havora-authelia,
+    def service_accounts(self, group_dn, names):
+        """[(dn, sAMAccountName)] der Dienstkonten: Gruppe havora-service-accounts (group_dn), havora-authelia,
         havora-ldap-* und names (ad_accounts der Module); nur Benutzer, keine Computer."""
-        terms = [f"(memberOf=CN={SERVICE_GROUP},CN=Users,{domain_dn})", "(sAMAccountName=havora-authelia)",
+        terms = [f"(memberOf={group_dn})", "(sAMAccountName=havora-authelia)",
                  "(sAMAccountName=havora-ldap-*)"] + [f"(sAMAccountName={ldap_escape(n)})" for n in names]
         expr = f"(&(objectClass=user)(!(objectClass=computer))(|{''.join(terms)}))"
         found = parse_ldif(self._call("ldbsearch", "-H", SAM, expr, "sAMAccountName").stdout)
@@ -287,9 +310,16 @@ class SambaTool:
 
 
 def ensure_ou(config, ad, messages):
-    """OU und ihren Löschschutz sicherstellen; gibt (DN der Domäne, DN der OU) zurück."""
+    """OU der Platzhalter und ihren Löschschutz sicherstellen; gibt (DN der Domäne, DN der OU) zurück.
+
+    Im Baum OU=Havora (ADR 0052) legt scripts/directory die OUs samt
+    Löschschutz an OU=System an; fehlt die OU dort, ist das ein Fehler."""
     domain_dn = config.get("base_dn") or ad.domain_dn()
-    ou_dn = f"OU={config['ou']},{domain_dn}"
+    ou_dn = dns(config, domain_dn)[0]
+    if ou_dn.lower() != f"OU={config['ou']},{domain_dn}".lower():
+        if not ad.exists(ou_dn):
+            raise RuntimeError(f"OU {ou_dn} fehlt (legt scripts/directory tree an)")
+        return domain_dn, ou_dn
     if not ad.exists(ou_dn):
         ad.create_ou(config["ou"], "Havora: Dienstkonten, reservierte Namen und Platzhalter (nicht ändern)")
         messages.append(f"OU {ou_dn} angelegt")
@@ -300,11 +330,14 @@ def ensure_ou(config, ad, messages):
 
 
 def move(config, ad):
-    """Dienstkonten mit reserviertem Präfix nach Havora-System verschieben (idempotent)."""
+    """Dienstkonten mit reserviertem Präfix in die OU der Dienstkonten verschieben (idempotent)."""
     messages = []
-    domain_dn, ou_dn = ensure_ou(config, ad, messages)
+    domain_dn, _ = ensure_ou(config, ad, messages)
+    _, ou_dn, _, group_dn = dns(config, domain_dn)
+    if not ad.exists(ou_dn):
+        raise RuntimeError(f"OU {ou_dn} fehlt (legt scripts/directory tree an)")
     module_accounts = sorted(e["name"] for e in config["accounts"] if e.get("kind") == "ad")
-    for dn, name in sorted(ad.service_accounts(domain_dn, module_accounts), key=lambda x: x[1].lower()):
+    for dn, name in sorted(ad.service_accounts(group_dn, module_accounts), key=lambda x: x[1].lower()):
         if dn_within(dn, ou_dn):
             continue
         # Nur Havoras eigene Konten: Ein fremdes Konto, das ein Admin in die
@@ -327,7 +360,7 @@ def apply(config, ad):
         found = ad.account(name)
         if found is None:
             try:
-                ad.create_placeholder(name, config["ou"], f"Havora: reservierter Name ({entry.get('module', '-')}, "
+                ad.create_placeholder(name, relative(ou_dn), f"Havora: reservierter Name ({entry.get('module', '-')}, "
                                                           f"{entry.get('kind', 'lokal')}), Platzhalter, nicht anmeldbar")
             except RuntimeError as e:
                 # z. B. Name zu lang: kein Platzhalter, aber apply läuft weiter
@@ -370,7 +403,7 @@ def scan(config, run=subprocess.run, state=STATE, now=time.time):
     found = findings(entries, config, domain_dn)
     state.parent.mkdir(parents=True, exist_ok=True)
     tmp = state.with_suffix(".tmp")
-    tmp.write_text(json.dumps({"time": int(now()), "ou": f"OU={config['ou']},{domain_dn}", "findings": found},
+    tmp.write_text(json.dumps({"time": int(now()), "ou": dns(config, domain_dn)[2], "findings": found},
                               ensure_ascii=False, indent=1) + "\n")
     tmp.replace(state)
     for f in found:

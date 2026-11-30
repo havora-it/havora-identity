@@ -119,7 +119,7 @@ secrets:
 # Nutzer das Secret user_<name> mit dem Erstpasswort (havora-core >= 0.15.0)
 user_passwords: true
 # Dienstkonto des Helfers der Willkommensseite (Einladungslinks), legt
-# scripts/accounts in der OU Havora-System an (havora-core >= 0.28.0)
+# scripts/accounts in der OU der Dienstkonten an (havora-core directory_ou)
 ad_accounts: [havora-invite, havora-gpo]
 healthchecks: [havora-identity-samba, havora-identity-authelia, havora-identity-samadcon, havora-identity-invite-helper, havora-identity-invite]
 # Authelia verschickt Mail (Einmal-Codes, Hinweise): ohne havora-mail über
@@ -152,6 +152,11 @@ notices:
 # bleibt; danach Timer und Pfad-Unit (havora-core >= 0.44.0)
 # rotate (samba_admin) und release (Konten eines mit havora module purge
 # entfernten Moduls löschen): havora-core >= 0.50.0
+# Verzeichnis (ADR 0052): solange havora-core noch den alten Baum rendert,
+# startet der Hook den Container havora-identity-directory (legt OU=Havora
+# an) und meldet den Baum in /var/lib/havora-identity/directory.json; core
+# schreibt dann im selben apply die Dateien mit den neuen DNs, und der Lauf
+# vor Authelia zieht Havoras Objekte um (havora-core >= 0.165.0)
 hooks:
   rotate: bin/hooks
   release: bin/hooks
@@ -160,8 +165,8 @@ hooks:
   # löschen, Authelia
   offboard: bin/offboard
   apply:
-    run: scripts/admx-first
-    when: "not exists(home ~ '/lib/havora-admx.json')"
+    run: scripts/apply-hook
+    when: "not exists(home ~ '/lib/havora-admx.json') or directory_layout != 'havora'"
 offboard:
   phases: [lock, delete, undo]
   data: "AD-Konto, Gruppen, Authelia (Tokens, TOTP, WebAuthn)"
@@ -181,6 +186,9 @@ status_checks:
   # Authelia über den Unix-Socket für Caddy (ab 0.40.0)
   - run: scripts/authelia-status
   - run: scripts/reserved-status
+  # Verzeichnis (ADR 0052): Baum OU=Havora, Gruppen der Module, Umzug
+  # (scripts/directory, Timer havora-identity-directory)
+  - run: scripts/directory-status
   # Verwaltete GPOs (Konflikte, Fehler) und ADMX-Vorlagen im Central Store
   - run: scripts/gpo-status
   - run: scripts/admx-status
@@ -220,6 +228,15 @@ files:
   # Prüfung für havora status (scripts/reserved scan)
   - template: reserved.json.j2
     dest: "{{ home }}/reserved.json"
+    mode: "0644"
+    owner: hv-identity
+    reload: [havora-identity-authelia.service]
+    restart: true
+  # Verzeichnis (ADR 0052): Zielbaum, gerenderter Baum, AD-Gruppen der
+  # Module (directory.groups) und Nutzer für die Startmitglieder; liest
+  # scripts/directory vor Authelia und im Container havora-identity-directory
+  - template: directory.json.j2
+    dest: "{{ home }}/directory.json"
     mode: "0644"
     owner: hv-identity
     reload: [havora-identity-authelia.service]
@@ -393,6 +410,7 @@ quadlets:
   - file: havora-identity-samba-provision.container
   - file: havora-identity-samba.container
   - file: havora-identity-samba-accounts.container
+  - file: havora-identity-directory.container
   - file: havora-identity-authelia.container
   - file: havora-identity-samadcon.container
     when: "config.identity.samadcon.enabled"
@@ -420,6 +438,10 @@ enable:
   # AD-Objekte mit reservierten Namen (havora-*) außerhalb von Havora-System
   # finden, für havora status (scripts/reserved scan); nur melden
   - havora-identity-reserved.timer
+  # Verzeichnis (ADR 0052): Baum, Gruppen der Module und Startmitglieder
+  # stündlich nachziehen (Samba beim apply noch nicht bereit) und das
+  # Ergebnis für havora status bzw. havora-core melden (scripts/directory sync)
+  - havora-identity-directory.timer
   # Verwaltete GPOs aus /etc/havora/gpo.d abgleichen: alle 15 min und sofort
   # bei neuer Definition (Pfad-Unit)
   - havora-identity-gpo.timer

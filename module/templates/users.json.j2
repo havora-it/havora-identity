@@ -4,7 +4,8 @@
     (Secrets user_<name>, 0600). admin: true heißt Mitglied von Domain
     Admins; must_change_password: Wechsel bei der ersten Anmeldung (nur beim
     Anlegen). customer, locale und webmail_url (nur mit havora-mail) für
-    das Einrichtungsblatt. -#}
+    das Einrichtungsblatt. userou/groupou: OUs für neue Nutzer bzw. Gruppen
+    aus havora-core (ADR 0052, folgen dem OU-Baum). -#}
 {%- set ns = namespace(users=[]) -%}
 {%- for u in config.users -%}
 {%- set groups = (u.get('groups') or []) + (['Domain Admins'] if u.get('admin') else []) -%}
@@ -25,5 +26,7 @@
   "webmail_url": ("https://" ~ hostname('webmail')) if config.mail is defined else none,
   "customer": config.customer.name,
   "locale": config.customer.locale | default('de_DE'),
+  "userou": directory_ou('users'),
+  "groupou": directory_ou('groups'),
   "users": ns.users
 } | tojson(indent=2) }}
