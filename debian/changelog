@@ -1,3 +1,21 @@
+havora-identity (0.56.0) unstable; urgency=medium
+
+  * havora-identity directory migrate (ADR 0052, Schritt 7): zieht Nutzer,
+    Gruppen und Computer des Kunden aus CN=Users bzw. CN=Computers in den
+    Baum OU=Havora (Users, Groups, technische nach System/Groups,
+    Computers). Systemobjekte (isCriticalSystemObject, RID < 1000,
+    DnsAdmins, DnsUpdateProxy, Domänencontroller) und Konten von Havora
+    bleiben. Standard Probelauf mit Liste und Hinweis auf fest
+    eingetragene DNs (Scanner, NAS); --apply mit Rückfrage, Snapshot
+    (havora snapshot manuell, im Modus hypervisor ohne Hook nur LDIF),
+    LDIF und Protokoll unter lib/private/havora-migrate; danach die
+    Abgleiche von identity, archive, helpdesk, mail, chat und dms.
+    --undo stellt die Bewegungen des Protokolls zurück. Idempotent.
+  * havora status (Identity_Verzeichnis): Hinweis mit der Zahl der Nutzer,
+    Gruppen und Computer des Kunden in CN=Users bzw. CN=Computers.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Mon, 30 Nov 2026 20:00:00 +0100
+
 havora-identity (0.55.0) unstable; urgency=medium
 
   * Verzeichnis im AD (ADR 0052, Schritt 4), neues scripts/directory:

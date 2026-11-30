@@ -55,7 +55,24 @@ Home von hv-identity, per havora.safefs) nach /var/lib/havora-identity.
 status (havora status, module.yaml: status_checks über directory-status):
 eine Zeile im Format von Checkmk, Dienst Identity_Verzeichnis.
 
+migrate-plan, migrate-apply, migrate-undo [STAMP] (havora-identity directory
+migrate, ADR 0052 Schritt 7; das Skript kommt per stdin in den laufenden
+Container havora-identity-samba, die Einstellungen in der Umgebungsvariable
+HAVORA_DIRECTORY_CONFIG): Objekte des Kunden aus CN=Users und CN=Computers in
+den Baum OU=Havora umziehen bzw. zurück. Ausgabe JSON auf stdout. Nutzer
+nach Users, Gruppen nach Groups (technische nach System/Groups), Computer
+nach Computers. Bleiben: kritische Systemobjekte (Administrator, Guest,
+krbtgt, Domain-*-Gruppen), Gruppen mit RID < 1000, DnsAdmins und
+DnsUpdateProxy, Domänencontroller, Havora-Konten (Präfix havora-, Mitglieder
+von havora-service-accounts: die zieht havora apply nach System), andere
+Arten (Kontakte). Vor dem Umzug ein LDIF der betroffenen Objekte, danach je
+Bewegung (objectGUID, alter und neuer DN) ein Protokoll, beides unter
+havora-migrate/ neben sam.ldb (0600). migrate-undo stellt genau diese
+Bewegungen zurück (ohne STAMP: das neueste Protokoll); was seither woanders
+liegt, bleibt dort.
+
 Aufruf: directory tree|groups|members|apply [DATEI] | sync | status
+        directory migrate-plan|migrate-apply | migrate-undo [STAMP]
 DATEI: /etc/havora/directory.json (im Container).
 """
 import fcntl
@@ -106,6 +123,16 @@ ACE = re.compile(r"\(([A-Z]+);([^;()]*);([^;()]*);([^;()]*);([^;()]*);([^;()]*)\
 WELL_KNOWN = {"users": "A9D1CA15768811D1ADED00C04FD8D5CD", "computers": "AA312825768811D1ADED00C04FD8D5CD"}
 DEFAULT_CONTAINERS = {"users": "CN=Users", "computers": "CN=Computers"}
 NORMAL_ACCOUNT = "805306368"
+MACHINE_ACCOUNT = "805306369"
+# migrate: Domänencontroller (SERVER_TRUST_ACCOUNT, PARTIAL_SECRETS_ACCOUNT
+# beim RODC), Kennwort läuft nie ab (Hinweis auf Gerätekonten)
+UF_DC = 0x2000 | 0x4000000
+UF_DONT_EXPIRE_PASSWD = 0x10000
+# Bei der Provisionierung angelegt (RID >= 1000), bleiben in CN=Users
+PROVISION_GROUPS = ("dnsadmins", "dnsupdateproxy")
+MIGRATE_DIR = "havora-migrate"
+MIGRATE_ATTRS = ["objectClass", "sAMAccountName", "sAMAccountType", "isCriticalSystemObject", "objectSid",
+                 "objectGUID", "userAccountControl", "servicePrincipalName", "memberOf"]
 
 
 def log(text):
@@ -208,6 +235,9 @@ class SamAD:
     def _text(self, attr, value):
         if attr.lower() == "objectguid":
             return str(self.ndr_unpack(self.misc.GUID, bytes(value)))
+        if attr.lower() == "objectsid":
+            from samba.dcerpc import security
+            return str(self.ndr_unpack(security.dom_sid, bytes(value)))
         return str(value)
 
     def search(self, expression, attrs, base=None, scope="sub"):
@@ -255,6 +285,16 @@ class SamAD:
 
     def delete(self, dn):
         self.db.delete(dn)
+
+    def dn_of_guid(self, guid):
+        """Aktueller DN zur objectGUID oder None."""
+        found = self.search("(objectClass=*)", ["1.1"], base=f"<GUID={guid}>", scope="base")
+        return found[0]["dn"] if found else None
+
+    def ldif(self, dn):
+        """Objekt als LDIF (alle normalen Attribute, ohne Geheimnisse wie unicodePwd)."""
+        res = self.db.search(base=dn, scope=self.ldb.SCOPE_BASE, attrs=["*"])
+        return "".join(self.db.write_ldif(msg, self.ldb.CHANGETYPE_NONE) for msg in res)
 
     def sddl(self, dn):
         return self.sd.get_sd_as_sddl(dn)
@@ -505,11 +545,16 @@ def result(cfg, ad, ous, redirected, problems, now):
                        "marked": first(entry, "admindescription", "").lower().startswith("havora")})
     in_users = ad.search(f"(&(sAMAccountType={NORMAL_ACCOUNT})(!(isCriticalSystemObject=TRUE))"
                          "(!(sAMAccountName=havora-*)))", ["1.1"], base=f"CN=Users,{domain}", scope="one")
+    # Objekte des Kunden, die havora-identity directory migrate umzöge (Hinweis in havora status)
+    customer = {"user": 0, "group": 0, "computer": 0}
+    if all(r in ous for r in REQUIRED):
+        for move in classify(cfg, ad, ous, conflicts=False)[0]:
+            customer[move["kind"]] += 1
     return {"time": int(now), "layout": "havora" if all(r in ous for r in REQUIRED) else "legacy",
             "rendered": cfg.get("layout", "legacy"), "migrated": not ad.exists(f"{LEGACY_OU},{domain}"),
             "ous": ous, "redirected": redirected, "groups": groups, "missing_groups": missing,
             "missing_ous": [r for r in REQUIRED if r not in ous], "users_in_cn_users": len(in_users),
-            "problems": problems}
+            "customer_objects": customer, "problems": problems}
 
 
 def current_redirect(ad):
@@ -535,6 +580,215 @@ def run(command, cfg, ad, reserved, private=PRIVATE, now=time.time):
     if command in ("tree", "members", "apply"):
         write_json(private / RESULT, result(cfg, ad, ous, current_redirect(ad), problems, now()), 0o644)
     return messages, problems
+
+
+# --- migrate: Objekte des Kunden umziehen (ADR 0052 Schritt 7) -------------
+
+def marked_ous(cfg, ad):
+    """{Rolle: DN} der OUs im Baum OU=Havora, nur gesucht (über das Kennzeichen), nichts angelegt."""
+    found = {}
+    for node in cfg.get("tree", []):
+        dn = find_marked(ad, node["marker"])
+        if dn:
+            found[node["role"]] = dn
+    return found
+
+
+def rid(entry):
+    try:
+        return int(first(entry, "objectsid", "").rsplit("-", 1)[1])
+    except (IndexError, ValueError):
+        return None
+
+
+def flags(entry):
+    try:
+        return int(first(entry, "useraccountcontrol", "0"))
+    except ValueError:
+        return 0
+
+
+def classify(cfg, ad, ous, conflicts=True):
+    """Objekte in CN=Users und CN=Computers: ([Bewegungen], [bleibt]).
+
+    Bewegung: {guid, kind, name, dn, target, new_dn, notes}; bleibt: {dn, name, reason}.
+    """
+    domain = cfg["base_dn"]
+    service_group = cfg.get("service_group", "havora-service-accounts").lower()
+    technical = {service_group} | {g["name"].lower() for g in cfg.get("groups", []) if g.get("kind") == "technical"}
+    moves, stay = [], []
+    for container in (f"CN=Users,{domain}", f"CN=Computers,{domain}"):
+        for entry in sorted(ad.search("(objectClass=*)", MIGRATE_ATTRS, base=container, scope="one"),
+                            key=lambda e: e["dn"].lower()):
+            name = first(entry, "samaccountname", "") or split_dn(entry["dn"])[0].partition("=")[2]
+            classes = [c.lower() for c in entry.get("objectclass", [])]
+            kind_ = first(entry, "samaccounttype", "")
+            critical = first(entry, "iscriticalsystemobject", "").upper() == "TRUE"
+            in_service = any(split_dn(g)[0].lower() == f"cn={service_group}" for g in entry.get("memberof", []))
+            role, reason, notes = None, None, []
+            if "computer" in classes or kind_ == MACHINE_ACCOUNT:
+                kind = "computer"
+                if critical or flags(entry) & UF_DC:
+                    reason = "Domänencontroller bzw. Systemobjekt"
+                elif name.lower().startswith("havora-"):
+                    reason = "Server von Havora (gehört nach System/Servers)"
+                else:
+                    role = "computers"
+            elif "group" in classes:
+                kind = "group"
+                if critical or (rid(entry) is not None and rid(entry) < 1000):
+                    reason = "Systemgruppe"
+                elif name.lower() in PROVISION_GROUPS:
+                    reason = "Systemgruppe (bei der Provisionierung angelegt)"
+                else:
+                    role = "system_groups" if name.lower() in technical else "groups"
+            elif "user" in classes and kind_ == NORMAL_ACCOUNT:
+                kind = "user"
+                if critical:
+                    reason = "Systemkonto (Administrator, Guest, krbtgt)"
+                elif name.lower().startswith("havora-") or in_service:
+                    reason = "Konto von Havora (Dienstkonto bzw. Platzhalter, zieht havora apply nach System)"
+                else:
+                    role = "users"
+                    if entry.get("serviceprincipalname"):
+                        notes.append("hat einen SPN")
+                    if flags(entry) & UF_DONT_EXPIRE_PASSWD:
+                        notes.append("Kennwort läuft nie ab")
+            else:
+                kind = "other"
+                reason = "andere Art (" + ", ".join(c for c in classes if c != "top") + "), bei Bedarf selbst verschieben"
+            if role is not None:
+                target = ous.get(role)
+                if target is None:
+                    reason = f"OU für {role} fehlt (havora apply)"
+                else:
+                    new_dn = f"{split_dn(entry['dn'])[0]},{target}"
+                    if conflicts and ad.exists(new_dn):
+                        reason = f"{new_dn} gibt es schon (Namenskonflikt, von Hand lösen)"
+                    else:
+                        moves.append({"guid": first(entry, "objectguid"), "kind": kind, "name": name,
+                                      "dn": entry["dn"], "target": target, "new_dn": new_dn, "notes": notes})
+                        continue
+            stay.append({"dn": entry["dn"], "name": name, "kind": kind, "reason": reason})
+    return moves, stay
+
+
+def migrate_ous(cfg, ad):
+    if cfg.get("layout") != "havora":
+        raise RuntimeError("havora-core rendert noch den alten Baum (layout legacy): erst havora apply")
+    ous = marked_ous(cfg, ad)
+    missing = [r for r in REQUIRED if r not in ous]
+    if missing:
+        raise RuntimeError("Baum OU=Havora unvollständig, fehlt: " + ", ".join(missing) + " (havora apply)")
+    return ous
+
+
+def migrate_plan(cfg, ad):
+    ous = migrate_ous(cfg, ad)
+    moves, stay = classify(cfg, ad, ous)
+    return {"moves": moves, "stay": stay, "ous": ous}
+
+
+def stamp_of(now):
+    return time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(now))
+
+
+def migrate_apply(cfg, ad, private=PRIVATE, now=time.time):
+    """Plan ausführen: LDIF der betroffenen Objekte, dann verschieben; Protokoll nach jeder Bewegung."""
+    plan = migrate_plan(cfg, ad)
+    if not plan["moves"]:
+        return {**plan, "protocol": None, "done": [], "failed": []}
+    folder = private / MIGRATE_DIR
+    folder.mkdir(mode=0o700, exist_ok=True)
+    started = now()
+    stamp = stamp_of(started)
+    n = 1
+    while (folder / f"{stamp}.json").exists():
+        n += 1
+        stamp = f"{stamp_of(started)}-{n}"
+    ldif = folder / f"{stamp}.ldif"
+    fd = os.open(ldif, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(f"# havora-identity directory migrate {stamp}: Objekte vor dem Umzug\n")
+        for move in plan["moves"]:
+            f.write(ad.ldif(move["dn"]) + "\n")
+    protocol = {"stamp": stamp, "time": int(started), "ldif": ldif.name, "moves": [], "failed": [], "undone": None}
+    path = folder / f"{stamp}.json"
+    write_json(path, protocol)
+    for move in plan["moves"]:
+        try:
+            new_dn = ad.move(move["dn"], move["target"])
+        except Exception as e:  # ldb.LdbError: weiter mit dem nächsten, Fehler im Protokoll
+            protocol["failed"].append({"dn": move["dn"], "error": str(e)[:300]})
+        else:
+            protocol["moves"].append({"guid": move["guid"], "kind": move["kind"], "name": move["name"],
+                                      "old_dn": move["dn"], "new_dn": new_dn})
+        write_json(path, protocol)
+    return {**plan, "protocol": path.name, "done": protocol["moves"], "failed": protocol["failed"]}
+
+
+def parent_of(dn):
+    return ",".join(split_dn(dn)[1:])
+
+
+def migrate_undo(cfg, ad, stamp=None, private=PRIVATE, now=time.time):
+    """Bewegungen eines Protokolls zurück (ohne stamp das neueste); idempotent."""
+    folder = private / MIGRATE_DIR
+    names = sorted(p.name for p in folder.glob("*.json")) if folder.is_dir() else []
+    if stamp:
+        name = stamp if stamp.endswith(".json") else f"{stamp}.json"
+        if "/" in name or name not in names:
+            raise RuntimeError(f"Protokoll {stamp} gibt es nicht (vorhanden: {', '.join(names) or 'keins'})")
+    elif names:
+        name = names[-1]
+    else:
+        return {"protocol": None, "restored": [], "already": [], "kept": []}
+    path = folder / name
+    protocol = load_json(path, {})
+    restored, already, kept = [], [], []
+    for move in reversed(protocol.get("moves", [])):
+        current = ad.dn_of_guid(move["guid"])
+        if current is None:
+            kept.append({**move, "reason": "gibt es nicht mehr"})
+        elif same_dn(current, move["old_dn"]):
+            already.append(move)
+        elif not same_dn(current, move["new_dn"]):
+            kept.append({**move, "current": current, "reason": f"seit dem Umzug verschoben nach {current}, bleibt"})
+        elif ad.exists(move["old_dn"]):
+            kept.append({**move, "reason": f"{move['old_dn']} gibt es schon (Namenskonflikt)"})
+        else:
+            try:
+                ad.move(current, parent_of(move["old_dn"]))
+                restored.append(move)
+            except Exception as e:  # ldb.LdbError
+                kept.append({**move, "reason": f"Fehler: {str(e)[:200]}"})
+    protocol.setdefault("undo", []).append({"time": int(now()), "restored": len(restored), "already": len(already),
+                                            "kept": len(kept)})
+    protocol["undone"] = int(now())
+    write_json(path, protocol)
+    return {"protocol": name, "restored": restored, "already": already, "kept": kept}
+
+
+def migrate_main(command, argv):
+    """migrate-*: Einstellungen aus HAVORA_DIRECTORY_CONFIG bzw. DATEI, Ergebnis als JSON auf stdout."""
+    raw = os.environ.get("HAVORA_DIRECTORY_CONFIG")
+    cfg = json.loads(raw) if raw else load_json(CONFIG, {})
+    PRIVATE.mkdir(exist_ok=True)
+    try:
+        with open(PRIVATE / LOCK, "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            ad = SamAD()
+            if command == "migrate-plan":
+                out = migrate_plan(cfg, ad)
+            elif command == "migrate-apply":
+                out = migrate_apply(cfg, ad)
+            else:
+                out = migrate_undo(cfg, ad, argv[0] if argv else None)
+    except Exception as e:  # ldb.LdbError, RuntimeError: Meldung für havora-identity
+        print(json.dumps({"error": str(e)[:500]}, ensure_ascii=False))
+        return 1
+    print(json.dumps(out, ensure_ascii=False))
+    return 0
 
 
 # --- Host: sync und status ---------------------------------------------------
@@ -589,10 +843,15 @@ def status(state=STATE, now=time.time):
     if warn:
         return f"1 {service} {metrics} " + "; ".join(warn)
     text = f"Baum OU=Havora, {len(groups)} Gruppe(n) der Module vorhanden"
-    count = data.get("users_in_cn_users", 0)
-    if count:
-        text += (f"; {count} Nutzer noch in CN=Users (Umzug später mit havora-identity directory migrate, "
-                 "ADR 0052)")
+    customer = data.get("customer_objects")
+    if customer is None:    # Ergebnis von havora-identity < 0.56.0
+        customer = {"user": data.get("users_in_cn_users", 0)}
+    labels = (("user", "Nutzer"), ("group", "Gruppe(n)"), ("computer", "Computer"))
+    parts = [f"{customer[k]} {label}" for k, label in labels if customer.get(k)]
+    if parts:
+        # Nur Hinweis (OK): Der Dienstleister zieht je Server bewusst um (ADR 0052, Frage 8)
+        text += (f"; Hinweis: {', '.join(parts)} des Kunden noch in CN=Users bzw. CN=Computers "
+                 "(Umzug: havora-identity directory migrate)")
     return f"0 {service} {metrics} {text}"
 
 
@@ -617,6 +876,8 @@ def main(argv):
             log(f"WARNUNG {problem}")
         log(f"Verzeichnis ({command}) aktuell")
         return 0
+    if command in ("migrate-plan", "migrate-apply", "migrate-undo"):
+        return migrate_main(command, argv[2:])
     if command == "sync":
         return sync()
     if command == "status":
@@ -631,7 +892,8 @@ def main(argv):
                 pass
         print(status())
         return 0
-    print("Aufruf: directory tree|groups|members|apply [DATEI] | sync | status", file=sys.stderr)
+    print("Aufruf: directory tree|groups|members|apply [DATEI] | sync | status | migrate-plan | migrate-apply"
+          " | migrate-undo [STAMP]", file=sys.stderr)
     return 2
 
 
