@@ -215,6 +215,14 @@ class FakeAD:
     def well_known(self):
         return list(self.wk)
 
+    def dn_of_guid(self, guid):
+        found = [e["dn"] for e in self.objects.values() if e["objectguid"] == [guid]]
+        return found[0] if found else None
+
+    def ldif(self, dn):
+        entry = self.objects[dn.lower()]
+        return f"dn: {entry['dn']}\n" + "".join(f"{k}: {v}\n" for k, vs in entry.items() if k != "dn" for v in vs)
+
     def replace_well_known(self, old, new):
         self.calls.append(("wk", new))
         self.wk[self.wk.index(old)] = new
@@ -440,6 +448,8 @@ def test_result_for_core_and_status(tmp_path):
         "dn": f"CN=havora-books-owners,OU=Groups,OU=Havora,{BASE}"}
     # Administrator (kritisch) und Dienstkonten zählen nicht
     assert state["users_in_cn_users"] == 2
+    # Objekte des Kunden für den Hinweis: anna, ben, havora-chat-users (Zugangsgruppe)
+    assert state["customer_objects"] == {"user": 2, "group": 1, "computer": 0}
 
 
 # --- Host: sync und status -------------------------------------------------------
@@ -473,8 +483,12 @@ def test_status(tmp_path):
           "problems": [], "users_in_cn_users": 0}
     assert status(tmp_path, None).startswith('3 "Identity_Verzeichnis" - noch nicht geprüft')
     assert re.match(r'0 "Identity_Verzeichnis" \S+ Baum OU=Havora, 1 Gruppe\(n\)', status(tmp_path, ok))
-    assert "3 Nutzer noch in CN=Users" in status(tmp_path, dict(ok, users_in_cn_users=3))
+    # Ergebnis von 0.55.0 (nur Nutzer gezählt) und ab 0.56.0 (Objekte des Kunden): nur Hinweis
+    assert "Hinweis: 3 Nutzer des Kunden noch in CN=Users" in status(tmp_path, dict(ok, users_in_cn_users=3))
     assert status(tmp_path, dict(ok, users_in_cn_users=3)).startswith("0 ")
+    line = status(tmp_path, dict(ok, customer_objects={"user": 2, "group": 1, "computer": 0}))
+    assert line.startswith("0 ") and "2 Nutzer, 1 Gruppe(n) des Kunden" in line and "directory migrate" in line
+    assert "Hinweis" not in status(tmp_path, dict(ok, customer_objects={"user": 0, "group": 0, "computer": 0}))
     line = status(tmp_path, dict(ok, missing_groups=["havora-sign-users"]))
     assert line.startswith("1 ") and "Gruppen fehlen: havora-sign-users" in line
     assert status(tmp_path, dict(ok, layout="legacy", missing_ous=["base"])).startswith("1 ")
@@ -502,3 +516,137 @@ def test_status_refreshes_copy_as_root(tmp_path, monkeypatch, capsys):
     assert directory.main(["directory", "status"]) == 0
     assert json.loads(state.read_text())["migrated"] is True
     capsys.readouterr()
+
+
+# --- migrate: Objekte des Kunden (ADR 0052 Schritt 7) -----------------------------
+
+DOMAIN_SID = "S-1-5-21-1-2-3"
+
+
+def kunde():
+    """Bestand nach dem Update auf 0.55.0 (Baum steht, Havora-System umgezogen), Kunde noch in CN=Users."""
+    ad = bestand()
+    users = f"CN=Users,{BASE}"
+    ad.user("Guest", iscriticalsystemobject="TRUE", useraccountcontrol="66082")
+    ad.user("krbtgt", iscriticalsystemobject="TRUE", useraccountcontrol="514")
+    ad.user("scanner", useraccountcontrol=str(0x200 | directory.UF_DONT_EXPIRE_PASSWD))
+    ad.user("sql", serviceprincipalname="MSSQLSvc/sql.ad.muster.de")
+    ad.user("havora-belege")
+    ad.group("Domain Admins", iscriticalsystemobject="TRUE", objectsid=f"{DOMAIN_SID}-512",
+             member=[f"CN=Administrator,{users}"])
+    ad.group("Cert Publishers", objectsid=f"{DOMAIN_SID}-517")
+    ad.group("DnsAdmins", objectsid=f"{DOMAIN_SID}-1101")
+    ad.group("Vertrieb", objectsid=f"{DOMAIN_SID}-1105", member=[f"CN=ben,{users}", f"CN=Team,{users}"])
+    ad.group("Team", objectsid=f"{DOMAIN_SID}-1106", member=[f"CN=anna,{users}"])
+    ad.group("havora-chat-bots", objectsid=f"{DOMAIN_SID}-1107")
+    ad.put(f"CN=Lieferant,{users}", ["top", "person", "contact"])
+    ad.put(f"CN=PC01,CN=Computers,{BASE}", ["top", "person", "user", "computer"], samaccountname="PC01$",
+           samaccounttype="805306369", useraccountcontrol="4096")
+    ad.put(f"CN=RODC,CN=Computers,{BASE}", ["top", "person", "user", "computer"], samaccountname="RODC$",
+           samaccounttype="805306369", useraccountcontrol=str(0x4000000 | 0x1000))
+    return ad
+
+
+@pytest.fixture
+def migrated(tmp_path):
+    """Bestand mit Baum OU=Havora (apply mit neuen DNs) und Objekten des Kunden in CN=Users."""
+    ad = kunde()
+    run("apply", config("havora"), ad, tmp_path)
+    ad.calls.clear()
+    return ad
+
+
+def test_migrate_plan_classifies(tmp_path, migrated):
+    plan = directory.migrate_plan(config("havora"), migrated)
+    moves = {m["name"]: m for m in plan["moves"]}
+    stay = {s["name"]: s["reason"] for s in plan["stay"]}
+    assert migrated.calls == []    # Probelauf ändert nichts
+    ous = {n["role"]: n["dn"] for n in tree()}
+    assert {n: m["target"] for n, m in moves.items()} == {
+        "anna": ous["users"], "ben": ous["users"], "scanner": ous["users"], "sql": ous["users"],
+        "Vertrieb": ous["groups"], "Team": ous["groups"], "havora-chat-users": ous["groups"],
+        "PC01$": ous["computers"]}
+    assert moves["anna"]["new_dn"] == f"CN=anna,{ous['users']}" and moves["anna"]["guid"]
+    assert moves["scanner"]["notes"] == ["Kennwort läuft nie ab"] and moves["sql"]["notes"] == ["hat einen SPN"]
+    for name in ("Administrator", "Guest", "krbtgt", "Domain Admins", "Cert Publishers", "DnsAdmins",
+                 "havora-belege", "RODC$", "Lieferant"):
+        assert name in stay, name
+    assert "Havora" in stay["havora-belege"] and "Systemgruppe" in stay["Cert Publishers"]
+    assert "contact" in stay["Lieferant"]
+    # havora-chat-bots (technisch) hat schon tree() nach System/Groups gezogen
+    assert "havora-chat-bots" not in moves and "havora-chat-bots" not in stay
+
+
+def test_migrate_technical_group_goes_to_system(tmp_path, migrated):
+    migrated.group("havora-chat-bots-2")
+    cfg = config("havora", groups=GROUPS + [dict(GROUPS[2], name="havora-chat-bots-2")])
+    moves = {m["name"]: m for m in directory.migrate_plan(cfg, migrated)["moves"]}
+    assert moves["havora-chat-bots-2"]["target"] == f"OU=Groups,OU=System,OU=Havora,{BASE}"
+
+
+def test_migrate_needs_new_tree(tmp_path):
+    ad = kunde()
+    with pytest.raises(RuntimeError, match="layout legacy"):
+        directory.migrate_plan(config(), ad)
+    with pytest.raises(RuntimeError, match="unvollständig"):
+        directory.migrate_plan(config("havora"), ad)
+
+
+def test_migrate_conflict_stays(tmp_path, migrated):
+    migrated.user("anna", f"OU=Users,OU=Havora,{BASE}")
+    plan = directory.migrate_plan(config("havora"), migrated)
+    assert "anna" not in {m["name"] for m in plan["moves"]}
+    assert any(s["name"] == "anna" and "Namenskonflikt" in s["reason"] for s in plan["stay"])
+
+
+def test_migrate_apply_undo_idempotent(tmp_path, migrated):
+    cfg, users = config("havora"), f"CN=Users,{BASE}"
+    out = directory.migrate_apply(cfg, migrated, private=tmp_path, now=lambda: 1_000_000)
+    assert out["protocol"] == "19700112T134640Z.json" and len(out["done"]) == 8 and out["failed"] == []
+    protocol = json.loads((tmp_path / "havora-migrate" / out["protocol"]).read_text())
+    assert oct((tmp_path / "havora-migrate" / out["protocol"]).stat().st_mode & 0o777) == "0o600"
+    ldif = (tmp_path / "havora-migrate" / protocol["ldif"]).read_text()
+    assert f"dn: CN=anna,{users}" in ldif and "Administrator" not in ldif
+    assert {m["name"]: m["new_dn"] for m in protocol["moves"]}["anna"] == f"CN=anna,OU=Users,OU=Havora,{BASE}"
+    # Mitgliedschaften folgen dem DN, Systemobjekte bleiben
+    team = migrated.objects[f"CN=Team,OU=Groups,OU=Havora,{BASE}".lower()]
+    assert team["member"] == [f"CN=anna,OU=Users,OU=Havora,{BASE}"]
+    assert migrated.exists(f"CN=Administrator,{users}") and migrated.exists(f"CN=RODC,CN=Computers,{BASE}")
+    assert migrated.exists(f"CN=PC01,OU=Computers,OU=Havora,{BASE}")
+    # zweiter Lauf: nichts mehr zu tun, kein Protokoll
+    again = directory.migrate_apply(cfg, migrated, private=tmp_path, now=lambda: 1_000_100)
+    assert again["protocol"] is None and again["moves"] == []
+    # undo: neuestes Protokoll
+    migrated.calls.clear()
+    back = directory.migrate_undo(cfg, migrated, private=tmp_path, now=lambda: 1_000_200)
+    assert len(back["restored"]) == 8 and back["kept"] == []
+    assert migrated.exists(f"CN=anna,{users}") and migrated.exists(f"CN=PC01,CN=Computers,{BASE}")
+    assert migrated.objects[f"CN=Team,{users}".lower()]["member"] == [f"CN=anna,{users}"]
+    assert json.loads((tmp_path / "havora-migrate" / out["protocol"]).read_text())["undone"] == 1_000_200
+    # undo noch einmal: alles schon zurück
+    twice = directory.migrate_undo(cfg, migrated, private=tmp_path)
+    assert twice["restored"] == [] and len(twice["already"]) == 8
+
+
+def test_migrate_undo_leaves_moved_since(tmp_path, migrated):
+    cfg = config("havora")
+    out = directory.migrate_apply(cfg, migrated, private=tmp_path, now=lambda: 2_000_000)
+    migrated.put(f"OU=Vertrieb,OU=Users,OU=Havora,{BASE}", ["top", "organizationalUnit"])
+    migrated.move(f"CN=ben,OU=Users,OU=Havora,{BASE}", f"OU=Vertrieb,OU=Users,OU=Havora,{BASE}")
+    back = directory.migrate_undo(cfg, migrated, stamp=out["protocol"][:-5], private=tmp_path)
+    assert [k["name"] for k in back["kept"]] == ["ben"] and "seit dem Umzug verschoben" in back["kept"][0]["reason"]
+    assert migrated.exists(f"CN=ben,OU=Vertrieb,OU=Users,OU=Havora,{BASE}")
+    with pytest.raises(RuntimeError, match="gibt es nicht"):
+        directory.migrate_undo(cfg, migrated, stamp="../x", private=tmp_path)
+    assert directory.migrate_undo(cfg, FakeAD(), private=tmp_path / "leer")["protocol"] is None
+
+
+def test_migrate_main_json(tmp_path, migrated, monkeypatch, capsys):
+    monkeypatch.setattr(directory, "SamAD", lambda: migrated)
+    monkeypatch.setattr(directory, "PRIVATE", tmp_path)
+    monkeypatch.setenv("HAVORA_DIRECTORY_CONFIG", json.dumps(config("havora")))
+    assert directory.main(["-", "migrate-plan"]) == 0
+    assert len(json.loads(capsys.readouterr().out)["moves"]) == 8
+    monkeypatch.setenv("HAVORA_DIRECTORY_CONFIG", json.dumps(config()))
+    assert directory.main(["-", "migrate-apply"]) == 1
+    assert "layout legacy" in json.loads(capsys.readouterr().out)["error"]

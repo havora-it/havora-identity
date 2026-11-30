@@ -208,6 +208,22 @@ smtp_password: "…"
 - **Neustart:** entsperrt nach 10 s, Provisionierung übersprungen, DC nach 46 s healthy, Checkmk-Status grün.
 - **Wrapper:** braucht `DBUS_SESSION_BUS_ADDRESS`, sonst scheitert `podman exec` an den cgroup-Rechten.
 
+## Bestandsserver: Objekte des Kunden umziehen (ab 0.56.0, ADR 0052)
+
+Seit 0.55.0 legt havora-identity den Baum `OU=Havora` an und leitet die Standardcontainer um; neue Nutzer und Computer landen dort. Was der Kunde vorher in `CN=Users` bzw. `CN=Computers` hatte, bleibt, bis der Dienstleister es bewusst umzieht (ADR 0052, Frage 8). `havora status` nennt die Zahl im Dienst `Identity_Verzeichnis` (nur Hinweis, OK).
+
+```
+havora-identity directory migrate              # Probelauf: was wohin, was bleibt
+havora-identity directory migrate --apply      # Snapshot, LDIF, umziehen, Abgleiche
+havora-identity directory migrate --undo [STAMP]
+```
+
+- **Ziele:** Nutzer nach `OU=Users,OU=Havora`, Gruppen (auch Zugangsgruppen der Module) nach `OU=Groups,OU=Havora`, technische Gruppen nach `OU=Groups,OU=System,OU=Havora`, Computer nach `OU=Computers,OU=Havora`. Die OUs findet der Befehl über ihr Kennzeichen.
+- **Bleiben:** `isCriticalSystemObject` (Administrator, Guest, krbtgt, Domain-*-Gruppen), Gruppen mit RID < 1000, DnsAdmins, DnsUpdateProxy, Domänencontroller, Konten von Havora (`havora-*`, Mitglieder von `havora-service-accounts`: die zieht `havora apply` nach System), Kontakte und andere Arten, Namenskonflikte im Ziel.
+- **Ablauf:** `scripts/directory` läuft per stdin im Container `havora-identity-samba` (Python-Bindungen von Samba, Systemkontext, Sperre wie der Abgleich). `--apply` fragt nach (ohne Terminal `--yes`), legt mit `havora snapshot manuell` einen Snapshot an (scheitert er, bricht der Befehl ab; Modus hypervisor ohne Snapshot-Hook: nur LDIF), schreibt `/srv/hv/identity/lib/private/havora-migrate/<STAMP>.ldif` und nach jeder Bewegung `<STAMP>.json` (objectGUID, alter und neuer DN), verschiebt (ldb-Rename wie `samba-tool … move`) und startet danach neu (`systemctl restart`, auch Einmal-Units mit `RemainAfterExit`), falls installiert: `havora-identity-directory` (directory.json), `havora-archive-setup` (DNs der Prüfergruppen), `havora-helpdesk-sync`, `havora-mail-addressbook`, `havora-chat-sync`, `havora-dms-sync`. Authelia, Stalwart, OpenCloud und Synapse suchen ab der Domänenwurzel und brauchen nichts.
+- **`--undo`:** stellt jede Bewegung des neuesten (bzw. genannten) Protokolls über die objectGUID zurück, wenn das Objekt noch am neuen Ort liegt; was seither verschoben wurde, bleibt (Meldung). Wiederholbar.
+- **Vorher prüfen:** Geräte und Programme mit festem DN, z. B. LDAP-Adressbücher von Scannern mit Suchbasis `CN=Users`, NAS oder Drucker, die per DN binden. Der Probelauf markiert Konten mit SPN bzw. Kennwort ohne Ablauf.
+
 ## Offboarding (ab 0.41.0)
 
 `havora user offboard <name>` (havora-core ≥ 0.81.0, ADR 0034) ruft `bin/offboard` auf (`hooks.offboard`, Phasen `lock`, `delete`, `undo`; `plan` immer).

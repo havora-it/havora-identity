@@ -32,6 +32,11 @@ havora-identity \- Werkzeuge des Verzeichnisdienstes von Havora Workspace
 .IR name ...
 |
 .B \-\-all
+.br
+.B havora-identity directory migrate
+.RB [ \-\-apply " [" \-\-yes "] | " \-\-undo
+.RI [ stamp ]]
+.RB [ \-\-json ]
 .SH BESCHREIBUNG
 .B credentials
 gibt die Erstzugangsdaten eines Nutzers aus dem Abschnitt \fBusers\fR der
@@ -112,6 +117,30 @@ nennt er den scp-Befehl mit dem echten Nutzer und der Adresse des Servers.
 Beispiel vom Arbeitsplatz:
 .B ssh root@server havora-identity user sheet anna.muster > anna.pdf
 .PP
+.B directory migrate
+zieht Objekte des Kunden aus den Standardcontainern in den Baum OU=Havora
+(ADR 0052): Nutzer aus CN=Users nach OU=Users,OU=Havora, Gruppen nach
+OU=Groups,OU=Havora (technische Gruppen von Havora nach
+OU=Groups,OU=System,OU=Havora), Computer aus CN=Computers nach
+OU=Computers,OU=Havora. Es bleiben kritische Systemobjekte (Administrator,
+Guest, krbtgt, Domain-*-Gruppen), Gruppen mit RID unter 1000, DnsAdmins und
+DnsUpdateProxy, Domänencontroller, Konten von Havora (Präfix havora-) und
+andere Arten wie Kontakte. Ohne Option nur Probelauf: Liste, was wohin
+zöge und was bleibt, mit Hinweis auf Geräte, die einen DN fest eingetragen
+haben (Scanner-Adressbücher mit Suchbasis CN=Users, NAS, die per DN
+binden). Konten mit SPN bzw. Kennwort ohne Ablauf sind markiert.
+.B \-\-apply
+fragt nach (ohne Terminal nur mit \fB\-\-yes\fR), legt einen Snapshot an
+(\fBhavora snapshot manuell\fR; scheitert er, bricht der Befehl ab; im
+Modus hypervisor ohne Snapshot-Hook genügt das LDIF), schreibt ein LDIF der
+betroffenen Objekte und ein Protokoll der Bewegungen (objectGUID, alter und
+neuer DN) und startet danach die Abgleiche der Module, die DNs lesen.
+.B \-\-undo
+stellt die Bewegungen des neuesten bzw. des genannten Protokolls zurück;
+was seither woanders liegt, bleibt dort. Beide sind wiederholbar.
+SID, objectGUID, Kennwort, Mitgliedschaften und Rechte bleiben beim
+Umzug; Anwendungen von Havora suchen ab der Domänenwurzel.
+.PP
 Nur root. Passwörter und TOTP-Schlüssel stehen nur auf der Standardausgabe bzw. im PDF, nie im Journal.
 .SH EXIT-STATUS
 0 bei Erfolg, sonst 1 (bei \fBuser sheet\fR mit mehreren Namen auch, wenn
@@ -127,6 +156,9 @@ Stand des Abgleichs je Nutzer (pwdLastSet, solange das Erstpasswort gilt)
 .I /var/lib/havora-identity/totp.json
 TOTP-Erstausstattung: je Konto Zeitpunkt des von havora erzeugten TOTP und
 whenCreated, ohne Schlüssel
+.TP
+.I /srv/hv/identity/lib/private/havora-migrate/
+Protokolle (\fISTAMP\fR.json) und LDIF von \fBdirectory migrate\fR (0600)
 .TP
 .I /srv/hv/identity/authelia/db.sqlite3
 Datenbank von Authelia (nur lesend: TOTP und Sicherheitsschlüssel je Nutzer)

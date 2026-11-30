@@ -21,6 +21,11 @@
                                             start.<domain> selbst fest
   havora-identity user invite --revoke NAME…
                                             offene Einladungen widerrufen
+  havora-identity directory migrate [--apply [--yes] | --undo [STAMP]] [--json]
+                                            Nutzer, Gruppen und Computer des
+                                            Kunden aus CN=Users/CN=Computers in
+                                            OU=Havora umziehen (Standard:
+                                            Probelauf), --undo stellt zurück
 
 Die Erstzugangsdaten stammen aus /srv/hv/identity/users.json (rendert havora
 apply, Erstpasswort aus dem Secret user_<name>) und dem Stand von
@@ -41,6 +46,16 @@ Statt des Blatts bekommt der Nutzer einen Link auf die Willkommensseite
 start.<domain>. Dort legt er sein Passwort fest und richtet den TOTP selbst
 ein. Abgelegt wird nur der SHA-256 des Tokens unter
 /srv/hv/identity/invite/invites.
+
+Umzug ins Verzeichnis OU=Havora (ADR 0052, Schritt 7): directory migrate
+reicht scripts/directory per stdin in den laufenden Container
+havora-identity-samba (Python-Bindungen von Samba, Systemkontext) und zeigt,
+was wohin zöge und was bleibt. Mit --apply vorher ein Snapshot (havora
+snapshot manuell; im Modus hypervisor über den Snapshot-Hook, sonst nur das
+LDIF), dann LDIF und Protokoll unter /srv/hv/identity/lib/private/
+havora-migrate/ und danach die Abgleiche der Module, die DNs von Gruppen
+lesen. --undo stellt die Bewegungen des neuesten (bzw. genannten) Protokolls
+zurück.
 """
 import argparse
 import base64
@@ -955,6 +970,204 @@ def invite(names, valid=None, output=None, force=False, yes=False, revoke=False,
     return 1 if failed else 0
 
 
+# --- directory migrate (ADR 0052, Schritt 7) ----------------------------------
+
+IDENTITY_USER = "hv-identity"
+SAMBA_CONTAINER = os.environ.get("HAVORA_IDENTITY_CONTAINER") or "havora-identity-samba"
+UPDATE_CONF = Path(os.environ.get("HAVORA_UPDATE_CONF", "/etc/havora/update.conf"))
+HAVORA = os.environ.get("HAVORA_BIN", "/usr/bin/havora")
+MIGRATE_DIR = "lib/private/havora-migrate"
+# Danach neu laden, wo DNs von Gruppen bzw. Nutzern zwischengespeichert sind
+# (nur, wenn das Modul installiert ist). Alle Anwendungen suchen Nutzer ab der
+# Domänenwurzel (ADR 0052, Kontext); Authelia, Stalwart, OpenCloud und
+# Synapse brauchen nichts. Feste DNs von Gruppen lesen: havora-core über
+# directory.json (Timer havora-identity-directory), mailpiler (archive setup
+# schreibt havora-groups.php), helpdesk (sync); die Abgleiche von mail
+# (Firmenadressbuch), chat und dms suchen nur, laufen aber gleich mit.
+REFRESH_UNITS = (
+    "havora-identity-directory.service",
+    "havora-archive-setup.service",
+    "havora-helpdesk-sync.service",
+    "havora-mail-addressbook.service",
+    "havora-chat-sync.service",
+    "havora-dms-sync.service",
+)
+KIND_LABELS = {"user": "Nutzer", "group": "Gruppe", "computer": "Computer", "other": "anderes"}
+MIGRATE_HINT = (
+    "Hinweis: Der DN der verschobenen Objekte ändert sich (SID, objectGUID, Kennwort, Mitgliedschaften und "
+    "Rechte bleiben). Geräte und Programme, die einen DN fest eingetragen haben, vorher prüfen: "
+    "LDAP-Adressbücher von Scannern, Druckern und Telefonen mit Suchbasis CN=Users, NAS oder Drucker, die "
+    "sich per DN anmelden, eigene Skripte. Dort die Suchbasis auf die Domäne (oder OU=Havora) bzw. den neuen DN "
+    "umstellen. Rückweg: havora-identity directory migrate --undo.")
+
+
+class MigrateError(Exception):
+    """Umzug nicht möglich (Container, Baum, Snapshot)."""
+
+
+def directory_exec(command, args=(), run=subprocess.run):
+    """scripts/directory COMMAND im laufenden Samba-Container (stdin: das Skript); Ergebnis als dict."""
+    import pwd
+    fs = safefs()
+    try:
+        config = fs.read_text(str(HOME / "directory.json"))
+    except (OSError, fs.SafeFsError) as e:
+        raise MigrateError(f"{HOME / 'directory.json'} nicht lesbar ({e}); havora apply ausgeführt?") from e
+    script = (SCRIPTS / "directory").read_text()
+    try:
+        uid = pwd.getpwnam(IDENTITY_USER).pw_uid
+    except KeyError as e:
+        raise MigrateError(f"Dienstnutzer {IDENTITY_USER} fehlt (havora apply ausgeführt?)") from e
+    runtime = f"/run/user/{uid}"
+    cmd = ["runuser", "-u", IDENTITY_USER, "--", "env", f"XDG_RUNTIME_DIR={runtime}",
+           f"DBUS_SESSION_BUS_ADDRESS=unix:path={runtime}/bus", "podman", "exec", "-i",
+           "-e", f"HAVORA_DIRECTORY_CONFIG={config}", SAMBA_CONTAINER, "python3", "-", command, *args]
+    try:
+        done = run(cmd, input=script, capture_output=True, text=True, timeout=900, cwd="/")
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise MigrateError(f"Samba-Container: {e}") from e
+    lines = done.stdout.strip().splitlines()
+    try:
+        data = json.loads(lines[-1])
+    except (IndexError, ValueError):
+        raise MigrateError(f"Samba-Container ({SAMBA_CONTAINER} läuft?): "
+                           f"{(done.stderr or done.stdout).strip()[-300:]}") from None
+    if "error" in data:
+        raise MigrateError(data["error"])
+    return data
+
+
+def hypervisor_mode(path=None):
+    """Modus hypervisor laut update.conf (von havora apply geschrieben)."""
+    try:
+        return any(line.strip() == "STORAGE=hypervisor" for line in (path or UPDATE_CONF).read_text().splitlines())
+    except OSError:
+        return False
+
+
+def migrate_snapshot(run=subprocess.run):
+    """havora snapshot manuell: (Name oder None, Meldung)."""
+    try:
+        done = run([HAVORA, "snapshot", "manuell"], capture_output=True, text=True, timeout=600,
+                   stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return None, str(e)
+    name = next((line.split(" ", 1)[1].strip() for line in done.stdout.splitlines()
+                 if line.startswith("Snapshot ") and not line.rstrip().endswith(" entfernt")), None)
+    return (name if done.returncode == 0 else None), (done.stderr or done.stdout).strip()[-300:]
+
+
+def refresh_units(run=subprocess.run, out=sys.stdout):
+    """Abgleiche der Module neu laufen lassen, die DNs lesen; gibt die gescheiterten zurück."""
+    failed = []
+    for unit in REFRESH_UNITS:
+        known = run(["systemctl", "show", "-P", "LoadState", unit], capture_output=True, text=True,
+                    stdin=subprocess.DEVNULL, timeout=30)
+        if known.stdout.strip() != "loaded":
+            continue
+        try:
+            # restart: oneshot mit RemainAfterExit (archive setup) liefe bei start nicht erneut (E2E 2026-11-30)
+            done = run(["systemctl", "restart", unit], capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                       timeout=900)
+            ok = done.returncode == 0
+        except subprocess.TimeoutExpired:
+            ok = False
+        print(f"  {unit}: {'ok' if ok else 'FEHLER (systemctl status ' + unit + ')'}", file=out)
+        if not ok:
+            failed.append(unit)
+    return failed
+
+
+def print_plan(plan, out=sys.stdout):
+    moves, stay = plan.get("moves", []), plan.get("stay", [])
+    if not moves:
+        print("Nichts umzuziehen: In CN=Users und CN=Computers liegen keine Objekte des Kunden mehr.", file=out)
+    by_target = {}
+    for move in moves:
+        by_target.setdefault(move["target"], []).append(move)
+    for target, items in by_target.items():
+        print(f"Nach {target} ({len(items)}):", file=out)
+        for move in items:
+            notes = f"  [{'; '.join(move['notes'])}: bindet ein Gerät damit? DN dort prüfen]" if move.get("notes") \
+                else ""
+            print(f"  {KIND_LABELS.get(move['kind'], move['kind']):9} {move['name']:24} {move['dn']}{notes}",
+                  file=out)
+    if stay:
+        print(f"Bleibt ({len(stay)}):", file=out)
+        for item in stay:
+            print(f"  {KIND_LABELS.get(item['kind'], item['kind']):9} {item['name']:24} {item['reason']}", file=out)
+    if moves:
+        print(file=out)
+        print(MIGRATE_HINT, file=out)
+
+
+def migrate(apply=False, undo=False, stamp=None, yes=False, as_json=False, run=subprocess.run,
+            snapshot_run=subprocess.run, unit_run=subprocess.run, out=sys.stdout, stdin=None):
+    """havora-identity directory migrate: Probelauf, --apply oder --undo."""
+    log = sys.stderr if as_json else out
+    try:
+        if undo:
+            plan = None
+        else:
+            plan = directory_exec("migrate-plan", run=run)
+            if not apply:
+                if as_json:
+                    print(json.dumps(plan, ensure_ascii=False, indent=1), file=out)
+                else:
+                    print_plan(plan, out)
+                    if plan["moves"]:
+                        print("\nProbelauf, nichts verändert. Umziehen mit: havora-identity directory migrate "
+                              "--apply", file=out)
+                return 0
+            if not plan["moves"]:
+                if as_json:
+                    print(json.dumps({**plan, "protocol": None}, ensure_ascii=False, indent=1), file=out)
+                else:
+                    print_plan(plan, out)
+                return 0
+            if not as_json:
+                print_plan(plan, out)
+                print(file=out)
+            if not confirm(f"{len(plan['moves'])} Objekt(e) umziehen?", yes=yes, stdin=stdin):
+                print("Abgebrochen, nichts verändert.", file=sys.stderr)
+                return 1
+        name, text = migrate_snapshot(snapshot_run)
+        if name:
+            print(f"Snapshot {name}", file=log)
+        elif hypervisor_mode():
+            print(f"Kein Snapshot (Modus hypervisor ohne Snapshot-Hook): Sicherung ist das LDIF im Protokoll. "
+                  f"{text}".strip(), file=log)
+        else:
+            raise MigrateError(f"Snapshot gescheitert, nichts verändert: {text}")
+        if undo:
+            result = directory_exec("migrate-undo", [stamp] if stamp else [], run=run)
+        else:
+            result = directory_exec("migrate-apply", run=run)
+    except MigrateError as e:
+        print(f"havora-identity directory migrate: {e}", file=sys.stderr)
+        return 1
+    folder = HOME / MIGRATE_DIR
+    if undo:
+        if result.get("protocol") is None:
+            print("Kein Protokoll eines Umzugs, nichts zurückzustellen.", file=log)
+        else:
+            print(f"Protokoll {folder / result['protocol']}: {len(result['restored'])} zurückgestellt, "
+                  f"{len(result['already'])} schon am alten Ort, {len(result['kept'])} bleiben", file=log)
+            for item in result["kept"]:
+                print(f"  bleibt: {item['name']} ({item['new_dn']}): {item['reason']}", file=log)
+    else:
+        print(f"{len(result['done'])} Objekt(e) umgezogen, {len(result['failed'])} Fehler; Protokoll "
+              f"{folder / result['protocol']}, LDIF daneben", file=log)
+        for item in result["failed"]:
+            print(f"  FEHLER {item['dn']}: {item['error']}", file=log)
+    print("Abgleiche der Anwendungen:", file=log)
+    failed_units = refresh_units(unit_run, log)
+    if as_json:
+        print(json.dumps({**result, "refresh_failed": failed_units}, ensure_ascii=False, indent=1), file=out)
+    problems = result.get("failed") or result.get("kept") or failed_units
+    return 1 if problems else 0
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="havora-identity", description="Werkzeuge des Verzeichnisdienstes (nur root).")
     sub = p.add_subparsers(dest="command", required=True, metavar="BEFEHL")
@@ -1011,12 +1224,29 @@ def main(argv=None):
     iv.add_argument("--revoke", action="store_true", help="offene Einladungen der Nutzer widerrufen")
     iv.add_argument("--allow-zfs", action="store_true", help="-o auf ZFS trotzdem erlauben")
     iv.add_argument("--logo", help="PNG statt /usr/share/havora/branding/logo-druck.png")
+    d = sub.add_parser("directory", help="Verzeichnis im AD (OU=Havora, ADR 0052)")
+    dsub = d.add_subparsers(dest="action", required=True, metavar="AKTION")
+    mg = dsub.add_parser("migrate", help="Nutzer, Gruppen und Computer des Kunden nach OU=Havora umziehen",
+                         description="Zieht Objekte des Kunden aus CN=Users und CN=Computers in den Baum "
+                                     "OU=Havora um (Nutzer nach Users, Gruppen nach Groups, technische nach "
+                                     "System/Groups, Computer nach Computers). Systemobjekte und Konten von "
+                                     "Havora bleiben. Ohne Option nur Probelauf.")
+    mgx = mg.add_mutually_exclusive_group()
+    mgx.add_argument("--apply", action="store_true",
+                     help="umziehen (vorher Snapshot und LDIF, Protokoll für --undo; mit Rückfrage)")
+    mgx.add_argument("--undo", nargs="?", const="", metavar="STAMP",
+                     help="Bewegungen des neuesten (bzw. dieses) Protokolls zurückstellen")
+    mg.add_argument("--yes", action="store_true", help="Rückfrage bei --apply mit ja beantworten")
+    mg.add_argument("--json", action="store_true", help="Ergebnis als JSON")
     args = p.parse_args(argv)
     if os.geteuid() != 0:
         print("havora-identity: nur als root", file=sys.stderr)
         return 1
     if args.command == "credentials":
         return credentials(args.name)
+    if args.command == "directory":
+        return migrate(apply=args.apply, undo=args.undo is not None, stamp=args.undo or None, yes=args.yes,
+                       as_json=args.json)
     if args.action == "must-change":
         return must_change(args.name, undo=args.undo)
     if args.action == "totp":
