@@ -54,7 +54,8 @@ was wohin zöge und was bleibt. Mit --apply vorher ein Snapshot (havora
 snapshot manuell; im Modus hypervisor über den Snapshot-Hook, sonst nur das
 LDIF), dann LDIF und Protokoll unter /srv/hv/identity/lib/private/
 havora-migrate/ und danach die Abgleiche der Module, die DNs von Gruppen
-lesen. --undo stellt die Bewegungen des neuesten (bzw. genannten) Protokolls
+lesen (module.yaml: directory.refresh, Liste refresh in directory.json).
+--undo stellt die Bewegungen des neuesten (bzw. genannten) Protokolls
 zurück.
 """
 import argparse
@@ -977,21 +978,10 @@ SAMBA_CONTAINER = os.environ.get("HAVORA_IDENTITY_CONTAINER") or "havora-identit
 UPDATE_CONF = Path(os.environ.get("HAVORA_UPDATE_CONF", "/etc/havora/update.conf"))
 HAVORA = os.environ.get("HAVORA_BIN", "/usr/bin/havora")
 MIGRATE_DIR = "lib/private/havora-migrate"
-# Danach neu laden, wo DNs von Gruppen bzw. Nutzern zwischengespeichert sind
-# (nur, wenn das Modul installiert ist). Alle Anwendungen suchen Nutzer ab der
-# Domänenwurzel (ADR 0052, Kontext); Authelia, Stalwart, OpenCloud und
-# Synapse brauchen nichts. Feste DNs von Gruppen lesen: havora-core über
-# directory.json (Timer havora-identity-directory), mailpiler (archive setup
-# schreibt havora-groups.php), helpdesk (sync); die Abgleiche von mail
-# (Firmenadressbuch), chat und dms suchen nur, laufen aber gleich mit.
-REFRESH_UNITS = (
-    "havora-identity-directory.service",
-    "havora-archive-setup.service",
-    "havora-helpdesk-sync.service",
-    "havora-mail-addressbook.service",
-    "havora-chat-sync.service",
-    "havora-dms-sync.service",
-)
+# Danach neu starten, wo DNs von Gruppen bzw. Nutzern zwischengespeichert
+# sind: Jedes Modul nennt seine Units in module.yaml unter directory.refresh
+# (havora-core >= 0.167.0); havora apply schreibt die Liste der aktiven
+# Module als refresh in directory.json (Template-Variable directory_refresh).
 KIND_LABELS = {"user": "Nutzer", "group": "Gruppe", "computer": "Computer", "other": "anderes"}
 MIGRATE_HINT = (
     "Hinweis: Der DN der verschobenen Objekte ändert sich (SID, objectGUID, Kennwort, Mitgliedschaften und "
@@ -1057,10 +1047,28 @@ def migrate_snapshot(run=subprocess.run):
     return (name if done.returncode == 0 else None), (done.stderr or done.stdout).strip()[-300:]
 
 
+def declared_refresh_units():
+    """Units aus directory.json (refresh, module.yaml: directory.refresh); None, wenn die Liste fehlt."""
+    fs = safefs()
+    try:
+        data = json.loads(fs.read_text(str(HOME / "directory.json")))
+    except (OSError, ValueError, fs.SafeFsError):
+        return None
+    entries = data.get("refresh")
+    if not isinstance(entries, list):
+        return None
+    return [e["unit"] for e in entries if isinstance(e, dict) and isinstance(e.get("unit"), str)]
+
+
 def refresh_units(run=subprocess.run, out=sys.stdout):
     """Abgleiche der Module neu laufen lassen, die DNs lesen; gibt die gescheiterten zurück."""
     failed = []
-    for unit in REFRESH_UNITS:
+    units = declared_refresh_units()
+    if units is None:
+        print(f"  Hinweis: {HOME / 'directory.json'} nennt keine Abgleiche (havora apply mit havora-core "
+              ">= 0.167.0 ausführen); die Timer der Module gleichen später ab.", file=out)
+        return failed
+    for unit in units:
         known = run(["systemctl", "show", "-P", "LoadState", unit], capture_output=True, text=True,
                     stdin=subprocess.DEVNULL, timeout=30)
         if known.stdout.strip() != "loaded":

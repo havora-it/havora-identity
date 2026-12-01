@@ -121,6 +121,12 @@ user_passwords: true
 # Dienstkonto des Helfers der Willkommensseite (Einladungslinks), legt
 # scripts/accounts in der OU der Dienstkonten an (havora-core directory_ou)
 ad_accounts: [havora-invite, havora-gpo]
+# Nach directory migrate neu starten (ADR 0052, havora-core >= 0.167.0):
+# meldet layout und Gruppen-DNs in /var/lib/havora-identity/directory.json,
+# die core für die Templates der Module liest
+directory:
+  refresh:
+    - unit: havora-identity-directory.service
 healthchecks: [havora-identity-samba, havora-identity-authelia, havora-identity-samadcon, havora-identity-invite-helper, havora-identity-invite]
 # Authelia verschickt Mail (Einmal-Codes, Hinweise): ohne havora-mail über
 # smtp, sonst über Stalwart (Konto havora-smtp-identity)
