@@ -2,8 +2,10 @@
     havora-identity-samba-accounts bzw. havora-identity-directory): Baum
     OU=Havora aus havora-core (>= 0.165.0), der Baum, den core gerade
     rendert (layout; havora erst, wenn scripts/directory ihn gemeldet hat),
-    die AD-Gruppen der aktiven Module (directory.groups) und die Nutzer der
-    Antwortdatei für die Startmitglieder. Ohne Secrets. -#}
+    die AD-Gruppen der aktiven Module (directory.groups), ihre Units für den
+    Neustart nach directory migrate (directory.refresh, havora-core >=
+    0.167.0) und die Nutzer der Antwortdatei für die Startmitglieder. Ohne
+    Secrets. -#}
 {%- set realm = config.identity.realm | lower -%}
 {%- set settings = config.identity.directory | default({}) -%}
 {%- set ns = namespace(admins=[], users=[]) -%}
@@ -21,6 +23,7 @@
   "ous": directory_ous(),
   "service_group": "havora-service-accounts",
   "groups": directory_groups,
+  "refresh": directory_refresh,
   "admins": ns.admins,
   "all_users": ns.users
 } | tojson(indent=1) }}

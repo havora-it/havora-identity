@@ -134,7 +134,8 @@ def env(directory, config, clients, accounts=ACCOUNTS):
                      directory_ous=lambda layout_=None: core_dir.directory_ous(realm, layout_ or layout),
                      directory_tree=lambda: core_dir.tree(realm),
                      service_group_dn=lambda layout_=None: core_dir.service_group_dn(realm, layout_ or layout),
-                     directory_groups=config.get("_directory_groups", []))
+                     directory_groups=config.get("_directory_groups", []),
+                     directory_refresh=config.get("_directory_refresh", []))
     return e
 
 
@@ -1169,6 +1170,15 @@ def test_directory_json():
     assert json.loads(render("directory.json.j2", off))["redirect_defaults"] is False
     new = json.loads(render("directory.json.j2", dict(config, _directory_layout="havora")))
     assert new["layout"] == "havora" and new["ous"]["groups"] == f"OU=Groups,OU=Havora,{BASE}"
+    # Units für den Neustart nach directory migrate (directory.refresh, havora-core 0.167.0)
+    assert data["refresh"] == []
+    refresh = [{"unit": "havora-archive-setup.service", "module": "archive"}]
+    assert json.loads(render("directory.json.j2", dict(config, _directory_refresh=refresh)))["refresh"] == refresh
+
+
+def test_module_declares_own_refresh_unit():
+    """identity startet nach directory migrate seinen Abgleich (directory.json für core) neu."""
+    assert META["directory"]["refresh"] == [{"unit": "havora-identity-directory.service"}]
 
 
 def test_users_and_reserved_json_ous():

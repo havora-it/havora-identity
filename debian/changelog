@@ -1,3 +1,14 @@
+havora-identity (0.57.0) unstable; urgency=medium
+
+  * directory migrate (ADR 0052): Die Abgleiche nach --apply bzw. --undo
+    kommen aus den Modulen (module.yaml: directory.refresh, havora-core
+    >= 0.167.0) statt aus der festen Liste REFRESH_UNITS. havora apply
+    schreibt sie als refresh in directory.json; fehlt die Liste, gibt es
+    einen Hinweis, die Timer der Module gleichen später ab. identity
+    nennt dort havora-identity-directory.service.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Tue, 01 Dec 2026 12:00:00 +0100
+
 havora-identity (0.56.0) unstable; urgency=medium
 
   * havora-identity directory migrate (ADR 0052, Schritt 7): zieht Nutzer,

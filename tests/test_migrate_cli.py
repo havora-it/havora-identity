@@ -78,11 +78,36 @@ def units(loaded=("havora-identity-directory.service", "havora-archive-setup.ser
     return run
 
 
+class FS:
+    """Ersatz für havora.safefs (liest ohne Prüfung)."""
+    SafeFsError = OSError
+
+    @staticmethod
+    def read_text(path):
+        return Path(path).read_text()
+
+
+# directory.json mit refresh aus module.yaml der aktiven Module (directory.refresh, havora-core >= 0.167.0)
+REFRESH = [{"unit": "havora-identity-directory.service", "module": "identity"},
+           {"unit": "havora-archive-setup.service", "module": "archive"},
+           {"unit": "havora-helpdesk-sync.service", "module": "helpdesk"}]
+
+
+def directory_json(home, refresh=REFRESH):
+    data = {"layout": "havora"}
+    if refresh is not None:
+        data["refresh"] = refresh
+    (home / "directory.json").write_text(json.dumps(data))
+
+
 @pytest.fixture
 def container(monkeypatch, tmp_path):
     fake = Container()
     monkeypatch.setattr(tool, "directory_exec", fake)
     monkeypatch.setattr(tool, "UPDATE_CONF", tmp_path / "update.conf")
+    monkeypatch.setattr(tool, "HOME", tmp_path)
+    monkeypatch.setattr(tool, "safefs", lambda: FS)
+    directory_json(tmp_path)
     return fake
 
 
@@ -154,6 +179,38 @@ def test_undo_with_stamp_and_failed_unit(container):
     assert "1 zurückgestellt" in out.getvalue() and "FEHLER (systemctl status havora-archive-setup" in out.getvalue()
 
 
+def test_refresh_only_declared_and_loaded_units(container, tmp_path):
+    directory_json(tmp_path, [{"unit": "havora-mail-addressbook.service", "module": "mail"},
+                              {"unit": "havora-dms-sync.service", "module": "dms"}])
+    unit = units(loaded=("havora-mail-addressbook.service", "havora-dms-sync.service",
+                         "havora-archive-setup.service"))
+    assert tool.migrate(apply=True, yes=True, snapshot_run=snapshot(), unit_run=unit, out=io.StringIO()) == 0
+    # archive ist geladen, aber nicht deklariert (Modul nicht aktiv): bleibt
+    assert [c[-1] for c in unit.calls if c[1] == "restart"] == ["havora-mail-addressbook.service",
+                                                                "havora-dms-sync.service"]
+
+
+def test_refresh_undo_restarts_declared(container):
+    unit = units()
+    assert tool.migrate(undo=True, snapshot_run=snapshot(), unit_run=unit, out=io.StringIO()) == 0
+    assert [c[-1] for c in unit.calls if c[1] == "restart"] == ["havora-identity-directory.service",
+                                                                "havora-archive-setup.service"]
+    # helpdesk ist nicht geladen: nur geprüft
+    assert ["systemctl", "show", "-P", "LoadState", "havora-helpdesk-sync.service"] in unit.calls
+
+
+@pytest.mark.parametrize("content", [None, "kaputt", '{"layout": "havora", "refresh": {"x": 1}}'])
+def test_refresh_without_list_hints(container, tmp_path, content):
+    if content is None:
+        directory_json(tmp_path, refresh=None)
+    else:
+        (tmp_path / "directory.json").write_text(content)
+    out, unit = io.StringIO(), units()
+    assert tool.migrate(apply=True, yes=True, snapshot_run=snapshot(), unit_run=unit, out=out) == 0
+    assert not [c for c in unit.calls if c[1] in ("show", "restart")]
+    assert "nennt keine Abgleiche (havora apply" in out.getvalue()
+
+
 def test_main_parses_directory_migrate(monkeypatch):
     seen = {}
     monkeypatch.setattr(tool.os, "geteuid", lambda: 0)
@@ -173,13 +230,6 @@ def test_directory_exec_passes_script_and_config(monkeypatch, tmp_path):
     (scripts / "directory").write_text("print('skript')\n")
     monkeypatch.setattr(tool, "HOME", tmp_path)
     monkeypatch.setattr(tool, "SCRIPTS", scripts)
-
-    class FS:
-        SafeFsError = OSError
-
-        @staticmethod
-        def read_text(path):
-            return Path(path).read_text()
     monkeypatch.setattr(tool, "safefs", lambda: FS)
     import pwd
     monkeypatch.setattr(pwd, "getpwnam", lambda name: type("P", (), {"pw_uid": 990})())
