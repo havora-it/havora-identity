@@ -1,3 +1,13 @@
+havora-identity (0.57.1) unstable; urgency=medium
+
+  * Pod havora-identity mit --exit-policy=continue statt stop (Quadlet):
+    Ohne SAMADCON und Einladung stoppt ein Neustart von Samba auch
+    Authelia (Requires über samba-accounts), der Pod war leer, podman hielt
+    ihn an und der Start scheiterte („Bound to unit havora-identity-
+    pod.service, but unit isn't active“). Wie havora-dms 0.13.1.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Thu, 03 Dec 2026 15:06:26 +0100
+
 havora-identity (0.57.0) unstable; urgency=medium
 
   * directory migrate (ADR 0052): Die Abgleiche nach --apply bzw. --undo

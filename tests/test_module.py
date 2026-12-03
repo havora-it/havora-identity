@@ -211,6 +211,9 @@ def test_pod_ports():
     assert "127.0.0.1:10445:445/tcp" in ports and "10.91.0.210:50000-50100:50000-50100/tcp" in ports
     assert setting(pod, "Network") == "pasta:-a,10.91.0.210,--map-host-loopback,169.254.1.3"
     assert setting(pod, "DNS") == "127.0.0.1"
+    # Pod bleibt, wenn Samba mit Authelia neu startet (ohne SAMADCON und
+    # Einladung sonst leer, Quadlet: stop)
+    assert re.findall(r"^PodmanArgs=(.*)$", pod, re.MULTILINE) == ["--share=net --exit-policy=continue"]
     off = copy.deepcopy(CONFIG)
     off["identity"]["samadcon"]["enabled"] = False
     assert "8443" not in render("havora-identity.pod", off, quadlet=True)
