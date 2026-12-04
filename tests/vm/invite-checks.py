@@ -86,7 +86,7 @@ class Browser:
     """HTTPS an CONNECT:443 mit SNI start.<domain>, Cookies, ohne Weiterleitungen zu folgen."""
 
     def __init__(self, source=SOURCE):
-        self.cookies, self.source = {}, source
+        self.cookies, self.source, self.policy = {}, source, None
 
     def request(self, method, path, form=None, origin=True):
         ctx = ssl.create_default_context(cafile=CA)
@@ -102,11 +102,16 @@ class Browser:
             body = urllib.parse.urlencode(form)
             h["Content-Type"] = "application/x-www-form-urlencoded"
             if origin:
-                h["Origin"] = f"https://{host()}"
+                # Wie Chrome/Firefox: Unter Referrer-Policy no-referrer der
+                # Seite schickt ein Formular Origin: null (04.12.: so wies
+                # der Dienst jeden POST ab, die Prüfung hier sah es nicht)
+                h["Origin"] = "null" if self.policy == "no-referrer" else f"https://{host()}"
         conn.request(method, path, body=body, headers=h)
         r = conn.getresponse()
         data = r.read().decode(errors="replace")
         headers = r.getheaders()
+        if method == "GET" and r.status == 200:
+            self.policy = next((v.strip().lower() for k, v in headers if k.lower() == "referrer-policy"), None)
         # Alle CSP-Kopfzeilen: Der Browser wendet jede an, das dict unten
         # behielte nur die letzte (04.12.: form-action 'none' der Startseite)
         self.csp = [v for k, v in headers if k.lower() == "content-security-policy"]
