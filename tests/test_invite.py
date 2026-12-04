@@ -454,10 +454,12 @@ def test_http(http_app):
     assert "script-src" not in headers["content-security-policy"]
     assert "default-src 'none'" in headers["content-security-policy"]
     assert headers["referrer-policy"] == "no-referrer" and headers["cache-control"] == "no-store"
-    assert '<meta name="referrer" content="no-referrer">' in app.invalid()
+    assert '<meta name="referrer" content="same-origin">' in app.invalid()
     jar = cookie.split(";", 1)[0]
     status, headers, page = request(port, "GET", "/", cookie=jar)
     assert status == 200 and "Neues Passwort" in page
+    # Formularseiten: same-origin, sonst schickt Chrome beim POST Origin: null
+    assert headers["referrer-policy"] == "same-origin"
     csrf = page.split('name="csrf" value="', 1)[1].split('"', 1)[0]
     form = {"csrf": csrf, "password": "Gutes Passwort 42!", "password2": "Gutes Passwort 42!"}
     # ohne CSRF-Token, mit fremdem Origin, ohne Sitzung: abgewiesen, Link bleibt offen

@@ -254,7 +254,7 @@ class App:
         return (f'<!DOCTYPE html>\n<html lang="{t["lang"]}"><head><meta charset="utf-8">'
                 '<meta name="viewport" content="width=device-width, initial-scale=1">'
                 '<meta name="robots" content="noindex, nofollow">'
-                '<meta name="referrer" content="no-referrer">'
+                '<meta name="referrer" content="same-origin">'
                 f'<title>{esc(title)} · {esc(self.customer)}</title>'
                 '<link rel="icon" href="/_havora/branding/favicon.svg" type="image/svg+xml">'
                 '<link rel="stylesheet" href="/static/invite.css"></head><body><main class="card">'
@@ -461,7 +461,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", cache)
         self.send_header("Content-Security-Policy", CSP)
-        self.send_header("Referrer-Policy", "no-referrer")
+        # same-origin statt no-referrer: Bei no-referrer schickt Chrome beim
+        # Absenden des Formulars Origin: null, die Origin-Prüfung wies dann
+        # jeden POST ab (form_rejected reason=csrf, 2026-12-04). Fremde Seiten
+        # bekommen weiter keinen Referer; die Antwort auf den Link (/i/…)
+        # bleibt bei no-referrer, damit das Token nie als Referer weitergeht
+        policy = "no-referrer" if self.path.startswith("/i/") else "same-origin"
+        self.send_header("Referrer-Policy", policy)
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Cross-Origin-Opener-Policy", "same-origin")

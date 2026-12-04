@@ -1,3 +1,14 @@
+havora-identity (0.57.3) unstable; urgency=medium
+
+  * Einladung: Die Formularseiten senden Referrer-Policy same-origin statt
+    no-referrer. Mit no-referrer schickt der Browser beim Absenden
+    Origin: null, die Origin-Prüfung wies dann jedes Passwort ab („Dieser
+    Link funktioniert nicht“, form_rejected reason=csrf). Die Antwort auf
+    den Link (/i/…) bleibt bei no-referrer. Der E2E-Test schickt Origin
+    jetzt wie ein Browser nach der Referrer-Policy der Seite.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Fri, 04 Dec 2026 23:45:00 +0100
+
 havora-identity (0.57.2) unstable; urgency=medium
 
   * E2E der Einladung: Passwort- und TOTP-Seite dürfen genau eine
