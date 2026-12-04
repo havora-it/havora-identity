@@ -107,6 +107,9 @@ class Browser:
         r = conn.getresponse()
         data = r.read().decode(errors="replace")
         headers = r.getheaders()
+        # Alle CSP-Kopfzeilen: Der Browser wendet jede an, das dict unten
+        # behielte nur die letzte (04.12.: form-action 'none' der Startseite)
+        self.csp = [v for k, v in headers if k.lower() == "content-security-policy"]
         for name, value in headers:
             if name.lower() == "set-cookie":
                 key, _, rest = value.partition("=")
@@ -225,6 +228,12 @@ def step_old_totp(user):
     ok(f"{user}: vorab erzeugter TOTP vom Blatt gemerkt (TOTP {st[3]})")
 
 
+def one_csp(b, where):
+    """Genau eine CSP, und die lässt das Formular an dieselbe Adresse zu."""
+    if len(b.csp) != 1 or "form-action 'self'" not in b.csp[0]:
+        fail(f"{where}: CSP {b.csp}")
+
+
 def redeem(user, browser=None, password=None, resume=False):
     """Ganzer Ablauf im Browser; gibt (Passwort, TOTP-Schlüssel, Fertig-Seite) zurück."""
     link = load(STATE)[user]
@@ -245,6 +254,7 @@ def redeem(user, browser=None, password=None, resume=False):
     csrf = field(page, "csrf")
     if status != 200 or not csrf or "Neues Passwort" not in page or user not in page:
         fail(f"Passwortseite: {status} {page[:300]}")
+    one_csp(b, "Passwortseite")
     # ohne CSRF-Feld bzw. mit fremdem Origin abgewiesen
     password = password or new_password()
     form = {"csrf": csrf, "username": user, "password": password, "password2": password}
@@ -277,6 +287,7 @@ def redeem(user, browser=None, password=None, resume=False):
     secret_text = re.search(r'<code class="secret">([A-Z2-7 ]+)</code>', page)
     if status != 200 or "<svg" not in page or not secret_text:
         fail(f"TOTP-Seite: {status} {page[:300]}")
+    one_csp(b, "TOTP-Seite")
     for text in ("nicht im selben Passwortsafe", "Ente Auth", "Bitwarden Authenticator", "Aegis"):
         if text not in page:
             fail(f"TOTP-Seite ohne „{text}“")

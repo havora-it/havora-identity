@@ -1,3 +1,13 @@
+havora-identity (0.57.2) unstable; urgency=medium
+
+  * E2E der Einladung: Passwort- und TOTP-Seite dürfen genau eine
+    Content-Security-Policy tragen, mit form-action 'self'. Bisher prüfte
+    der Test nur die letzte Kopfzeile; die zusätzliche CSP der Startseite
+    (form-action 'none', behoben in havora-proxy 0.34.2) sperrte im
+    Browser das Formular „Passwort festlegen“.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Fri, 04 Dec 2026 23:30:00 +0100
+
 havora-identity (0.57.1) unstable; urgency=medium
 
   * Pod havora-identity mit --exit-policy=continue statt stop (Quadlet):
