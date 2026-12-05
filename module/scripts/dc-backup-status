@@ -1,0 +1,4 @@
+#!/bin/sh
+# Dienst „Identity_DC_Backup“ für havora status (module.yaml: status_checks):
+# Alter des Archivs von scripts/dc-backup (WARN > 26 h, CRIT > 50 h)
+exec sh "$(dirname "$0")/dc-backup" status

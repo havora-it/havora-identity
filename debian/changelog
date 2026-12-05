@@ -1,3 +1,23 @@
+havora-identity (0.59.0) unstable; urgency=medium
+
+  * Tägliches Backup des DC (Entscheidung Thorsten 2026-12-05): neues
+    Dataset identity/dc-backup (recordsize 1M, ohne frequent-Snapshots), im
+    Container havora-identity-samba unter /var/lib/samba/backups. Timer
+    havora-identity-dc-backup (01:30 und 15 min nach dem Start) ruft
+    scripts/dc-backup run auf: samba-tool domain backup online in ein
+    Arbeitsverzeichnis, Archiv prüfen, dann samba-backup.tar.bz2 atomar
+    ersetzen. Historie über die Snapshots von havora und die Replikation.
+  * Dienstkonto havora-backup (Domain Admins, Secret backup_admin): Das
+    Maschinenkonto reicht nicht (ohne SeSecurityPrivilege fehlen die
+    NT-ACLs von SYSVOL im Archiv), offline fehlt tdbbackup im Image.
+  * havora status: Identity_DC_Backup (WARN über 26 h, CRIT über 50 h, WARN
+    nach gescheitertem Lauf). Das Checkmk-Plugin samba-ad-dc findet Archiv
+    und Timer ohne Sonderfall.
+  * README: Wiederherstellung (Snapshot, sonst zweistufiger Restore, weil
+    samba-tool einen neuen Servernamen verlangt).
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Sat, 05 Dec 2026 12:00:00 +0100
+
 havora-identity (0.58.0) unstable; urgency=medium
 
   * Mail aus (Entscheidung 2026-12-05): Ohne havora-mail und ohne

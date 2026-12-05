@@ -1004,6 +1004,74 @@ def step_system_ou(*extra):
     print(f"OK Dienstkonten in {ou}: {', '.join(sorted(found))}; Schreibschutz und Reset-Deny vorhanden")
 
 
+DC_BACKUP = Path("/srv/hv/identity/dc-backup")
+DC_ARCHIVE = DC_BACKUP / "samba-backup.tar.bz2"
+
+
+def in_samba(*args):
+    """Befehl im Container havora-identity-samba (als hv-identity, wie das Checkmk-Plugin)."""
+    uid = subprocess.run(["id", "-u", "hv-identity"], capture_output=True, text=True, check=True).stdout.strip()
+    return subprocess.run(["runuser", "-u", "hv-identity", "--", "env", f"XDG_RUNTIME_DIR=/run/user/{uid}",
+                           f"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus", "podman", "exec",
+                           "havora-identity-samba", *args], capture_output=True, text=True, cwd="/")
+
+
+def dc_backup_run():
+    result = subprocess.run(["systemctl", "start", "havora-identity-dc-backup.service"], capture_output=True,
+                            text=True, timeout=1800)
+    if result.returncode != 0:
+        log = subprocess.run(["journalctl", "-u", "havora-identity-dc-backup.service", "-n", "20", "--no-pager"],
+                             capture_output=True, text=True).stdout
+        fail(f"havora-identity-dc-backup.service: {result.stderr.strip()}\n{log}")
+    entries = sorted(p.name for p in DC_BACKUP.iterdir())
+    if entries != [DC_ARCHIVE.name]:
+        fail(f"{DC_BACKUP}: erwartet nur {DC_ARCHIVE.name}, gefunden {entries}")
+    st = DC_ARCHIVE.stat()
+    if st.st_size <= 0:
+        fail(f"{DC_ARCHIVE} ist leer")
+    import tarfile
+    with tarfile.open(DC_ARCHIVE, "r:bz2") as tar:
+        names = {n.lstrip("./") for n in tar.getnames()}
+    missing = {"private/sam.ldb", "private/secrets.ldb", "sysvol.tar.gz", "backup.txt"} - names
+    if missing:
+        fail(f"im Archiv fehlt {sorted(missing)}")
+    return st
+
+
+def step_dc_backup():
+    """Dataset, Konto, Timer; zwei Läufe: genau ein Archiv, beim zweiten ersetzt."""
+    def prop(name):
+        return subprocess.run(["zfs", "get", "-H", "-o", "value", name, "rpool/hv/identity/dc-backup"],
+                              capture_output=True, text=True, check=True).stdout.strip()
+    if (prop("recordsize"), prop("com.sun:auto-snapshot:frequent")) != ("1M", "false") or \
+            prop("com.sun:auto-snapshot") == "false" or prop("mounted") != "yes":
+        fail("Dataset rpool/hv/identity/dc-backup: recordsize 1M, ohne frequent, sonst mit Snapshots erwartet")
+    print(f"OK Dataset rpool/hv/identity/dc-backup (recordsize 1M, bashclub:zsync={prop('bashclub:zsync')})")
+    if "havora-backup" not in samba("group", "listmembers", "Domain Admins").split():
+        fail("havora-backup nicht in Domain Admins")
+    if "havora-backup" not in samba("group", "listmembers", "havora-service-accounts").split():
+        fail("havora-backup nicht in havora-service-accounts")
+    print("OK Dienstkonto havora-backup (Domain Admins, havora-service-accounts)")
+    if subprocess.run(["systemctl", "is-active", "-q", "havora-identity-dc-backup.timer"]).returncode != 0:
+        fail("havora-identity-dc-backup.timer nicht aktiv")
+    first = dc_backup_run()
+    print(f"OK erster Lauf: {DC_ARCHIVE} ({first.st_size} Byte), Archiv vollständig")
+    seen = in_samba("ls", "/var/lib/samba/backups/")
+    if seen.returncode != 0 or seen.stdout.split() != [DC_ARCHIVE.name]:
+        fail(f"im Container /var/lib/samba/backups: {seen.stdout.strip()} {seen.stderr.strip()}")
+    print("OK im Container unter /var/lib/samba/backups (Pfad des Checkmk-Plugins)")
+    time.sleep(2)
+    second = dc_backup_run()
+    if second.st_ino == first.st_ino or second.st_mtime <= first.st_mtime:
+        fail("zweiter Lauf hat das Archiv nicht ersetzt")
+    print(f"OK zweiter Lauf ersetzt das Archiv (neue Datei, {second.st_size} Byte), weiter genau eins")
+    line = subprocess.run(["sh", "/usr/share/havora/modules/identity/scripts/dc-backup-status"],
+                          capture_output=True, text=True).stdout.strip()
+    if not line.startswith('0 "Identity_DC_Backup"'):
+        fail(f"Status: {line}")
+    print(f"OK Status: {line}")
+
+
 def main():
     steps = {"users": step_users, "totp": step_totp, "forward-auth": step_forward_auth,
              "forward-auth-deny": step_forward_auth_deny, "session-valkey": lambda: step_session_valkey(*sys.argv[2:3]), "oidc": step_oidc, "oidc-denied": step_oidc_denied, "samadcon": step_samadcon, "samadcon-without-sso": step_samadcon_without_sso,
@@ -1022,7 +1090,7 @@ def main():
              "change-denied": lambda: step_change_denied(sys.argv[2]),
              "reset-length": lambda: step_reset_length(*sys.argv[2:3]),
              "login-denied": lambda: step_login_denied(sys.argv[2]),
-             "mails-de": step_mails_de}
+             "mails-de": step_mails_de, "dc-backup": step_dc_backup}
     steps[sys.argv[1]]()
 
 

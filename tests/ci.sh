@@ -57,6 +57,10 @@ test -f /usr/share/havora/modules/identity/admx/sources.json
 test -d /etc/havora/gpo.d
 test -f /usr/lib/systemd/system/havora-identity-gpo.path
 test -f /usr/lib/systemd/system/havora-identity-admx.timer
+test -f /usr/lib/systemd/system/havora-identity-dc-backup.timer
+test -x /usr/share/havora/modules/identity/scripts/dc-backup
+/usr/share/havora/modules/identity/scripts/dc-backup-status | grep -q '^2 "Identity_DC_Backup" - kein Archiv'
+test ! -e /etc/systemd/system/timers.target.wants/havora-identity-dc-backup.timer
 command -v msiextract >/dev/null
 /usr/share/havora/modules/identity/scripts/gpo status | grep -q '^3 "Identity_GPO"'
 test ! -e /etc/systemd/system/timers.target.wants/havora-identity-certsync.timer

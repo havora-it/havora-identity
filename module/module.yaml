@@ -21,6 +21,13 @@ datasets:
     properties: {recordsize: 16K}
   # SAMADCON: Zertifikat, Cache, Audit-Log
   - name: identity/samadcon
+  # Tägliches Backup des DC (scripts/dc-backup, Entscheidung Thorsten
+  # 2026-12-05): genau ein Archiv (tar.bz2), jeden Tag überschrieben; die
+  # Historie halten die Snapshots von havora (ohne frequent: alle 5 min
+  # brächte nichts, das Archiv ändert sich einmal am Tag) und die Replikation.
+  # 1M wie andere Ablagen großer Dateien; im Container /var/lib/samba/backups
+  - name: identity/dc-backup
+    properties: {recordsize: 1M, "com.sun:auto-snapshot:frequent": "false"}
 # host: unbound als DNS-Forwarder, Firewall, chrony. proxy: Routen in
 # proxy.d nutzen Bausteine aus dem Caddyfile von havora-proxy (ab 0.23.0
 # havora-ratelimit); apply richtet proxy deshalb vorher ein, sonst scheitert
@@ -107,6 +114,10 @@ secrets:
   # Dienstkonto havora-gpo (Domain Admins): verwaltete GPOs und ADMX-Vorlagen
   # im Central Store (scripts/gpo, scripts/admx über samba-tool im Container)
   - {name: gpo_admin, type: password, rotate: restart}
+  # Dienstkonto havora-backup (Domain Admins): samba-tool domain backup online
+  # (scripts/dc-backup) liest alle Geheimnisse per DRS und die NT-ACLs von
+  # SYSVOL (SeSecurityPrivilege); setzt scripts/accounts beim Start von Authelia
+  - {name: backup_admin, type: password, rotate: restart}
   # rotate (havora-core >= 0.49.0): Dienstkonten setzt scripts/accounts beim
   # Start von Authelia neu; Sitzungs- und JWT-Schlüssel: alle Nutzer bzw.
   # offene Links zum Zurücksetzen werden ungültig
@@ -120,7 +131,7 @@ secrets:
 user_passwords: true
 # Dienstkonto des Helfers der Willkommensseite (Einladungslinks), legt
 # scripts/accounts in der OU der Dienstkonten an (havora-core directory_ou)
-ad_accounts: [havora-invite, havora-gpo]
+ad_accounts: [havora-invite, havora-gpo, havora-backup]
 # Nach directory migrate neu starten (ADR 0052, havora-core >= 0.167.0):
 # meldet layout und Gruppen-DNs in /var/lib/havora-identity/directory.json,
 # die core für die Templates der Module liest
@@ -211,6 +222,8 @@ status_checks:
   - run: scripts/admx-status
   # LDAPS-Zertifikat des DC: Aussteller wie certificates, gültig (scripts/certsync)
   - run: scripts/certsync-status
+  # Tägliches Backup des DC: Alter des Archivs (WARN > 26 h, CRIT > 50 h)
+  - run: scripts/dc-backup-status
 files:
   - template: smb.conf.j2
     dest: "{{ home }}/etc/smb.conf"
@@ -333,6 +346,12 @@ files:
     mode: "0644"
   - template: havora-gpo.auth.j2
     dest: "{{ home }}/etc/havora-gpo.auth"
+    mode: "0600"
+    owner: hv-identity
+  # Zugang des Dienstkontos havora-backup für samba-tool domain backup online
+  # im Container (/etc/samba, scripts/dc-backup)
+  - template: havora-backup.auth.j2
+    dest: "{{ home }}/etc/havora-backup.auth"
     mode: "0600"
     owner: hv-identity
   # GPO „Havora Zeit“ (betrieb/dc-haertung.md Abschnitt 8): Windows-Clients
@@ -468,3 +487,6 @@ enable:
   # Firefox, Thunderbird und Brave ohne; scripts/admx entscheidet je Quelle
   - havora-identity-admx.timer
   - havora-identity-admx.path
+  # Tägliches Backup des DC (scripts/dc-backup run): nachts und 15 min nach
+  # dem Start des Timers (erstes apply, Neustart)
+  - havora-identity-dc-backup.timer

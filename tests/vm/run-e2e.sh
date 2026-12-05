@@ -7,6 +7,7 @@
 # + SAMADCON + Caddy healthy, Anmeldung mit AD-Konto und TOTP (Code per
 # Test-SMTP), Forward-Auth, OIDC-Code-Flow mit PKCE, SAMADCON-Anmeldung,
 # Hinweis ohne Relay, SAMADCON ab- und anschalten, LDAP-Lesekonto,
+# tägliches Backup des DC (zwei Läufe, Archiv ersetzt),
 # Neustart. Danach VM löschen (--keep: behalten).
 #
 # Aufruf: run-e2e.sh <eingabe> [--keep]
@@ -43,6 +44,9 @@ check "Authelia-Socket: nobody abgewiesen, Caddy (hv-proxy) erreicht ihn" sut "!
 check "Authelia von außen nicht erreichbar" infra "! timeout 5 bash -c '</dev/tcp/$ip/9091'"
 check "OIDC-Client des Moduls oidctest in Authelia, Secret als Hash" sut "grep -q 'client_id: havora-e2e' /srv/hv/identity/authelia/configuration.yml && grep -qF 'client_secret: \"\$pbkdf2-sha512\$' /srv/hv/identity/authelia/configuration.yml && test \$(stat -c %a /srv/hv/identity/authelia/configuration.yml) = 600"
 mc smtp >/dev/null 2>&1
+
+echo "== DC-Backup"
+check "Dataset, Konto havora-backup, Timer; zwei Läufe: ein Archiv, ersetzt, Status OK" e2e dc-backup
 
 echo "== Authelia"
 check "Dienstkonto havora-authelia" e2e service-account

@@ -1,0 +1,13 @@
+[Unit]
+Description=Havora Workspace: Backup des Samba AD DC (täglich)
+
+[Timer]
+# Nachts; dazu 15 min nach dem Start des Timers (erstes apply, Neustart),
+# damit nach der Einrichtung bzw. einer Pause gleich ein Archiv entsteht
+OnCalendar=*-*-* 01:30:00
+RandomizedDelaySec=1h
+OnActiveSec=15min
+Unit=havora-identity-dc-backup.service
+
+[Install]
+WantedBy=timers.target

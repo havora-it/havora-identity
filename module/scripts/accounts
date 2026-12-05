@@ -5,6 +5,8 @@
 # - havora-authelia für Authelia, Passwort aus dem Secret authelia_ldap
 # - havora-gpo für verwaltete GPOs und ADMX-Vorlagen (scripts/gpo, scripts/admx),
 #   Passwort aus dem Secret gpo_admin, Mitglied von Domain Admins
+# - havora-backup für das tägliche Backup des DC (scripts/dc-backup), Passwort
+#   aus dem Secret backup_admin, Mitglied von Domain Admins
 # - havora-invite für den Helfer der Willkommensseite (Einladungslinks),
 #   Passwort aus dem Secret invite_ldap (nur mit identity.invite.enabled)
 # - havora-ldap-<name> je Modul mit ldap_accounts in module.yaml
@@ -153,6 +155,20 @@ if [ -n "${GPO_PASSWORD:-}" ]; then
 	if ! tool group listmembers "Domain Admins" | grep -qx havora-gpo; then
 		tool group addmembers "Domain Admins" havora-gpo >/dev/null
 		echo "havora-gpo in Domain Admins aufgenommen"
+	fi
+fi
+
+# Tägliches Backup des DC (scripts/dc-backup): samba-tool domain backup
+# online repliziert alle Partitionen samt Geheimnissen (DRS, Recht wie
+# DCSync) und liest die NT-ACLs von SYSVOL samt SACL (SeSecurityPrivilege,
+# nur BUILTIN\Administrators). Wer das darf, beherrscht die Domäne ohnehin
+# (krbtgt); engere Rechte schützen also nichts. Deshalb Domain Admins wie
+# havora-gpo, aber ein eigenes Konto (eigenes Secret, im Audit unterscheidbar)
+if [ -n "${BACKUP_PASSWORD:-}" ]; then
+	account havora-backup "$BACKUP_PASSWORD" "Havora: Dienstkonto für das tägliche Backup des DC"
+	if ! tool group listmembers "Domain Admins" | grep -qx havora-backup; then
+		tool group addmembers "Domain Admins" havora-backup >/dev/null
+		echo "havora-backup in Domain Admins aufgenommen"
 	fi
 fi
 
