@@ -21,6 +21,9 @@ Pod=havora-identity.pod
 Volume=%h/etc:/etc/samba
 Volume=%h/lib:/var/lib/samba
 Volume=%h/cache:/var/cache/samba
+# Tägliches Backup (scripts/dc-backup, Dataset identity/dc-backup) unter
+# einem der Pfade, die das Checkmk-Plugin samba-ad-dc im Container prüft
+Volume=%h/dc-backup:/var/lib/samba/backups
 # Entfernt AAAA-Einträge des DC (scripts/dns-ipv4, ExecStartPost)
 Volume=/usr/share/havora/modules/identity/scripts/dns-ipv4:/usr/local/sbin/havora-dns-ipv4:ro
 Exec=samba --foreground --no-process-group --debug-stdout
@@ -35,7 +38,7 @@ HealthOnFailure=kill
 AutoUpdate=registry
 
 [Service]
-ExecStartPre=mkdir -p %h/etc %h/lib %h/cache
+ExecStartPre=mkdir -p %h/etc %h/lib %h/cache %h/dc-backup
 # /var/lib/samba im Container (Dataset identity/lib, 0750 von havora): smbd
 # greift als Nutzer-UID auf sysvol zu und braucht das Durchgangsrecht, sonst
 # lesen nur Administrator (root) und niemand sonst SYSVOL (GPOs, Central

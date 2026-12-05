@@ -659,10 +659,13 @@ def test_without_clients_no_oidc():
 
 def test_accounts_env_and_no_secret_in_quadlets():
     assert render("accounts.env.j2") == ("AUTHELIA_PASSWORD=geheim-authelia_ldap\nGPO_PASSWORD=geheim-gpo_admin\n"
-                                      "INVITE_PASSWORD=geheim-invite_ldap\n")
+                                      "BACKUP_PASSWORD=geheim-backup_admin\nINVITE_PASSWORD=geheim-invite_ldap\n")
     off = copy.deepcopy(CONFIG)
     off["identity"]["invite"]["enabled"] = False
-    assert render("accounts.env.j2", off) == "AUTHELIA_PASSWORD=geheim-authelia_ldap\nGPO_PASSWORD=geheim-gpo_admin\n"
+    assert render("accounts.env.j2", off) == ("AUTHELIA_PASSWORD=geheim-authelia_ldap\nGPO_PASSWORD=geheim-gpo_admin\n"
+                                           "BACKUP_PASSWORD=geheim-backup_admin\n")
+    auth = render("havora-backup.auth.j2")
+    assert auth == "username = havora-backup\npassword = geheim-backup_admin\ndomain = MUSTER\n"
     for entry in META["quadlets"]:
         assert "geheim-" not in render(entry["file"], quadlet=True)
 
@@ -670,7 +673,7 @@ def test_accounts_env_and_no_secret_in_quadlets():
 def test_secret_files_private():
     private = {e["template"] for e in META["files"] if e.get("mode") == "0600"}
     assert {"authelia/configuration.yml.j2", "accounts.env.j2", "provision.env.j2", "ldap-accounts.j2",
-            "users.json.j2"} <= private
+            "users.json.j2", "havora-backup.auth.j2", "havora-gpo.auth.j2"} <= private
 
 
 def test_schema():

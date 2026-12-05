@@ -1,0 +1,122 @@
+#!/bin/sh
+# Tägliches Backup des Samba AD DC (Entscheidung Thorsten 2026-12-05):
+#
+#   dc-backup run     samba-tool domain backup online im Container
+#                     havora-identity-samba (Timer havora-identity-dc-backup)
+#   dc-backup status  eine Zeile für havora status (Identity_DC_Backup)
+#
+# Ziel ist das Dataset <pool>/hv/identity/dc-backup (/srv/hv/identity/dc-backup,
+# im Container /var/lib/samba/backups). Es gibt genau ein Archiv mit festem
+# Namen: samba-tool schreibt in ein Arbeitsverzeichnis darunter, das fertige
+# und geprüfte Archiv ersetzt das alte per rename (atomar). Ältere Stände
+# halten nur die ZFS-Snapshots von havora (stündlich, täglich, …) und die
+# Replikation; das Arbeitsverzeichnis liegt eine Ebene tiefer, als das
+# Checkmk-Plugin samba-ad-dc nach Archiven sucht (find -maxdepth 2).
+#
+# Online statt offline: online braucht eine Anmeldung am DC (Dienstkonto
+# havora-backup in Domain Admins, scripts/accounts, Secret backup_admin;
+# Zugang über /etc/samba/havora-backup.auth im Container), liefert aber ein
+# konsistentes Abbild über DRS wie ein weiterer DC. Offline bräuchte
+# tdbbackup (tdb-tools), das im Image fehlt. Das Maschinenkonto des DC (-P)
+# reicht nicht: Ohne SeSecurityPrivilege fehlen die NT-ACLs von SYSVOL im
+# Archiv, samba-tool endet trotzdem mit 0 (geprüft mit Samba 4.25).
+#
+# Läuft als root auf dem Host (podman exec als hv-identity über
+# havora-samba-exec). Wiederherstellung: README, Abschnitt DC-Backup.
+set -eu
+
+container=havora-identity-samba
+dir=${HAVORA_DC_BACKUP_DIR:-/srv/hv/identity/dc-backup}
+smbconf=${HAVORA_DC_BACKUP_SMBCONF:-/srv/hv/identity/etc/smb.conf}
+owner=${HAVORA_DC_BACKUP_OWNER:-hv-identity}
+samba_exec=${HAVORA_SAMBA_EXEC:-/usr/sbin/havora-samba-exec}
+archive=samba-backup.tar.bz2
+
+run() {
+	realm=$(sed -n 's/^[[:space:]]*realm[[:space:]]*=[[:space:]]*//p' "$smbconf" | head -n1 | tr '[:upper:]' '[:lower:]')
+	[ -n "$realm" ] || { echo "dc-backup: kein realm in $smbconf" >&2; exit 1; }
+	[ -d "$dir" ] || { echo "dc-backup: $dir fehlt (havora apply ausgeführt?)" >&2; exit 1; }
+	work="$dir/.partial"
+	rm -rf "${work:?}"
+	install -d -m 0700 -o "$owner" -g "$(id -gn "$owner")" "$work" "$work/run"
+	trap 'rm -rf "${work:?}"' EXIT
+	HAVORA_IDENTITY_CONTAINER=$container "$samba_exec" samba-tool domain backup online \
+		--server="dc.$realm" --targetdir=/var/lib/samba/backups/.partial/run \
+		--authentication-file=/etc/samba/havora-backup.auth </dev/null
+	set -- "$work"/run/samba-backup-*.tar.bz2
+	if [ $# -ne 1 ] || [ ! -s "$1" ]; then
+		echo "dc-backup: samba-tool hat kein Archiv geschrieben ($work/run)" >&2
+		exit 1
+	fi
+	python3 - "$1" <<-'PY'
+		import sys, tarfile
+		with tarfile.open(sys.argv[1], "r:bz2") as tar:
+		    names = {n.lstrip("./") for n in tar.getnames()}
+		missing = {"private/sam.ldb", "private/secrets.ldb", "sysvol.tar.gz", "backup.txt"} - names
+		if missing:
+		    sys.exit(f"dc-backup: im Archiv fehlt {', '.join(sorted(missing))}")
+	PY
+	chmod 0600 "$1"
+	mv -f "$1" "$dir/$archive"
+	echo "Backup des DC: $dir/$archive ($(stat -c %s "$dir/$archive") Byte, aus ${1##*/})"
+}
+
+# Alter in Sekunden ab einer Zeitangabe von systemctl show --timestamp=unix
+# (@<sekunden>; leer bzw. n/a: nie)
+since() {
+	case $1 in
+	@[0-9]*) echo $(($(date +%s) - ${1#@})) ;;
+	*) return 1 ;;
+	esac
+}
+
+status() {
+	service='"Identity_DC_Backup"'
+	warn=$((26 * 3600))
+	crit=$((50 * 3600))
+	unit=havora-identity-dc-backup
+	result=$(systemctl show -p Result --value "$unit.service" 2>/dev/null || true)
+	failed=
+	[ -z "$result" ] || [ "$result" = success ] || failed="; letzter Lauf fehlgeschlagen ($result, journalctl -u $unit.service)"
+	if [ -f "$dir/$archive" ]; then
+		age=$(($(date +%s) - $(stat -c %Y "$dir/$archive")))
+		size=$(stat -c %s "$dir/$archive")
+		metrics="backup_age=$age;$warn;$crit backup_size=$size"
+		text="Archiv $dir/$archive vor $((age / 3600)) h ($((size / 1024)) KiB)"
+		if [ "$age" -gt "$crit" ]; then
+			echo "2 $service $metrics $text, älter als 50 h$failed"
+		elif [ "$age" -gt "$warn" ]; then
+			echo "1 $service $metrics $text, älter als 26 h$failed"
+		elif [ -n "$failed" ]; then
+			echo "1 $service $metrics $text$failed"
+		else
+			echo "0 $service $metrics $text, Historie in den ZFS-Snapshots"
+		fi
+		return 0
+	fi
+	# Noch kein Archiv: nach dem ersten apply bzw. Neustart läuft der Timer
+	# erst nach 15 min; gewertet wird ab dem Start des Timers
+	active=$(systemctl show --timestamp=unix -p ActiveEnterTimestamp --value "$unit.timer" 2>/dev/null || true)
+	if ! age=$(since "$active"); then
+		echo "2 $service - kein Archiv in $dir, Timer $unit.timer nicht aktiv (havora apply)"
+	elif [ "$age" -gt "$crit" ]; then
+		echo "2 $service - kein Archiv in $dir seit $((age / 3600)) h$failed"
+	elif [ "$age" -gt "$warn" ] || [ -n "$failed" ]; then
+		echo "1 $service - noch kein Archiv in $dir$failed"
+	else
+		echo "0 $service - noch kein Archiv, der erste Lauf folgt ($unit.timer)"
+	fi
+}
+
+case ${1:-} in
+run)
+	exec 9>"${HAVORA_DC_BACKUP_LOCK:-/run/havora-identity-dc-backup.lock}"
+	flock -n 9 || { echo "dc-backup: läuft schon" >&2; exit 1; }
+	run
+	;;
+status) status ;;
+*)
+	echo "Aufruf: dc-backup run|status" >&2
+	exit 2
+	;;
+esac

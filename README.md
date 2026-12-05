@@ -6,6 +6,7 @@ Verzeichnisdienst von Havora Workspace: Samba AD DC (rootless, Upstream-Stable i
 
 Stand 0.5.0: Modul `identity` für `havora` (auf VM geprüft, siehe unten) und Host-Wrapper für die Samba-Werkzeuge (ADR 0017). Noch offen:
 - **Images:** `registry.havora-it.de/havora-identity/{samba,authelia,samadcon}` aus `freehold-images`. Bis die eigene Registry steht, liegen sie in der Test-Registry der Sandbox.
+- **Dienstkonto `havora-backup` in Domain Admins** (ab 0.59.0, siehe „Backup des DC“): `samba-tool domain backup online` braucht DCSync-Rechte und SeSecurityPrivilege; wer das hat, beherrscht die Domäne ohnehin.
 - **Dienstkonto `havora-gpo` in Domain Admins** (bekannter Punkt, Entscheidung Thorsten 2026-11-04: bleibt vorerst so). Engere Rechte scheitern an den NT-ACLs, die `gpo create` per SMB in SYSVOL setzt (siehe „Verwaltete GPOs“).
 - **Weitere Härtung** aus `dc-haertung.md` (nur die im Spike geprüften Werte sind aktiv).
 - **Selfhosting mit IPv6** im LAN.
@@ -341,6 +342,30 @@ Entscheidungen Thorsten 2026-11-04: Die Administrativen Vorlagen liegen aktuell 
   - Eintrag in `sources.json`, `default` anheben, neue Paketversion. Ältere Versionen funktionieren weiter (Vorlagen sind abwärtskompatibel); Brave erscheint etwa alle zwei Wochen, ein Rückstand von ein paar Versionen ist unkritisch. Eine automatische Meldung neuer Versionen (CI-Job gegen die GitHub-API) fehlt noch.
 - **Lizenz Microsoft:** Für die MSI gilt die EULA „Microsoft Software License Terms – Group Policy ADMX Files for Microsoft Windows Operating System Software“ (im MSI, Tabelle `Control`, `msiinfo export <msi> Control`): Nutzung „one copy … per validly licensed copy of Microsoft operating system software“; Weitergabe nur als „Distributable Code“ unter Auflagen, nicht unter Lizenzen, die Quelltext-Weitergabe verlangen. Der Server des Kunden lädt deshalb selbst bei Microsoft, und nur mit Zustimmung.
 - **Vorbereitet, nicht aktiv:** Office/Microsoft 365 Apps, Edge, Chrome (`sources.json`, Abschnitt `prepared`).
+
+## Backup des DC (ab 0.59.0)
+
+Entscheidung Thorsten 2026-12-05: täglich ein Online-Backup, eigenes Dataset, das Archiv wird jedes Mal überschrieben, die Historie entsteht über die Snapshots.
+
+- **Dataset** `<pool>/hv/identity/dc-backup` (`/srv/hv/identity/dc-backup`, recordsize 1M, ohne `frequent`-Snapshots), im Container `havora-identity-samba` unter `/var/lib/samba/backups` eingebunden. Darin genau eine Datei `samba-backup.tar.bz2` (0600).
+- **Timer** `havora-identity-dc-backup.timer`: täglich 01:30 (bis 1 h zufällig später) und 15 min nach dem Start des Timers (erstes `apply`, Neustart). Der Dienst ruft `scripts/dc-backup run` auf: `samba-tool domain backup online --server=dc.<realm>` per `podman exec` (havora-samba-exec) in ein Arbeitsverzeichnis `.partial/run`, prüft das Archiv (bz2 lesbar, `private/sam.ldb`, `private/secrets.ldb`, `sysvol.tar.gz`) und ersetzt dann das alte per `rename`. Scheitert ein Lauf, bleibt das vorige Archiv stehen.
+- **Historie:** Die Snapshots von havora-core (`havora snapshot auto`: 96 stündliche, 14 tägliche, 8 wöchentliche, 12 monatliche) erfassen das Dataset wie alle unter `<pool>/hv`, bashclub-zsync repliziert es mit. Ein eigener Snapshot nach dem Lauf ist nicht nötig: Spätestens der nächste stündliche hält das neue Archiv fest.
+- **Konto** `havora-backup` (OU der Dienstkonten, `havora-service-accounts`, Secret `backup_admin`, `scripts/accounts`): Mitglied von **Domain Admins**. Online-Backup repliziert alle Partitionen samt Geheimnissen (wie DCSync) und liest die NT-ACLs von SYSVOL samt SACL (SeSecurityPrivilege, nur BUILTIN\Administrators). Geprüft mit Samba 4.25: Mit dem Maschinenkonto des DC (`-P`) endet `samba-tool` mit 0, im Archiv fehlen aber die ACLs von SYSVOL („A required privilege is not held“). Engere Rechte schützen nichts, wer DCSync darf, hat den krbtgt-Schlüssel. Zugang im Container über `/etc/samba/havora-backup.auth` (`{{ home }}/etc`, 0600), nie auf der Kommandozeile.
+- **Warum nicht offline:** `backup offline` braucht keine Anmeldung, aber `tdbbackup` (tdb-tools), das im Image fehlt. Online klappt auch mit einem einzelnen DC (Anmeldung an sich selbst); damit gibt es keinen Grund für ein zweites Verfahren.
+- **Status:** Dienst `Identity_DC_Backup`: Alter des Archivs, WARN über 26 h, CRIT über 50 h, WARN auch nach einem gescheiterten Lauf; ohne Archiv OK bis 26 h nach dem Start des Timers.
+- **Checkmk-Plugin `samba-ad-dc`** (cmk-push-agent, im Container): findet das Archiv unter `/var/lib/samba/backups` und den Timer über `container-apps` (Befehl und Inhalt von `scripts/dc-backup` nennen `samba-tool domain backup` und den Container).
+
+**Wiederherstellen:**
+
+1. Normalfall: Snapshot bzw. Replikat von `<pool>/hv/identity/lib` zurückholen (Pod gestoppt). Das bewahrt alles, auch den Namen des DC.
+2. Aus dem Archiv (Datenbank auch in den Snapshots beschädigt, anderer Server): `samba-tool domain backup restore` verlangt einen **neuen** Servernamen, Havora rechnet aber fest mit `dc`. Deshalb zweistufig, in einem Wegwerf-Container mit dem Image `havora-identity/samba` (geprüft 2026-12-05 mit 4.25):
+   ```
+   samba-tool domain backup restore --backup-file=samba-backup.tar.bz2 --newservername=DC2 --targetdir=/r1
+   samba -s /r1/etc/smb.conf                 # DC2 starten (entfernt beim Restore den alten DC)
+   samba-tool domain backup online --server=dc2.<realm> --targetdir=/b2 -U Administrator -s /r1/etc/smb.conf
+   samba-tool domain backup restore --backup-file=/b2/samba-backup-*.tar.bz2 --newservername=DC --targetdir=/r2
+   ```
+   Aus `/r2` kommen `private/`, `bind-dns/` und `state/sysvol` (als `sysvol`) nach `/srv/hv/identity/lib`; `havora-domain` aus dem alten `lib` übernehmen, dann `havora apply` (rendert `smb.conf`) und den Pod starten. Das Einsetzen in Havora ist noch nicht im E2E geprüft.
 
 ## Host-Wrapper
 

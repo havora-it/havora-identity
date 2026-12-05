@@ -1,0 +1,14 @@
+[Unit]
+Description=Havora Workspace: Backup des Samba AD DC (samba-tool domain backup online)
+Documentation=man:havora-identity(8)
+After=havora-unlock.service
+ConditionPathIsMountPoint=/srv/hv/identity
+
+[Service]
+Type=oneshot
+# Ein Archiv mit festem Namen in /srv/hv/identity/dc-backup, atomar ersetzt;
+# Historie über die ZFS-Snapshots (scripts/dc-backup)
+ExecStart=/usr/share/havora/modules/identity/scripts/dc-backup run
+TimeoutStartSec=3600
+Nice=10
+IOSchedulingClass=idle
