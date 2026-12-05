@@ -1,3 +1,15 @@
+havora-identity (0.58.0) unstable; urgency=medium
+
+  * Mail aus (Entscheidung 2026-12-05): Ohne havora-mail und ohne
+    Smarthost ist „Passwort vergessen“ in Authelia aus (Reset durch den
+    Admin). Neu: havora identity code <nutzer> zeigt die letzte Nachricht
+    von Authelia an den Nutzer aus notification.txt (Code für die
+    Einrichtung der 2FA), zum persönlichen Weitergeben.
+  * Hinweis „kein SMTP-Relay“: WARNUNG mit dem Weg zum ausdrücklichen
+    Verzicht (havora smtp off); bei smtp: false nur HINWEIS.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Sat, 05 Dec 2026 11:00:00 +0100
+
 havora-identity (0.57.4) unstable; urgency=medium
 
   * Reservierte Namen: Die Prüfung (scripts/reserved scan) meldete beim

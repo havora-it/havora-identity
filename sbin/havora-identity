@@ -1176,6 +1176,47 @@ def migrate(apply=False, undo=False, stamp=None, yes=False, as_json=False, run=s
     return 1 if problems else 0
 
 
+NOTIFICATION = HOME / "authelia" / "notification.txt"
+CODE_LINES = 40
+
+
+def notification_blocks(text):
+    """Einträge des Datei-Notifiers von Authelia (je Mail ein Block ab „Date:“), älteste zuerst."""
+    return [b.strip() for b in re.split(r"(?m)^(?=Date: )", text) if b.strip().startswith("Date: ")]
+
+
+def code(name, path=None, run=subprocess.run, out=sys.stdout):
+    """Mail aus (Entscheidung 2026-12-05): letzte Nachricht von Authelia an den Nutzer zeigen.
+
+    Ohne Mailweg schreibt Authelia Codes (Einrichtung der 2FA) und Links in
+    notification.txt; der Admin gibt sie persönlich weiter."""
+    path = Path(path or NOTIFICATION)
+    entry, error = user_entry(name, run=run)
+    if error:
+        print(f"havora-identity: {error}", file=sys.stderr)
+        return 1
+    mail = (one(entry, "mail") or "").lower()
+    if not mail:
+        print(f"havora-identity: {name} hat keine Mailadresse im AD; Authelia kann ihm keinen Code zuordnen",
+              file=sys.stderr)
+        return 1
+    try:
+        text = path.read_text(errors="replace")
+    except FileNotFoundError:
+        text = ""
+    found = [b for b in notification_blocks(text)
+             if any(line.lower().startswith("recipient:") and mail in line.lower() for line in b.splitlines()[:4])]
+    if not found:
+        print(f"Keine Nachricht von Authelia an {name} <{mail}> in {path}. Mit Mailweg (havora-mail bzw. "
+              "Smarthost) kommen Codes per Mail; sonst erst die Einrichtung der 2FA auf der Anmeldeseite starten.",
+              file=out)
+        return 1
+    lines = found[-1].splitlines()
+    print("\n".join(lines[:CODE_LINES]) + ("\n…" if len(lines) > CODE_LINES else ""), file=out)
+    print("\nNur persönlich an den Nutzer weitergeben; der Code gilt kurz und nur einmal.", file=out)
+    return 0
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="havora-identity", description="Werkzeuge des Verzeichnisdienstes (nur root).")
     sub = p.add_subparsers(dest="command", required=True, metavar="BEFEHL")
@@ -1232,6 +1273,11 @@ def main(argv=None):
     iv.add_argument("--revoke", action="store_true", help="offene Einladungen der Nutzer widerrufen")
     iv.add_argument("--allow-zfs", action="store_true", help="-o auf ZFS trotzdem erlauben")
     iv.add_argument("--logo", help="PNG statt /usr/share/havora/branding/logo-druck.png")
+    cd = sub.add_parser("code", help="letzten Code bzw. Link von Authelia an einen Nutzer zeigen (Mail aus)",
+                        description="Ohne Mailweg (weder havora-mail noch Smarthost) schreibt Authelia Codes für "
+                                    "die Einrichtung der 2FA in notification.txt; dieser Befehl zeigt die letzte "
+                                    "Nachricht an den Nutzer.")
+    cd.add_argument("name", metavar="NUTZER", help="Anmeldename (sAMAccountName)")
     d = sub.add_parser("directory", help="Verzeichnis im AD (OU=Havora, ADR 0052)")
     dsub = d.add_subparsers(dest="action", required=True, metavar="AKTION")
     mg = dsub.add_parser("migrate", help="Nutzer, Gruppen und Computer des Kunden nach OU=Havora umziehen",
@@ -1252,6 +1298,8 @@ def main(argv=None):
         return 1
     if args.command == "credentials":
         return credentials(args.name)
+    if args.command == "code":
+        return code(args.name)
     if args.command == "directory":
         return migrate(apply=args.apply, undo=args.undo is not None, stamp=args.undo or None, yes=args.yes,
                        as_json=args.json)

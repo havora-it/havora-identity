@@ -69,9 +69,11 @@ authentication_backend:
   # Gruppen) und Dienstkonten sind per Deny-ACE ausgenommen, sie setzt der
   # Admin über SAMADCON bzw. samba-tool zurück. Die Richtlinie (Länge,
   # Komplexität, Historie) prüft das AD. Danach bleibt der zweite Faktor
-  # Pflicht
+  # Pflicht. Mail aus (weder havora-mail noch Smarthost, Entscheidung
+  # 2026-12-05): kein „Passwort vergessen“, den Reset macht der Admin
+  # (SAMADCON, havora identity code <nutzer> für den Code der 2FA-Einrichtung)
   password_reset:
-    disable: false
+    disable: {{ 'true' if smtp() is none else 'false' }}
   password_change:
     disable: false
   refresh_interval: 5m

@@ -426,10 +426,17 @@ def test_without_relay_filesystem_and_notice():
     config = with_smtp(remove=True)
     notifier = authelia(config)["notifier"]
     assert notifier["filesystem"] == {"filename": "/config/notification.txt"} and "smtp" not in notifier
-    missing = notice("smtp")
-    assert missing.get("level", "warning") == "warning"
-    assert condition(missing["when"], config) and not condition(missing["when"], CONFIG)
-    assert not condition(missing["when"], dict(config, smtp={"host": "relay"}))
+    warn, info = [n for n in META["notices"] if n["path"] == "smtp"]
+    assert warn.get("level", "warning") == "warning" and info["level"] == "info"
+    assert condition(warn["when"], config) and not condition(warn["when"], CONFIG)
+    assert not condition(warn["when"], dict(config, smtp={"host": "relay"}))
+    assert "havora smtp off" in warn["message"] and "havora identity code" in warn["message"]
+    # ausdrücklich ohne Mail (smtp: false): nur HINWEIS
+    declined = dict(config, smtp=False)
+    assert condition(info["when"], declined) and not condition(warn["when"], declined)
+    assert not condition(info["when"], config)
+    # Mail aus: kein „Passwort vergessen“
+    assert authelia(config)["authentication_backend"]["password_reset"] == {"disable": True}
 
 
 SHARED = {"host": "relay.example.net", "encryption": "tls", "username": "havora",
@@ -468,7 +475,7 @@ def test_smtp_via_stalwart():
     # auch ohne Abschnitt smtp (Stalwart stellt direkt zu), kein Hinweis
     config = dict(with_smtp(remove=True), mail={})
     assert authelia(config)["notifier"]["smtp"]["sender"] == "Anmeldung <noreply@muster.de>"
-    assert not condition(notice("smtp")["when"], config)
+    assert not any(condition(n["when"], config) for n in META["notices"] if n["path"] == "smtp")
 
 
 def test_oidc_clients():
