@@ -426,3 +426,19 @@ def test_findings_new_tree():
                 "memberof": [NEW["service_group_dn"]]}]
     found = reserved.findings(entries, NEW, DOMAIN)
     assert [f["value"] for f in found] == ["havora-x"]
+
+
+def test_findings_during_migration():
+    """Zwischen dem Rendern der neuen DNs und dem Umzug (ADR 0052) liegen Havoras
+    Objekte noch in OU=Havora-System, die Gruppe der Dienstkonten noch in CN=Users:
+    kein Befund (den ausstehenden Umzug meldet Identity_Verzeichnis)."""
+    legacy_group = f"CN=havora-service-accounts,CN=Users,{DOMAIN}"
+    entries = [{"dn": [f"CN=havora-admin,OU=Havora-System,{DOMAIN}"], "samaccountname": ["havora-admin"],
+                "userprincipalname": ["havora-admin@ad.muster.de"]},
+               {"dn": [f"CN=havora-smtp-mail,OU=Server,OU=Havora-System,{DOMAIN}"],
+                "samaccountname": ["havora-smtp-mail"]},
+               {"dn": [f"CN=havora-ldap-z,CN=Users,{DOMAIN}"], "samaccountname": ["havora-ldap-z"],
+                "memberof": [legacy_group]},
+               {"dn": [f"CN=havora-x,CN=Users,{DOMAIN}"], "samaccountname": ["havora-x"]}]
+    found = reserved.findings(entries, NEW, DOMAIN)
+    assert [f["value"] for f in found] == ["havora-x"]

@@ -173,15 +173,20 @@ def dns(config, domain_dn):
 def findings(entries, config, domain_dn):
     """Objekte mit reservierten Werten außerhalb der OU System: [{dn, attribute, value, rule}]."""
     _, _, ou_dn, service = dns(config, domain_dn)
-    service = service.lower()
+    # Bis havora-identity umgezogen hat (ADR 0052, scripts/directory migrate)
+    # liegen Havoras Objekte noch im alten Baum, obwohl core schon die neuen
+    # DNs rendert: OU Havora-System und Gruppe in CN=Users gelten weiter.
+    # Den ausstehenden Umzug meldet Identity_Verzeichnis
+    systems = (ou_dn, f"OU={config['ou']},{domain_dn}")
+    services = {service.lower(), f"CN={SERVICE_GROUP},CN=Users,{domain_dn}".lower()}
     # Dienstkonten der Module im AD (module.yaml: ad_accounts)
     own = {a["name"].lower() for a in config["accounts"] if a.get("kind") == "ad"}
     result = []
     for entry in entries:
         dn = entry["dn"][0]
-        if dn_within(dn, ou_dn):
+        if any(dn_within(dn, system) for system in systems):
             continue
-        if service in [m.lower() for m in entry.get("memberof", [])]:
+        if services & {m.lower() for m in entry.get("memberof", [])}:
             continue
         if own & {v.lower() for v in entry.get("samaccountname", [])}:
             continue
