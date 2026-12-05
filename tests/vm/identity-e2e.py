@@ -573,14 +573,27 @@ def base_dn():
     return "DC=" + ",DC=".join(config().get("identity", {}).get("realm", f"ad.{domain()}").lower().split("."))
 
 
+def directory_dn(role):
+    """DN der OU role (service_accounts, system_groups, reserved …) im Baum, den havora-identity meldet.
+
+    ADR 0052: frisch eingerichtet OU=Havora mit Unter-OUs, ohne Meldung der
+    alte Baum (OU=Havora-System, CN=Users). Die Zuordnung kommt aus havora-core
+    (havora.directory), damit der Test nicht eine eigene Kopie pflegt.
+    """
+    from havora import directory
+    realm = config().get("identity", {}).get("realm", f"ad.{domain()}").lower()
+    return directory.directory_ou(role, realm, directory.state_layout())
+
+
 def service_account(user, enabled=True):
-    """Dienstkonto: in OU Havora-System, nur Gruppe havora-service-accounts, Passwort läuft nicht ab."""
+    """Dienstkonto: in der OU der Dienstkonten, nur Gruppe havora-service-accounts, Passwort läuft nicht ab."""
     out = samba("user", "show", user, "--attributes=memberOf,userAccountControl,userWorkstations")
     dn = re.search(r"^dn: (.*)$", out, re.MULTILINE).group(1)
-    if dn.lower() != f"CN={user},OU=Havora-System,{base_dn()}".lower():
-        fail(f"{user}: {dn}, erwartet in OU=Havora-System")
+    ou = directory_dn("service_accounts")
+    if dn.lower() != f"CN={user},{ou}".lower():
+        fail(f"{user}: {dn}, erwartet in {ou}")
     groups = re.findall(r"^memberOf: (.*)$", out, re.MULTILINE)
-    if groups != [f"CN=havora-service-accounts,CN=Users,{base_dn()}"]:
+    if [g.lower() for g in groups] != [f"CN=havora-service-accounts,{directory_dn('system_groups')}".lower()]:
         fail(f"{user}: Gruppen {groups}, erwartet nur havora-service-accounts")
     flags = int(re.search(r"userAccountControl: (\d+)", out).group(1))
     if not flags & 0x10000:
@@ -620,7 +633,7 @@ def step_ldap_account(name="e2e"):
     if found.returncode != 0 or f"mail: e2e-anna@{domain()}" not in found.stdout:
         fail(f"{user}: ldapsearch gescheitert ({found.returncode}): {found.stderr.strip()[:200]}")
     print(f"OK {user}: Bind und Suche per LDAPS (mail von e2e-anna)")
-    for target, attribute in ((f"CN={user},OU=Havora-System,{base_dn()}", "telephoneNumber"),
+    for target, attribute in ((f"CN={user},{directory_dn('service_accounts')}", "telephoneNumber"),
                               (f"CN=e2e-anna,CN=Users,{base_dn()}", "description")):
         change = f"dn: {target}\nchangetype: modify\nreplace: {attribute}\n{attribute}: e2e\n"
         result = ldap("ldapmodify", user, password, stdin=change)
@@ -904,8 +917,8 @@ def reserved_status():
 
 
 def step_reserved_placeholder(name="havora-admin"):
-    """Platzhalter in Havora-System: deaktiviert, samba-tool legt den Namen nicht doppelt an, Löschen über LDAP verweigert."""
-    ou = f"OU=Havora-System,{base_dn()}"
+    """Platzhalter in der OU reservierter Namen: deaktiviert, samba-tool legt den Namen nicht doppelt an, Löschen über LDAP verweigert."""
+    ou = directory_dn("reserved")
     out = samba("user", "show", name, "--attributes=userAccountControl,description")
     dn = re.search(r"^dn: (.*)$", out, re.MULTILINE).group(1)
     if dn.lower() != f"CN={name},{ou}".lower():
@@ -920,7 +933,7 @@ def step_reserved_placeholder(name="havora-admin"):
     print(f"OK samba-tool user add {name} / {name.upper()} abgewiesen (Name vergeben)")
     # Über LDAP als Domänen-Admin (e2e-anna): Löschschutz per Deny-ACE
     anna = state()["users"]["e2e-anna"]
-    for target in (["user", "delete", name], ["ou", "delete", "OU=Havora-System", "--force-subtree-delete"]):
+    for target in (["user", "delete", name], ["ou", "delete", ou.removesuffix("," + base_dn()), "--force-subtree-delete"]):
         done = subprocess.run(["samba-tool", *target, "-H", "ldap://127.0.0.1", f"-Ue2e-anna%{anna}"],
                               capture_output=True, text=True)
         if done.returncode == 0:
@@ -970,14 +983,14 @@ def step_reserved_cleanup():
 
 
 def step_system_ou(*extra):
-    """Dienstkonten in OU Havora-System (havora-identity >= 0.24.0): keines mehr außerhalb, ACEs mitgezogen.
+    """Dienstkonten in der OU der Dienstkonten (ab 0.24.0, Baum nach ADR 0052): keines außerhalb, ACEs mitgezogen.
 
     extra: weitere Konten, die da sein müssen (z. B. havora-adressbuch).
     """
-    ou = f"OU=Havora-System,{base_dn()}"
+    ou = directory_dn("service_accounts")
     out = subprocess.run(["ldbsearch", "-H", "/var/lib/samba/private/sam.ldb",
                           "(&(objectClass=user)(|(sAMAccountName=havora-authelia)(sAMAccountName=havora-ldap-*)"
-                          "(memberOf=CN=havora-service-accounts,CN=Users," + base_dn() + ")"
+                          "(memberOf=CN=havora-service-accounts," + directory_dn("system_groups") + ")"
                           + "".join(f"(sAMAccountName={n})" for n in extra) + "))", "sAMAccountName"],
                          capture_output=True, text=True, check=True).stdout
     found = dict(zip(re.findall(r"^sAMAccountName: (.*)$", out, re.MULTILINE),
