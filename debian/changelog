@@ -1,3 +1,15 @@
+havora-identity (0.57.4) unstable; urgency=medium
+
+  * Reservierte Namen: Die Prüfung (scripts/reserved scan) meldete beim
+    Umstieg auf den Baum OU=Havora (ADR 0052) Havoras eigene Konten in
+    OU=Havora-System als CRIT (24 Befunde im Mail-E2E): core rendert die
+    neuen DNs, bevor der Lauf vor Authelia die Objekte umzieht, und das
+    Ergebnis des Timers blieb bis zu 15 min stehen. OU Havora-System und
+    die Gruppe havora-service-accounts in CN=Users gelten bis zum Umzug
+    weiter; einen ausstehenden Umzug meldet Identity_Verzeichnis (WARN).
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Sat, 05 Dec 2026 09:10:00 +0100
+
 havora-identity (0.57.3) unstable; urgency=medium
 
   * Einladung: Die Formularseiten senden Referrer-Policy same-origin statt
