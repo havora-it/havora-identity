@@ -33,6 +33,10 @@ check "havora apply" sut_long "havora apply >/tmp/apply.txt 2>&1 || { grep -v -e
 check "Idempotenz: apply -n leer" idempotent
 check "Samba, Authelia, SAMADCON, Willkommensseite, Caddy healthy (havora status --json)" healthy_wait "$all"
 check "Zertifikat von Pebble an sso und admin" mc cert
+# Kette von Pebble statt Let's Encrypt: certsync übernimmt das Wildcard
+# *.<realm> nur mit Wurzel im Zertifikatsspeicher des Systems (wie im
+# Volllauf); sonst bleibt LDAPS selbst signiert und der Status WARN
+check "Wurzel der Test-CA im Host, certsync: LDAPS mit Wildcard von Pebble" sut "cp /root/e2e-acme-root.pem /usr/local/share/ca-certificates/e2e-acme.crt && update-ca-certificates >/dev/null && timeout 420 sh -c 'until systemctl start havora-identity-certsync.service && echo | openssl s_client -connect 127.0.0.1:10636 -servername dc.ad.$domain -CAfile /root/e2e-acme-root.pem -verify_return_error 2>/dev/null | openssl x509 -noout -subject -issuer | tee /tmp/ldaps.txt | grep -q Pebble; do sleep 10; done' && sed 's/^/       /' /tmp/ldaps.txt"
 sut "havora status" >"$out-status.txt" 2>&1
 sed 's/^/       /' "$out-status.txt"
 check "Wiederherstellungsschlüssel ausdrucken und bestätigen (sonst WARN)" mc recovery-ausdruck
@@ -100,6 +104,11 @@ check "Idempotenz: apply -n leer" idempotent
 echo "== Neustart"
 sut "systemctl reboot" 2>/dev/null
 check "Testserver wieder erreichbar" wait_sut
+# Testaufbau übersteht den Neustart nicht: Namespaces extern und lan
+# (192.0.2.1, 2001:db8:e2e::1, 192.168.77.1). Ohne sie fehlen diese eigenen
+# Adressen in den Fakten (server_addresses), havora-internal im Caddyfile
+# wiche ab und apply -n wäre nicht leer
+check "Testnetz nach Neustart (Namespaces extern und lan)" mc netze
 check "rpool/hv entsperrt" sut "timeout 180 sh -c 'until test \$(zfs get -H -o value keystatus rpool/hv) = available; do sleep 3; done'"
 check "Authelia nach Neustart aktiv (healthy)" wait_unit havora-identity-authelia.service 480 hv-identity
 check "SAMADCON nach Neustart aktiv (healthy)" wait_unit havora-identity-samadcon.service 300 hv-identity
