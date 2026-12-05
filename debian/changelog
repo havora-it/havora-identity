@@ -17,6 +17,15 @@ havora-identity (0.59.0) unstable; urgency=medium
     samba-tool einen neuen Servernamen verlangt).
 
  -- Thorsten Spille <thorsten.spille@gmail.com>  Sat, 05 Dec 2026 12:00:00 +0100
+havora-identity (0.58.1) unstable; urgency=medium
+
+  * Checkmk: Der Container havora-identity-samba trägt das Label
+    org.bashclub.cmk-push-agent.plugins=samba-ad-dc. container-apps
+    (cmk-push-agent) führt darin nur noch dieses Plugin aus. Die Werkzeuge
+    dafür (openssl, dig, ldapsearch) kommen mit dem Image
+    (freehold-images#115). Test: tests/test_checkmk_labels.py.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Sat, 05 Dec 2026 11:20:18 +0100
 
 havora-identity (0.58.0) unstable; urgency=medium
 

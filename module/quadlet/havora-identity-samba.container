@@ -9,6 +9,10 @@ ConditionPathIsMountPoint=%h/lib
 [Container]
 Image=registry.havora-it.de/havora-identity/samba:4.25
 ContainerName=havora-identity-samba
+# Checkmk (cmk-push-agent container-apps): im DC nur das Plugin samba-ad-dc
+# (DRS, DNS, LDAP, Zertifikat, dbcheck, Backup). openssl, dig und ldapsearch
+# dafür bringt das Image mit (freehold-images#115).
+Label=org.bashclub.cmk-push-agent.plugins=samba-ad-dc
 # Ausgabe ins Journal (havora logs), ausdrücklich statt Vorgabe aus containers.conf
 LogDriver=journald
 HostName=dc
