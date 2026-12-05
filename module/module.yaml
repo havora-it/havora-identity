@@ -133,13 +133,24 @@ healthchecks: [havora-identity-samba, havora-identity-authelia, havora-identity-
 smtp:
   name: Anmeldung
 notices:
-  - when: "smtp() is none"
+  # Mail aus (Entscheidung 2026-12-05): ausdrücklich (smtp: false) nur
+  # HINWEIS, sonst WARNUNG (fehlender Abschnitt kann ein Versehen sein)
+  - when: "smtp() is none and config.get('smtp') is not sameas false"
     path: smtp
     message: >-
-      kein SMTP-Relay angegeben: Authelia verschickt keine Mails. Die Codes
-      für die Einrichtung der 2FA landen in /srv/hv/identity/authelia/notification.txt
-      und müssen von Hand weitergegeben werden. Relay im gemeinsamen
-      Abschnitt smtp eintragen (oder havora-mail aktivieren)
+      kein SMTP-Relay angegeben: Authelia verschickt keine Mails, „Passwort vergessen“ ist aus
+      (Reset durch den Admin). Den Code für die Einrichtung der 2FA zeigt
+      havora identity code <nutzer> (aus /srv/hv/identity/authelia/notification.txt);
+      ihn persönlich weitergeben. Relay im Abschnitt smtp eintragen,
+      havora-mail aktivieren oder ausdrücklich ohne Mail: havora smtp off
+  - when: "smtp() is none and config.get('smtp') is sameas false"
+    path: smtp
+    level: info
+    message: >-
+      Mail aus (smtp: false): Authelia verschickt keine Mails, „Passwort vergessen“ ist aus
+      (Reset durch den Admin). Den Code für die Einrichtung der 2FA zeigt
+      havora identity code <nutzer> (aus /srv/hv/identity/authelia/notification.txt);
+      ihn persönlich weitergeben
   # ADMX-Vorlagen für Windows: Zustimmung zu den Lizenzbedingungen von
   # Microsoft fehlt (Schlüssel nicht gesetzt, Entscheidung Thorsten
   # 2026-11-04); mit false abgelehnt: kein Hinweis
