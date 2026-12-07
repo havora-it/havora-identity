@@ -1,3 +1,15 @@
+havora-identity (0.59.1) unstable; urgency=medium
+
+  * user sheet hängt nicht mehr unter havora-einrichten (#89): Die Frage
+    nach dem Einmal-Link (und die Rückfrage bei --regenerate) kommt nur
+    noch, wenn stdin und stderr am Terminal hängen. havora-einrichten fängt
+    die Ausgabe ab und vererbt das Terminal; die Frage stand unsichtbar in
+    der Pipe, und havora-identity wartete unbegrenzt auf eine Antwort. Ohne
+    sichtbare Frage gibt es wie ohne Terminal nur die Hinweise (havora-proxy
+    download offer, scp). Test stellt den Aufruf mit pty nach.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Tue, 08 Dec 2026 00:02:46 +0100
+
 havora-identity (0.59.0) unstable; urgency=medium
 
   * Tägliches Backup des DC (Entscheidung Thorsten 2026-12-05): neues
