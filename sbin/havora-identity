@@ -436,12 +436,20 @@ def load_users():
         return None
 
 
+def interactive(stdin):
+    """Fragen nur, wenn jemand die Frage sieht und antworten kann: stdin und stderr am Terminal.
+
+    Ruft ein Programm havora-identity mit abgefangener Ausgabe, aber geerbtem Terminal auf (etwa
+    havora-einrichten), stünde die Frage unsichtbar in der Pipe und readline() wartete unbegrenzt (#89)."""
+    return stdin.isatty() and sys.stderr.isatty()
+
+
 def confirm(question, yes=False, stdin=None):
     """Rückfrage auf stderr; ohne Terminal nur mit --yes."""
     stdin = stdin or sys.stdin
     if yes:
         return True
-    if not stdin.isatty():
+    if not interactive(stdin):
         print(f"havora-identity: {question} Ohne Terminal nur mit --yes.", file=sys.stderr)
         return False
     print(f"{question} [ja/N] ", end="", file=sys.stderr, flush=True)
@@ -684,11 +692,12 @@ def scp_hint(path, env=None, run=subprocess.run):
 def deliver(path, offer=None, run=subprocess.run, stdin=None, which=shutil.which, env=None):
     """PDF aus /dev/shm holen lassen: Einmal-Link unter admin.<domain> (havora-proxy >= 0.16.0, havora-proxy
     download offer; zeigt Link, Code, QR-Code und scp-Rückfall). offer None: im Terminal fragen, True: ohne
-    Frage, False: nur Hinweise. Gibt 0 zurück, auch wenn es keinen Link gibt (das PDF liegt ja da)."""
+    Frage, False: nur Hinweise; gefragt wird nur mit stdin und stderr am Terminal. Gibt 0 zurück, auch wenn
+    es keinen Link gibt (das PDF liegt ja da)."""
     stdin = stdin or sys.stdin
     in_shm = os.path.dirname(os.path.abspath(path)) == os.path.abspath(SHM)
     possible = in_shm and which("havora-proxy") is not None
-    if offer is None and possible and stdin.isatty():
+    if offer is None and possible and interactive(stdin):
         print("Ohne SSH herunterladen (Einmal-Link mit Code unter admin.<domain>, nur über WireGuard bzw. "
               "Firmennetz)? [J/n] ", end="", file=sys.stderr, flush=True)
         offer = stdin.readline().strip().lower() in ("", "j", "ja", "y", "yes")

@@ -501,6 +501,7 @@ def test_scp_hint_echter_nutzer_und_adresse():
 
 def test_deliver_fragt_im_terminal_und_bietet_an(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(tool, "SHM", str(tmp_path))
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: True)
     calls = []
 
     def run(argv, **kw):
@@ -544,3 +545,45 @@ def test_deliver_ohne_proxy_oder_ausserhalb_shm(tmp_path, monkeypatch, capsys):
     tool.deliver(str(tmp_path / "shm" / "x.pdf"), True, old, Tty(""), lambda n: "/usr/sbin/" + n, env=env)
     err = capsys.readouterr().err
     assert "havora-proxy >= 0.16.0" in err and "scp root@192.0.2.1:" in err
+
+
+def test_deliver_fragt_nicht_bei_abgefangenem_stderr(tmp_path, monkeypatch, capsys):
+    """#89: stdin am Terminal, stderr abgefangen (havora-einrichten): keine unsichtbare Frage."""
+    monkeypatch.setattr(tool, "SHM", str(tmp_path))
+
+    class Hangs(Tty):
+        def readline(self):
+            raise AssertionError("readline: Frage ist unsichtbar, wartet unbegrenzt")
+    run = lambda argv, **kw: subprocess.CompletedProcess(argv, 0, "", "")  # noqa: E731
+    path = str(tmp_path / "einrichtung.pdf")
+    assert tool.deliver(path, None, run, Hangs(""), lambda n: "/usr/sbin/" + n, env={}) == 0
+    err = capsys.readouterr().err
+    assert "[J/n]" not in err and f"havora-proxy download offer {path}" in err
+    assert tool.confirm("Neuen TOTP-Schlüssel erzeugen?", stdin=Hangs("")) is False
+    assert "nur mit --yes" in capsys.readouterr().err
+
+
+@pytest.mark.skipif(not hasattr(os, "openpty"), reason="ohne pty")
+def test_deliver_haengt_nicht_unter_havora_einrichten(tmp_path):
+    """#89 nachgestellt: Aufruf wie havora-einrichten (capture_output, stdin ist das geerbte Terminal)."""
+    import pty
+    child = tmp_path / "child.py"
+    child.write_text(
+        "import importlib.machinery, importlib.util, sys\n"
+        f"loader = importlib.machinery.SourceFileLoader('hi', {str(ROOT / 'sbin' / 'havora-identity')!r})\n"
+        "spec = importlib.util.spec_from_loader('hi', loader)\n"
+        "m = importlib.util.module_from_spec(spec)\n"
+        "loader.exec_module(m)\n"
+        f"m.SHM = {str(tmp_path)!r}\n"
+        "run = lambda argv, **kw: (_ for _ in ()).throw(AssertionError(argv))\n"
+        f"m.deliver({str(tmp_path / 'x.pdf')!r}, None, run, which=lambda n: '/usr/sbin/' + n,\n"
+        "          env={'SSH_CONNECTION': 'a b 192.0.2.1 22'})\n")
+    leader, follower = pty.openpty()
+    try:
+        result = subprocess.run([sys.executable, str(child)], stdin=follower, capture_output=True, text=True,
+                                start_new_session=True, timeout=30)
+    finally:
+        os.close(leader)
+        os.close(follower)
+    assert result.returncode == 0, result.stderr
+    assert "[J/n]" not in result.stderr and "scp root@192.0.2.1:" in result.stderr
