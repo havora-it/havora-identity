@@ -4,7 +4,7 @@ havora-identity (0.59.2) unstable; urgency=medium
     „Geräte und Zugänge“ (havora-mail ab 0.55.0) statt im Webmailer unter
     Einstellungen → Sicherheit (dort mit havora-mail 0.55.0 aus).
 
- -- Thorsten Spille <thorsten.spille@gmail.com>  Tue, 15 Dec 2026 18:00:00 +0100
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Tue, 15 Dec 2026 00:30:00 +0100
 
 havora-identity (0.59.1) unstable; urgency=medium
 
