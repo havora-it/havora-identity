@@ -84,9 +84,9 @@ TEXTS = {
         "link_vault": "Passwortsafe",
         "link_sso": "Anmeldeseite und Einstellungen",
         "devices_head": "Geräte einrichten",
-        "devices": "Mailprogramme auf Smartphone oder PC (Thunderbird, Outlook, Apple Mail) richten Sie im "
-                   "Webmailer ein: Einstellungen → Sicherheit → App-Passwörter. Eine Anleitung mit QR-Code für "
-                   "Ihre Geräte folgt hier später.",
+        "devices": "Mailprogramme auf Smartphone oder PC (Thunderbird, Outlook, Apple Mail) und die Bulwark-App "
+                   "richten Sie auf der Seite „Geräte und Zugänge“ ein (Kachel auf der Startseite, im Webmailer "
+                   "unter Einstellungen → Geräte und Zugänge).",
         "devices_cert": "Damit Ihre Geräte den internen Adressen vertrauen, richten Sie auf jedem Gerät einmal das "
                         "Zertifikat ein:",
         "devices_cert_link": "Zertifikat einrichten",
@@ -168,9 +168,9 @@ TEXTS = {
         "link_vault": "Password manager",
         "link_sso": "Sign-in page and settings",
         "devices_head": "Set up devices",
-        "devices": "Set up mail apps on your phone or PC (Thunderbird, Outlook, Apple Mail) in webmail: "
-                   "Settings → Security → App passwords. A guide with QR codes for your devices will follow "
-                   "here later.",
+        "devices": "Set up mail apps on your phone or PC (Thunderbird, Outlook, Apple Mail) and the Bulwark app "
+                   "on the page “Devices and access” (tile on the start page, in webmail under Settings → "
+                   "Devices and access).",
         "devices_cert": "So that your devices trust the internal addresses, set up the certificate once on each "
                         "device:",
         "devices_cert_link": "Set up certificate",

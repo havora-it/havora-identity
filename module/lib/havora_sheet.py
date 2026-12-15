@@ -40,7 +40,7 @@ TEXTS = {
                          "Einstellungen → Sicherheit → Passwort ändern. Den Bestätigungscode dafür bekommen Sie "
                          "per Mail.",
         "step_device": "Mailprogramme (Thunderbird, Handy) melden sich nicht mit Ihrem Passwort an, sondern mit "
-                       "einem Geräte-Passwort: im Webmailer unter Einstellungen → Sicherheit → App-Passwörter "
+                       "einem Geräte-Passwort: auf der Seite „Geräte und Zugänge“ (Kachel auf der Startseite) "
                        "für jedes Gerät eines anlegen.",
         "warn": ("Vertraulich behandeln: Dieses Blatt enthält Ihre Zugangsdaten. Nicht fotografieren, nicht "
                  "weitergeben und nach der Einrichtung vernichten (Aktenvernichter).",
@@ -78,8 +78,8 @@ TEXTS = {
                         "app set up by your admin).",
         "step_password": "After the first sign-in, choose your own password: on {sso} under Settings → Security "
                          "→ Change password. The confirmation code comes by email.",
-        "step_device": "Mail apps (Thunderbird, phone) do not use your password but a device password: in webmail "
-                       "under Settings → Security → App passwords, create one for each device.",
+        "step_device": "Mail apps (Thunderbird, phone) do not use your password but a device password: on the page "
+                       "“Devices and access” (tile on the start page), create one for each device.",
         "warn": ("Keep confidential: this sheet contains your credentials. Do not photograph or pass it on, and "
                  "shred it after setup.",
                  "Recommendation: set up your second factor again yourself later (sign-in page settings); then "
