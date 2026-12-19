@@ -1,3 +1,17 @@
+havora-identity (0.60.0) unstable; urgency=medium
+
+  * Authelia: Sperre nach Fehlversuchen je IP statt je Konto
+    (regulation.modes [ip], 5 Fehlversuche in 2 min, 5 min gesperrt;
+    Entscheidung Thorsten 2026-12-19, #95). Mit der Vorgabe user konnte ein
+    Fremder jedes Konto mit 5 falschen Passwörtern aussperren. Eine
+    Ausnahme für interne Netze kennt Authelia 4.39 nicht, sie bleibt offen.
+  * Authelia: Ratenlimits je IP für Büros hinter NAT und die Module des
+    Servers angehoben (TOTP 60/1 min, 300/10 min, 1000/1 h; Code der
+    erhöhten Sitzung 20 je 5 bzw. 10 min, 100/1 h). Dort zählen auch
+    erfolgreiche Anfragen; die OIDC-Endpunkte bleiben bei den Vorgaben.
+
+ -- Thorsten Spille <thorsten@spille-it.de>  Sat, 19 Dec 2026 12:00:00 +0100
+
 havora-identity (0.59.3) unstable; urgency=medium
 
   * Paket: Maintainer-Adresse in debian/control auf die Adresse von Spille

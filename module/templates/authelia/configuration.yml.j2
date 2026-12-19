@@ -32,6 +32,40 @@ server:
     authz:
       forward-auth:
         implementation: ForwardAuth
+    # Ratenlimits je IP (Authelia 4.39, #95). Für TOTP und die erhöhte
+    # Sitzung zählt jede Anfrage, auch eine erfolgreiche; die Vorgaben
+    # passen nicht zu einem Büro hinter NAT. Ratenlimits sperren nicht, sie
+    # verzögern nur (429 mit Retry-After); Fehlversuche begrenzt
+    # regulation. OIDC (Token, Userinfo, Introspection, Revocation) bleibt
+    # bei den Vorgaben: Erfolgreiche Anfragen zählen dort ab 4.39.28 nicht,
+    # die Module des Servers teilen sich die Grenze also nur mit Fehlern
+    rate_limits:
+      # 2FA per TOTP, auch erfolgreich (Vorgabe 30/1 min, 40/2 min,
+      # 50/10 min): morgens melden sich alle Mitarbeiter eines Büros über
+      # eine Adresse an. Falsche Codes sperrt regulation schon nach 5
+      second_factor_totp:
+        buckets:
+          - period: 1m
+            requests: 60
+          - period: 10m
+            requests: 300
+          - period: 1h
+            requests: 1000
+      # Code der erhöhten Sitzung (2FA einrichten, Passwort ändern; Vorgabe
+      # 3 je Laufzeit des Codes bzw. der Erhöhung): Einrichtungstage mit
+      # vielen neuen Nutzern hinter einer Adresse
+      session_elevation_start:
+        buckets:
+          - period: 5m
+            requests: 20
+          - period: 1h
+            requests: 100
+      session_elevation_finish:
+        buckets:
+          - period: 10m
+            requests: 20
+          - period: 1h
+            requests: 100
 
 log:
   level: {{ authelia.log_level }}
@@ -163,9 +197,17 @@ session:
       authelia_url: https://{{ sso }}
 
 regulation:
+  # Sperre nach Fehlversuchen (Passwort und zweiter Faktor) je IP, nicht je
+  # Konto (Entscheidung Thorsten 2026-12-19, #95): Mit der Vorgabe user
+  # könnte ein Fremder jedes Konto mit 5 falschen Passwörtern aussperren.
+  # Kurz, damit ein Büro hinter NAT nach Tippfehlern nicht lange wartet.
+  # Die Adresse ist der erste Eintrag von X-Forwarded-For, den Caddy setzt
+  # (nur Caddy erreicht den Socket). Eine Ausnahme für interne Netze
+  # (WireGuard, access.internal_networks) kennt Authelia 4.39 nicht
+  modes: [ip]
   max_retries: 5
   find_time: 2m
-  ban_time: 10m
+  ban_time: 5m
 
 storage:
   encryption_key: {{ secret('authelia_storage') | tojson }}
