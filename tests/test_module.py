@@ -1221,3 +1221,23 @@ def test_directory_module_contract():
     assert "Exec=python3 /usr/local/sbin/havora-directory apply" in directory
     entry = next(f for f in META["files"] if f["template"] == "directory.json.j2")
     assert entry["reload"] == ["havora-identity-authelia.service"] and entry["restart"] is True
+
+
+def test_regulation_per_ip():
+    """Sperre je IP, kurz (#95): Kein Fremder kann ein Konto aussperren."""
+    c = authelia()
+    assert c["regulation"] == {"modes": ["ip"], "max_retries": 5, "find_time": "2m", "ban_time": "5m"}
+
+
+def test_rate_limits_for_offices_behind_nat():
+    """Ratenlimits je IP höher als die Vorgaben von Authelia 4.39 (#95)."""
+    limits = authelia()["server"]["endpoints"]["rate_limits"]
+    buckets = {name: [(b["period"], b["requests"]) for b in value["buckets"]] for name, value in limits.items()}
+    assert buckets == {
+        "second_factor_totp": [("1m", 60), ("10m", 300), ("1h", 1000)],
+        "session_elevation_start": [("5m", 20), ("1h", 100)],
+        "session_elevation_finish": [("10m", 20), ("1h", 100)],
+    }
+    # Authelia verlangt mindestens 10 s und mindestens eine Anfrage je Bucket
+    for value in limits.values():
+        assert all(b["requests"] > 0 and b["period"][-1] in "mh" for b in value["buckets"])
