@@ -1,0 +1,30 @@
+# Von havora verwaltet (Modul identity) – nicht von Hand ändern.
+# Fehlanmeldungen an Authelia 4.39 (Journal, Kennung authelia, Textformat).
+# Zeilen wie
+#   time="2026-12-18T23:03:01+01:00" level=error msg="Unsuccessful 1FA authentication attempt by user 'anna'" error="…" method=POST path=/api/firstfactor remote_ip=192.0.2.7
+# Faktoren 1FA (Passwort, auch unbekannter Nutzer), TOTP, WebAuthn, Duo.
+# Ersetzt den Hub-Parser LePresidente/authelia-logs: Der kennt WebAuthn
+# nicht (nur 1FA|Duo|TOTP|U2F). remote_ip ist die Adresse aus
+# X-Forwarded-For, die Caddy setzt; sie steht am Zeilenende, Text aus dem
+# Nutzernamen (in msg="…") kann sie deshalb nicht vortäuschen.
+onsuccess: next_stage
+filter: "evt.Parsed.program == 'authelia'"
+name: havora/identity-login-logs
+description: "Fehlanmeldungen an Authelia (havora-identity)"
+nodes:
+  - grok:
+      pattern: '^time="%{TIMESTAMP_ISO8601:authelia_time}" level=%{WORD:authelia_level} msg="Unsuccessful %{WORD:authelia_factor} authentication attempt (?:made )?by user ''%{DATA:authelia_user}''.* remote_ip=%{IP:authelia_ip}$'
+      apply_on: message
+statics:
+  - meta: service
+    value: authelia
+  - meta: log_type
+    value: auth_failed
+  - meta: auth_factor
+    expression: evt.Parsed.authelia_factor
+  - meta: source_ip
+    expression: evt.Parsed.authelia_ip
+  - meta: target_user
+    expression: evt.Parsed.authelia_user
+  - target: evt.StrTime
+    expression: evt.Parsed.authelia_time

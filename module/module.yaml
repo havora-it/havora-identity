@@ -409,8 +409,20 @@ files:
     dest: /etc/apparmor.d/local/usr.sbin.chronyd
     check: [apparmor_parser, --skip-kernel-load, /etc/apparmor.d/usr.sbin.chronyd]
     reload: [apparmor.service]
-  # Anmeldungen an Authelia aus dem Journal (Collection
-  # LePresidente/authelia, crowdsec/hub.txt); nur mit havora-crowdsec
+  # Anmeldungen an Authelia aus dem Journal: eigener Parser und Szenario
+  # (Anmeldesperre, ab 0.61.0); nur mit havora-crowdsec. Neu bzw. geändert:
+  # havora-crowdsec sync entfernt die abgelöste Collection
+  # LePresidente/authelia (crowdsec/hub.txt)
+  - template: crowdsec-login-parser.yaml.j2
+    dest: /etc/crowdsec/parsers/s01-parse/havora-identity-login.yaml
+    when: "config.crowdsec is defined"
+    check: [crowdsec, -c, /etc/crowdsec/config.yaml, -t, -error]
+    reload: [crowdsec.service]
+  - template: crowdsec-login-scenario.yaml.j2
+    dest: /etc/crowdsec/scenarios/havora-identity-login-bf.yaml
+    when: "config.crowdsec is defined"
+    check: [crowdsec, -c, /etc/crowdsec/config.yaml, -t, -error]
+    reload: [havora-crowdsec-sync.service, crowdsec.service]
   # Willkommensseite: eigener Parser und Szenario (Raten von Links)
   - template: crowdsec-invite-parser.yaml.j2
     dest: /etc/crowdsec/parsers/s01-parse/havora-identity-invite.yaml

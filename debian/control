@@ -18,7 +18,7 @@ Depends: acl, apparmor, ca-certificates, openssl, havora-core (>= 0.167.0), havo
 # Forward-Auth von havora-proxy (>= 0.21.0), die zweite Prüfung von
 # havora-admin (>= 0.7.0) und das Webmail-SSO von havora-mail (>= 0.27.0)
 # müssen ihn kennen
-Breaks: havora-admin (<< 0.7.0), havora-files (<< 0.7.0), havora-mail (<< 0.48.0), havora-proxy (<< 0.21.0)
+Breaks: havora-admin (<< 0.7.0), havora-crowdsec (<< 0.7.0), havora-files (<< 0.7.0), havora-mail (<< 0.48.0), havora-proxy (<< 0.21.0)
 Conflicts: ldb-tools, python3-samba, samba, samba-ad-dc, samba-common-bin, winbind
 Description: Havora Workspace – Verzeichnisdienst (Samba AD DC, Authelia, SAMADCON)
  Samba AD DC, Authelia (Anmeldung, 2FA, OIDC, Forward-Auth) und SAMADCON
