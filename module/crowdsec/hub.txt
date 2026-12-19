@@ -1,5 +1,8 @@
 # Hub-Einträge des Moduls (havora-crowdsec sync installiert fehlende):
 # <typ> <name>, typ: collections | parsers | scenarios | postoverflows | contexts
-# Authelia: Parser LePresidente/authelia-logs, Szenarien
-# LePresidente/authelia-bf und LePresidente/authelia-bf_user-enum
-collections LePresidente/authelia
+# remove <typ> <name>: entfernen (havora-crowdsec ≥ 0.7.0)
+# Authelia: eigener Parser havora/identity-login-logs und Szenario
+# havora/identity-login-bf (ab 0.61.0) statt der Collection
+# LePresidente/authelia (Parser ohne WebAuthn, Szenario erst bei 6
+# Fehlversuchen in 20 s, Sperre 4 h)
+remove collections LePresidente/authelia

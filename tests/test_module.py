@@ -803,10 +803,10 @@ def test_check_domain_registered():
 
 
 def test_crowdsec_authelia():
-    """Erfassung von Authelia aus dem Journal für die Hub-Collection LePresidente/authelia."""
+    """Erfassung von Authelia aus dem Journal, eigener Parser und Szenario statt LePresidente/authelia."""
     lines = [line for line in (MODULE / "crowdsec" / "hub.txt").read_text().splitlines()
              if line and not line.startswith("#")]
-    assert lines == ["collections LePresidente/authelia"]
+    assert lines == ["remove collections LePresidente/authelia"]
     entry = next(e for e in META["files"] if e["template"] == "acquis.yaml.j2")
     assert entry["dest"] == "/etc/crowdsec/acquis.d/havora-identity.yaml"
     assert entry["reload"] == ["crowdsec.service"]
@@ -814,10 +814,43 @@ def test_crowdsec_authelia():
     acquis = yaml.safe_load(render("acquis.yaml.j2"))
     assert acquis == {"source": "journalctl", "journalctl_filter": ["CONTAINER_NAME=havora-identity-authelia"],
                       "labels": {"type": "syslog"}}
-    authelia_unit = render("havora-identity-authelia.container", quadlet=True)
-    # Der Parser LePresidente/authelia-logs erwartet das Programm authelia
-    assert setting(authelia_unit, "LogOpt") == "tag=authelia"
-    assert authelia()["log"]["format"] == "text"
+
+
+def test_crowdsec_login():
+    """Anmeldesperre (2026-12-19): Parser und Szenario havora/identity-login-*."""
+    with_cs = dict(CONFIG, crowdsec={})
+    dests = {}
+    for name in ("crowdsec-login-parser.yaml.j2", "crowdsec-login-scenario.yaml.j2"):
+        entry = next(e for e in META["files"] if e["template"] == name)
+        assert condition(entry["when"], with_cs) and not condition(entry["when"], CONFIG)
+        assert entry["check"][0] == "crowdsec" and "crowdsec.service" in entry["reload"]
+        dests[name] = entry
+    # Neues Szenario: sync entfernt die abgelöste Collection
+    assert dests["crowdsec-login-scenario.yaml.j2"]["reload"][0] == "havora-crowdsec-sync.service"
+    assert dests["crowdsec-login-parser.yaml.j2"]["dest"] == "/etc/crowdsec/parsers/s01-parse/havora-identity-login.yaml"
+    parser = yaml.safe_load(render("crowdsec-login-parser.yaml.j2"))
+    assert parser["name"] == "havora/identity-login-logs"
+    assert parser["filter"] == "evt.Parsed.program == 'authelia'"
+    pattern = parser["nodes"][0]["grok"]["pattern"]
+    assert pattern.endswith(" remote_ip=%{IP:authelia_ip}$") and "by user '%{DATA:authelia_user}'" in pattern
+    grok = (pattern.replace("%{TIMESTAMP_ISO8601:authelia_time}", r"[^\"]+").replace("%{WORD:authelia_level}", r"\w+")
+            .replace("%{WORD:authelia_factor}", r"(?P<factor>\w+)").replace("%{DATA:authelia_user}", ".*?")
+            .replace("%{IP:authelia_ip}", r"(?P<ip>[0-9.]+|[0-9a-f:]+)"))
+    real = ('time="2026-12-18T23:03:01+01:00" level=error msg="Unsuccessful 1FA authentication attempt by user '
+            "'chefin'\" error=\"authentication failed. Cause: error occurred performing bind: LDAP Result Code 49 "
+            '\\"Invalid Credentials\\": 80090308: LdapErr: DSID-0C0903A9, comment: AcceptSecurityContext error, '
+            'data 52e, v1db1" method=POST path=/api/firstfactor remote_ip=203.0.113.7')
+    m = re.match(grok, real)
+    assert m and m["factor"] == "1FA" and m["ip"] == "203.0.113.7"
+    # Text im Nutzernamen kann die Adresse nicht vortäuschen
+    forged = real.replace("'chefin'", "'x remote_ip=198.51.100.66'")
+    assert re.match(grok, forged)["ip"] == "203.0.113.7"
+    scenario = yaml.safe_load(render("crowdsec-login-scenario.yaml.j2"))
+    assert scenario["name"] == "havora/identity-login-bf"
+    # Profil havora_login_remediation in havora-crowdsec: havora/*-login-bf
+    assert scenario["name"].startswith("havora/") and scenario["name"].endswith("-login-bf")
+    assert (scenario["type"], scenario["capacity"], scenario["leakspeed"]) == ("leaky", 5, "2m")
+    assert scenario["groupby"] == "evt.Meta.source_ip" and scenario["labels"]["remediation"] is True
 
 
 def test_users_file():
@@ -1224,9 +1257,9 @@ def test_directory_module_contract():
 
 
 def test_regulation_per_ip():
-    """Sperre je IP, kurz (#95): Kein Fremder kann ein Konto aussperren."""
+    """Sperre je IP (#95), nur zweite Ebene hinter CrowdSec (2026-12-19)."""
     c = authelia()
-    assert c["regulation"] == {"modes": ["ip"], "max_retries": 5, "find_time": "2m", "ban_time": "5m"}
+    assert c["regulation"] == {"modes": ["ip"], "max_retries": 20, "find_time": "5m", "ban_time": "5m"}
 
 
 def test_rate_limits_for_offices_behind_nat():

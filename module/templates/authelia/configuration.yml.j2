@@ -42,7 +42,7 @@ server:
     rate_limits:
       # 2FA per TOTP, auch erfolgreich (Vorgabe 30/1 min, 40/2 min,
       # 50/10 min): morgens melden sich alle Mitarbeiter eines Büros über
-      # eine Adresse an. Falsche Codes sperrt regulation schon nach 5
+      # eine Adresse an. Falsche Codes sperrt CrowdSec nach 6 in 2 min
       second_factor_totp:
         buckets:
           - period: 1m
@@ -197,16 +197,19 @@ session:
       authelia_url: https://{{ sso }}
 
 regulation:
-  # Sperre nach Fehlversuchen (Passwort und zweiter Faktor) je IP, nicht je
-  # Konto (Entscheidung Thorsten 2026-12-19, #95): Mit der Vorgabe user
-  # könnte ein Fremder jedes Konto mit 5 falschen Passwörtern aussperren.
-  # Kurz, damit ein Büro hinter NAT nach Tippfehlern nicht lange wartet.
-  # Die Adresse ist der erste Eintrag von X-Forwarded-For, den Caddy setzt
-  # (nur Caddy erreicht den Socket). Eine Ausnahme für interne Netze
-  # (WireGuard, access.internal_networks) kennt Authelia 4.39 nicht
+  # Zweite Ebene der Anmeldesperre (Entscheidung Thorsten 2026-12-19): Die
+  # sichtbare Sperre ist CrowdSec (Szenario havora/identity-login-bf, 6
+  # Fehlversuche in 2 min, 10 min, mit Ausnahme für VPN und interne Netze,
+  # Sperrseite von havora-proxy). Authelia greift erst bei 20 in 5 min, also
+  # wenn CrowdSec ausfällt oder die Adresse ausgenommen ist, und kommt
+  # Gästen mit Tippfehlern nicht in die Quere. Je IP, nicht je Konto (#95):
+  # Mit der Vorgabe user könnte ein Fremder jedes Konto aussperren. Die
+  # Adresse ist der erste Eintrag von X-Forwarded-For, den Caddy setzt
+  # (nur Caddy erreicht den Socket). Eine Ausnahme für interne Netze kennt
+  # Authelia 4.39 nicht
   modes: [ip]
-  max_retries: 5
-  find_time: 2m
+  max_retries: 20
+  find_time: 5m
   ban_time: 5m
 
 storage:

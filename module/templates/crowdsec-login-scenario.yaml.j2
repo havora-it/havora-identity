@@ -1,0 +1,27 @@
+# Von havora verwaltet (Modul identity) – nicht von Hand ändern.
+# Anmeldesperre (Entscheidung Thorsten 2026-12-19): Fehlversuche an Authelia
+# (Passwort und zweiter Faktor) je Adresse. Bis zu 5 Fehlversuche frei, einer
+# verfällt alle 2 Minuten: Der 6. Fehlversuch innerhalb von 2 Minuten
+# sperrt. Die Dauer setzt havora-crowdsec über das Profil für
+# havora/*-login-bf (crowdsec.login_ban_duration, Vorgabe 10 min), nicht die
+# 4 h des Standardprofils. VPN, access.internal_networks und
+# crowdsec.allowlist sperrt CrowdSec nie. Authelia sperrt als zweite Ebene
+# erst nach 20 Fehlversuchen in 5 Minuten (regulation).
+type: leaky
+name: havora/identity-login-bf
+description: "Zu viele Fehlanmeldungen an Authelia von einer Adresse (havora-identity)"
+filter: "evt.Meta.service == 'authelia' && evt.Meta.log_type == 'auth_failed'"
+groupby: evt.Meta.source_ip
+capacity: 5
+leakspeed: 2m
+# Während der Sperre kommen keine Anmeldungen an; danach gleich wieder zählen
+blackhole: 1m
+labels:
+  service: authelia
+  confidence: 3
+  spoofable: 0
+  classification:
+    - attack.T1110
+  label: "Zu viele Fehlanmeldungen (Authelia)"
+  behavior: "http:bruteforce"
+  remediation: true
