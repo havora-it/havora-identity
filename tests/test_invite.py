@@ -6,6 +6,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import sqlite3
 import sys
 import threading
@@ -351,7 +352,10 @@ def test_flow(app, capsys):
     # Seite „Zertifikat einrichten“ (havora-pki) nur, wenn invite.json sie nennt
     assert "Zertifikat einrichten" not in done
     app.cfg["cert_url"] = "https://start.muster.de/zertifikat/"
-    assert '<a href="https://start.muster.de/zertifikat/">Zertifikat einrichten</a>' in app.done_page()
+    assert ('<a href="https://start.muster.de/zertifikat/" target="_blank" rel="noopener noreferrer">'
+            'Zertifikat einrichten<span class="visually-hidden"> (öffnet in neuem Tab)</span></a>') in app.done_page()
+    # Grundregel 2026-12-19/21: jeder Link auf einen anderen Host in neuem Tab mit Hinweis
+    assert_links_new_tab(app.done_page(), "(öffnet in neuem Tab)")
     # Link ein zweites Mal
     status, page, sid2 = app.open_link(token, "192.0.2.7")
     assert status == 404 and sid2 is None and "funktioniert nicht" in page
@@ -758,3 +762,30 @@ def test_server_ends_on_sigterm(tmp_path):
     finally:
         proc.kill()
         proc.wait()
+
+
+def assert_links_new_tab(page, hint):
+    """Absolute Links (andere Hosts) mit target, rel und Hinweis; sonst kein target."""
+    links = re.findall(r"<a\b([^>]*)>(.*?)</a>", page, flags=re.S)
+    assert links
+    for attrs, inner in links:
+        href = re.search(r'href="([^"]*)"', attrs).group(1)
+        if href.startswith(("http://", "https://", "//")):
+            assert 'target="_blank"' in attrs and "noopener" in attrs and hint in inner, href
+        else:
+            assert "target=" not in attrs, href
+
+
+def test_all_pages_links_new_tab(app):
+    """Alle Seiten der Einladung (de, en): Formulare ohne target, externe Links in neuem Tab."""
+    app.cfg["links"] = [{"key": "webmail", "url": "https://webmail.muster.de"},
+                        {"key": "sso", "url": "https://sso.muster.de"}]
+    app.cfg["cert_url"] = "https://ca.muster.de/zertifikat/"
+    session = {"user": "anna", "display_name": "Anna", "mail": "anna@muster.de", "csrf": "c",
+               "totp_secret": "JBSWY3DPEHPK3PXP", "min_length": 12}
+    for locale, hint in (("de_DE", "(öffnet in neuem Tab)"), ("en_GB", "(opens in a new tab)")):
+        app.t = srv.invite_texts.texts(locale)
+        assert_links_new_tab(app.done_page(), hint)
+        # Formulare und Meldungen der Einladung bleiben im Tab
+        for page in (app.password_page(session), app.totp_page(session), app.invalid()):
+            assert "target=" not in page

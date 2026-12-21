@@ -322,16 +322,22 @@ class App:
                 f'<button type="submit">{esc(t["code_submit"])}</button></form>')
         return self.page(t["totp_head"], body, step=3)
 
+    def external(self, url, text):
+        """Link auf einen anderen Host (Anwendungen, Zertifikatsseite): neuer Tab mit Hinweis für
+        Screenreader (Grundregel Thorsten 2026-12-19/21). Formulare der Einladung bleiben im Tab."""
+        return (f'<a href="{esc(url)}" target="_blank" rel="noopener noreferrer">{esc(text)}'
+                f'<span class="visually-hidden"> ({esc(self.t["new_tab"])})</span></a>')
+
     def done_page(self):
         t = self.t
-        links = "".join(f'<li><a href="{esc(link["url"])}">{esc(t["link_" + link["key"]])}</a>'
+        links = "".join(f'<li>{self.external(link["url"], t["link_" + link["key"]])}'
                         f'<span class="small">{esc(urllib.parse.urlsplit(link["url"]).netloc)}</span></li>'
                         for link in self.cfg.get("links", []) if "link_" + link["key"] in t)
         body = (f'<h1>{esc(t["done_title"])}</h1><p>{esc(t["done_text"])}</p>'
                 f'<h2>{esc(t["links_head"])}</h2><ul class="links">{links}</ul>'
                 f'<h2>{esc(t["devices_head"])}</h2><p>{esc(t["devices"])}</p>'
-                + (f'<p>{esc(t["devices_cert"])} <a href="{esc(self.cfg["cert_url"])}">'
-                   f'{esc(t["devices_cert_link"])}</a></p>' if self.cfg.get("cert_url") else "")
+                + (f'<p>{esc(t["devices_cert"])} {self.external(self.cfg["cert_url"], t["devices_cert_link"])}</p>'
+                   if self.cfg.get("cert_url") else "")
                 + f'<p class="small">{esc(t["link_used"])}</p>')
         return self.page(t["done_title"], body, step=4)
 
