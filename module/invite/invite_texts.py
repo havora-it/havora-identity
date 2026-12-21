@@ -91,6 +91,7 @@ TEXTS = {
                         "Zertifikat ein:",
         "devices_cert_link": "Zertifikat einrichten",
         "link_used": "Dieser Einladungslink ist jetzt verbraucht. Sie können diese Seite schließen.",
+        "new_tab": "öffnet in neuem Tab",
         "footer": "{customer} · Havora Workspace",
     },
     "en": {
@@ -175,6 +176,7 @@ TEXTS = {
                         "device:",
         "devices_cert_link": "Set up certificate",
         "link_used": "This invitation link has now been used. You can close this page.",
+        "new_tab": "opens in a new tab",
         "footer": "{customer} · Havora Workspace",
     },
 }

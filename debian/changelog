@@ -1,3 +1,16 @@
+havora-identity (0.61.1) unstable; urgency=medium
+
+  * Einladung, Fertig-Seite: Links zu den Anwendungen, zur Anmeldeseite und
+    zu „Zertifikat einrichten“ führen auf andere Hosts und öffnen nach der
+    Grundregel von Thorsten (2026-12-19, fürs Produkt 2026-12-21) in einem
+    neuen Tab: target="_blank", rel="noopener noreferrer" und Hinweis
+    „(öffnet in neuem Tab)“ bzw. „(opens in a new tab)“ für Screenreader.
+    Die Formulare (Passwort, zweiter Faktor) bleiben im Tab.
+  * Tests: Alle Seiten der Einladung (de, en) werden auf externe Links ohne
+    neuen Tab und interne mit target geprüft.
+
+ -- Thorsten Spille <thorsten@spille-it.de>  Mon, 21 Dec 2026 11:00:00 +0100
+
 havora-identity (0.61.0) unstable; urgency=medium
 
   * Anmeldesperre über CrowdSec (Entscheidung Thorsten 2026-12-19): eigener
