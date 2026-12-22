@@ -184,7 +184,10 @@ notices:
 # startet der Hook den Container havora-identity-directory (legt OU=Havora
 # an) und meldet den Baum in /var/lib/havora-identity/directory.json; core
 # schreibt dann im selben apply die Dateien mit den neuen DNs, und der Lauf
-# vor Authelia zieht Havoras Objekte um (havora-core >= 0.165.0)
+# vor Authelia zieht Havoras Objekte um (havora-core >= 0.165.0). Ohne
+# Vermerk directory-refresh.json (vor 0.62.0) einmal nach dem Update: zieht
+# die Gruppen von Havora aus CN=Users um und startet die Abgleiche der
+# Module neu (Ticket identity#100)
 hooks:
   rotate: bin/hooks
   release: bin/hooks
@@ -194,7 +197,7 @@ hooks:
   offboard: bin/offboard
   apply:
     run: scripts/apply-hook
-    when: "not exists(home ~ '/lib/havora-admx.json') or directory_layout != 'havora'"
+    when: "not exists(home ~ '/lib/havora-admx.json') or directory_layout != 'havora' or not exists('/var/lib/havora-identity/directory-refresh.json')"
 offboard:
   phases: [lock, delete, undo]
   data: "AD-Konto, Gruppen, Authelia (Tokens, TOTP, WebAuthn)"

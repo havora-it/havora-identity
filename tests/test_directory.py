@@ -387,9 +387,9 @@ def test_groups_created_in_rendered_ou(tmp_path):
     assert ad.exists(f"CN=havora-chat-bots,OU=Groups,OU=System,OU=Havora,{BASE}")
     assert ("new_group", "havora-books-owners", "OU=Groups,OU=Havora") in ad.calls
     assert any(m.startswith("Gruppe havora-books-owners angelegt") for m in messages)
-    # Alter Baum: Standardort CN=Users
+    # Alter Baum ohne OU=Havora (core < 0.165.0, kein Baum): Standardort CN=Users
     ad = FakeAD()
-    run("groups", config(), ad, tmp_path)
+    run("groups", config(tree=[]), ad, tmp_path)
     assert ad.exists(f"CN=havora-books-owners,CN=Users,{BASE}")
 
 
@@ -452,6 +452,146 @@ def test_result_for_core_and_status(tmp_path):
     assert state["customer_objects"] == {"user": 2, "group": 1, "computer": 0}
 
 
+# --- Ticket identity#100: Gruppen in CN=Users ------------------------------------
+
+def test_fresh_install_groups_in_tree_before_core_renders_it(tmp_path):
+    """Erster apply: core rendert noch den alten Baum (layout legacy), der Baum steht aber nach tree:
+    Gruppen entstehen gleich in OU=Havora, nicht in CN=Users."""
+    ad = FakeAD()
+    ad.user("anna")
+    messages, problems = run("apply", config(), ad, tmp_path)
+    assert problems == []
+    assert ad.exists(f"CN=havora-books-owners,OU=Groups,OU=Havora,{BASE}")
+    assert ad.exists(f"CN=havora-chat-users,OU=Groups,OU=Havora,{BASE}")
+    assert ad.exists(f"CN=havora-chat-bots,OU=Groups,OU=System,OU=Havora,{BASE}")
+    assert not [e for e in ad.search("(objectClass=group)", [], base=f"CN=Users,{BASE}", scope="one")]
+    state = result(tmp_path)
+    assert state["havora_groups_in_cn_users"] == [] and state["missing_groups"] == []
+    assert state["customer_objects"] == {"user": 1, "group": 0, "computer": 0}
+
+
+def beta():
+    """Beta-Server (identity 0.60/0.61): Baum steht, core rendert ihn, die Gruppen der Module entstanden
+    aber beim ersten apply in CN=Users (mit Kennzeichen), dazu eine Gruppe des Kunden."""
+    ad = FakeAD()
+    for node in tree():
+        ad.put(node["dn"], ["top", "organizationalUnit"], admindescription=node["marker"])
+    users = f"CN=Users,{BASE}"
+    ad.user("anna")
+    ad.group("havora-service-accounts", member=[f"CN=havora-authelia,{users}"])
+    ad.group("havora-books-owners", admindescription="havora:books", member=[f"CN=anna,{users}"])
+    ad.group("havora-chat-users", admindescription="havora:chat")
+    ad.group("havora-chat-bots", admindescription="havora:chat")
+    # Gleicher Name wie eine Modulgruppe, aber vom Kunden (ohne Kennzeichen): bleibt
+    ad.group("Buchhaltung", description="eigene")
+    return ad
+
+
+def test_beta_groups_move_into_tree(tmp_path):
+    ad = beta()
+    ad.group("havora-sign-users", admindescription="eigene Notiz")
+    cfg = config("havora", groups=GROUPS + [dict(GROUPS[1], name="havora-sign-users", module="sign",
+                                                  marker="havora:sign")])
+    # Vor dem Umzug: Status meldet die Gruppen
+    run("members", cfg, ad, tmp_path)
+    assert result(tmp_path)["havora_groups_in_cn_users"] == ["havora-books-owners", "havora-chat-bots",
+                                                            "havora-chat-users", "havora-service-accounts"]
+    messages, problems = run("apply", cfg, ad, tmp_path, now=2000)
+    assert problems == []
+    groups, system = f"OU=Groups,OU=Havora,{BASE}", f"OU=Groups,OU=System,OU=Havora,{BASE}"
+    assert ad.exists(f"CN=havora-books-owners,{groups}") and ad.exists(f"CN=havora-chat-users,{groups}")
+    assert ad.exists(f"CN=havora-chat-bots,{system}") and ad.exists(f"CN=havora-service-accounts,{system}")
+    # Mitglieder bleiben
+    assert ad.objects[f"CN=havora-books-owners,{groups}".lower()]["member"] == [f"CN=anna,CN=Users,{BASE}"]
+    # Kunde bzw. fremdes Kennzeichen: bleibt (directory migrate)
+    assert ad.exists(f"CN=Buchhaltung,CN=Users,{BASE}") and ad.exists(f"CN=havora-sign-users,CN=Users,{BASE}")
+    assert f"Gruppe havora-books-owners nach CN=havora-books-owners,{groups} verschoben" in messages
+    state = result(tmp_path)
+    assert state["havora_groups_in_cn_users"] == [] and state["groups_moved_at"] == 2000
+    assert state["service_group_dn"] == f"CN=havora-service-accounts,{system}"
+    assert state["customer_objects"]["group"] == 2
+    moves = json.loads((tmp_path / directory.MOVES).read_text())
+    assert moves == {"time": 2000, "groups": ["havora-service-accounts", "havora-books-owners", "havora-chat-users",
+                                              "havora-chat-bots"]}
+    # idempotent, Zeit der letzten Bewegung bleibt
+    ad.calls.clear()
+    assert run("apply", cfg, ad, tmp_path, now=3000) == ([], [])
+    assert result(tmp_path)["groups_moved_at"] == 2000
+
+
+def test_beta_groups_wait_for_rendered_tree(tmp_path):
+    """Rendert core noch den alten Baum, bleiben bestehende Gruppen (die Module hätten sonst falsche DNs)."""
+    ad = beta()
+    run("apply", config(), ad, tmp_path)
+    assert ad.exists(f"CN=havora-books-owners,CN=Users,{BASE}")
+    assert ad.exists(f"CN=havora-service-accounts,CN=Users,{BASE}")
+    assert "groups_moved_at" in result(tmp_path) and result(tmp_path)["groups_moved_at"] == 0
+
+
+def test_group_move_conflict_is_problem(tmp_path):
+    ad = beta()
+    ad.put(f"CN=havora-chat-users,OU=Groups,OU=Havora,{BASE}", ["top", "group"], samaccountname="anders")
+    messages, problems = run("tree", config("havora"), ad, tmp_path)
+    assert any(p.startswith("Gruppe havora-chat-users bleibt in CN=Users") and "Namenskonflikt" in p
+               for p in problems)
+    assert ad.exists(f"CN=havora-books-owners,OU=Groups,OU=Havora,{BASE}")
+    # Die Gruppe der Dienstkonten muss umziehen: sonst scheitert der Lauf
+    ad = beta()
+    ad.put(f"CN=havora-service-accounts,OU=Groups,OU=System,OU=Havora,{BASE}", ["top", "group"],
+           samaccountname="x")
+    with pytest.raises(RuntimeError):
+        run("tree", config("havora"), ad, tmp_path)
+
+
+def test_sync_refreshes_module_units_after_move(tmp_path):
+    source, state = tmp_path / "src.json", tmp_path / "var" / "directory.json"
+    refreshed = tmp_path / "var" / "directory-refresh.json"
+    calls = []
+
+    def runner(args, **kw):
+        calls.append(args)
+        loaded = "not-found" if args[-1] == "havora-dms-sync.service" else "loaded"
+        return subprocess.CompletedProcess(args, 0, loaded + "\n" if "show" in args else "", "")
+    units = lambda: ["havora-archive-setup.service", "havora-dms-sync.service"]  # noqa: E731
+    # Kein Umzug: nur der Vermerk (der Hook von apply läuft danach nicht mehr)
+    source.write_text(json.dumps({"time": 1, "layout": "havora", "groups": [], "groups_moved_at": 0}))
+    assert directory.sync(runner, str(source), state, refreshed, units) == 0
+    assert json.loads(refreshed.read_text()) == {"moved_at": 0}
+    assert not [c for c in calls if "restart" in c]
+    # Umzug: Abgleiche neu starten, ohne zu warten, nur geladene Units
+    source.write_text(json.dumps({"time": 2, "layout": "havora", "groups": [], "groups_moved_at": 2000}))
+    calls.clear()
+    assert directory.sync(runner, str(source), state, refreshed, units) == 0
+    assert ["systemctl", "restart", "--no-block", "havora-archive-setup.service"] in calls
+    assert not [c for c in calls if "restart" in c and "havora-dms-sync.service" in c]
+    assert json.loads(refreshed.read_text()) == {"moved_at": 2000}
+    # Einmal je Umzug
+    calls.clear()
+    assert directory.sync(runner, str(source), state, refreshed, units) == 0
+    assert not [c for c in calls if "restart" in c]
+
+
+def test_refresh_units_from_home_config(tmp_path, monkeypatch):
+    core = Path(__import__("os").environ.get("HAVORA_CORE_LIB", "/usr/share/havora-core"))
+    if not (core / "havora" / "safefs.py").exists():
+        pytest.skip("havora.safefs (HAVORA_CORE_LIB) fehlt")
+    path = tmp_path / "directory.json"
+    path.write_text(json.dumps({"refresh": [{"unit": "havora-identity-directory.service"},
+                                            {"unit": "havora-archive-setup.service"}, {"x": 1}]}))
+    assert directory.refresh_units(str(path)) == ["havora-archive-setup.service"]
+    assert directory.refresh_units(str(tmp_path / "fehlt.json")) == []
+
+
+def test_status_warns_havora_groups_in_cn_users(tmp_path):
+    ok = {"time": 9_000, "layout": "havora", "rendered": "havora", "migrated": True, "groups": [{"name": "a"}],
+          "missing_groups": [], "problems": [], "havora_groups_in_cn_users": ["havora-chat-users"]}
+    line = status(tmp_path, ok)
+    assert line.startswith("1 ") and "Gruppen von Havora noch in CN=Users: havora-chat-users" in line
+    # Solange core noch den alten Baum rendert: erwartet, kein WARN
+    assert status(tmp_path, dict(ok, rendered="legacy")).startswith("0 ")
+    assert status(tmp_path, dict(ok, havora_groups_in_cn_users=[])).startswith("0 ")
+
+
 # --- Host: sync und status -------------------------------------------------------
 
 def test_sync_copies_result(tmp_path):
@@ -462,7 +602,7 @@ def test_sync_copies_result(tmp_path):
     def runner(args, **kw):
         calls.append(args)
         return subprocess.CompletedProcess(args, 0, "", "")
-    assert directory.sync(runner, str(source), state) == 0
+    assert directory.sync(runner, str(source), state, tmp_path / "var" / "refresh.json", lambda: []) == 0
     assert calls == [["systemctl", "--user", "-M", "hv-identity@", "start", "havora-identity-directory.service"]]
     assert json.loads(state.read_text())["layout"] == "havora"
     assert oct(state.stat().st_mode & 0o777) == "0o600"

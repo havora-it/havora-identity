@@ -56,6 +56,9 @@ class FakeAD:
         self.calls.append(("member", group, name))
         self.groups[group.lower()].add(name)
 
+    def marked_ou(self, marker):
+        return None
+
 
 def anna(**kw):
     return dict({"username": "anna", "given_name": "Anna", "surname": "Muster", "display_name": "Anna Muster",
@@ -393,3 +396,20 @@ def test_users_and_groups_in_rendered_ous():
     ad.ou_exists = lambda ou: True
     assert users.target_ous(ad, data)[1] == "OU=Groups,OU=Havora"
     assert users.target_ous(ad, {}) == (None, None)
+
+
+def test_fresh_install_uses_tree_before_core_renders_it():
+    """Ticket identity#100: Erster apply einer frischen Installation, core rendert noch CN=Users, der Baum
+    OU=Havora steht aber schon (scripts/directory tree): Nutzer und Gruppen gleich dorthin."""
+    ad = FakeAD()
+    ad.ou_exists = lambda ou: True
+    marked = {"havora:users": "OU=Users,OU=Havora", "havora:groups": "OU=Groups,OU=Havora"}
+    ad.marked_ou = marked.get
+    data = {"userou": "CN=Users,DC=ad,DC=muster,DC=de", "groupou": "CN=Users,DC=ad,DC=muster,DC=de"}
+    assert users.target_ous(ad, data) == ("OU=Users,OU=Havora", "OU=Groups,OU=Havora")
+    # Vom Kunden umbenannte OU: über das Kennzeichen
+    marked["havora:users"] = "OU=Mitarbeiter,OU=Havora"
+    assert users.target_ous(ad, data)[0] == "OU=Mitarbeiter,OU=Havora"
+    # Ohne Baum: gerenderte OU
+    ad.marked_ou = lambda marker: None
+    assert users.target_ous(ad, data) == ("CN=Users", "CN=Users")

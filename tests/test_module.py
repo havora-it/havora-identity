@@ -1243,6 +1243,8 @@ def test_directory_module_contract():
     hook = META["hooks"]["apply"]
     assert hook["run"] == "scripts/apply-hook"
     assert "directory_layout != 'havora'" in hook["when"]
+    # Ticket identity#100: einmal nach dem Update (Gruppen aus CN=Users umziehen, Abgleiche neu)
+    assert "not exists('/var/lib/havora-identity/directory-refresh.json')" in hook["when"]
     assert {"run": "scripts/directory-status"} in META["status_checks"]
     assert "havora-identity-directory.timer" in META["enable"]
     assert {"file": "havora-identity-directory.container"} in META["quadlets"]
