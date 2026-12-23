@@ -19,9 +19,10 @@ havora-identity (0.62.1) unstable; urgency=medium
     versucht es wieder (Exit 1).
   * Neuer Dienst Identity_Zweitfaktor in havora status
     (scripts/mfa-guard-status): Ausgang der Läufe (ExecStopPost
-    „mfa-guard record“), WARN, solange sie scheitern, nach einer Stunde ohne Erfolg CRIT, WARN auch, wenn der
-    letzte Lauf älter als 30 min ist. So bleibt ein dauerhaft scheiternder
-    Wächter sichtbar, obwohl die Unit nicht mehr auf failed geht.
+    „mfa-guard record“), WARN, solange sie scheitern, nach einer Stunde
+    ohne Erfolg CRIT, WARN auch, wenn der letzte Lauf älter als 30 min
+    ist. So bleibt ein dauerhaft scheiternder Wächter sichtbar, obwohl die
+    Unit nicht mehr auf failed geht.
   * mfa-guard vor der Provisionierung des DC (keine sam.ldb): Meldung,
     Exit 0.
   * directory sync vor der Provisionierung: Meldung „DC noch nicht
