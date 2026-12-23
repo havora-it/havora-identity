@@ -175,6 +175,15 @@ notices:
       (https://www.microsoft.com/download/details.aspx?id=108847). Erst dann
       kommen auch die Vorlagen für Firefox, Thunderbird und Brave dazu. Mit
       false verschwindet dieser Hinweis
+# Stufe für Neustarts (ADR 0058, havora-core >= 0.185.0): wann außerhalb des
+# Wartungsfensters neu gestartet werden darf.
+# Samba AD DC trennt Domänenclients und offene Dateien auf sysvol (window);
+# Authelia: session (notice, wenn die Sitzungen in Valkey liegen, zu prüfen).
+# Übrige Units vorerst window, bis gemessen
+restart:
+  default: window
+  units:
+    havora-identity-authelia: {class: session}
 # Erste Prüfung der ADMX-Vorlagen gleich nach dem ersten apply anstoßen
 # (Dienst im Hintergrund), damit Identity_ADMX nicht bis zum Timer UNKNOWN
 # bleibt; danach Timer und Pfad-Unit (havora-core >= 0.44.0)
