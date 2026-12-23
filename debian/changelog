@@ -1,3 +1,10 @@
+havora-identity (0.63.0) unstable; urgency=medium
+
+  * Stufen (ADR 0058): Samba und übrige Units window, Authelia session.
+  * Braucht havora-core >= 0.185.0 (restart im Modulvertrag).
+
+ -- Thorsten Spille <thorsten@spille-it.de>  Wed, 23 Dec 2026 14:00:00 +0100
+
 havora-identity (0.62.0) unstable; urgency=medium
 
   * Verzeichnis (Ticket identity#100): Auf frischen Installationen lagen die
