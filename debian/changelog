@@ -30,6 +30,16 @@ havora-identity (0.62.1) unstable; urgency=medium
     Provisioniert, aber noch ohne Ergebnis: Warnung, Exit 1 ohne
     Traceback. havora-identity-directory.service wiederholt gescheiterte
     Läufe mit wachsendem Abstand (30 s bis 15 min) ohne Startlimit.
+  * reserved scan vor der Provisionierung: Meldung, Exit 0; ein Fehler
+    (Samba startet noch) als FEHLER-Zeile mit Exit 1 statt Traceback.
+    havora-identity-reserved.service wiederholt gescheiterte Läufe mit
+    wachsendem Abstand (30 s bis 15 min) ohne Startlimit (E2E id102: stand
+    nach dem ersten apply auf failed).
+  * postinst lädt die Units neu (daemon-reload): Nach einem Update galt
+    bis zum nächsten Neustart bzw. daemon-reload noch die alte Unit (E2E
+    id102: Restart=no nach Update und apply), weil havora apply nur selbst
+    geschriebene Unit-Dateien neu einliest. daemon-reload stoppt keinen
+    Dienst.
 
  -- Thorsten Spille <thorsten@spille-it.de>  Wed, 23 Dec 2026 10:39:38 +0100
 

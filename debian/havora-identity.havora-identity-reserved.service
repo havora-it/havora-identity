@@ -2,6 +2,7 @@
 Description=Havora Workspace: AD-Objekte mit reservierten Namen (havora-*) finden
 After=havora-unlock.service
 ConditionPathIsMountPoint=/srv/hv/identity
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
@@ -10,3 +11,11 @@ ExecStart=/usr/bin/python3 /usr/share/havora/modules/identity/scripts/reserved s
 StateDirectory=havora-identity
 StateDirectoryMode=0700
 TimeoutStartSec=300
+# Gescheiterter Lauf (Samba startet gerade, Ticket identity#102): Wiederholung
+# mit wachsendem Abstand, 30 s bis 15 min (Takt des Timers), ohne Startlimit;
+# die Unit steht nie auf failed. Einen dauerhaft fehlenden Lauf meldet havora
+# status (Identity_Reservierte_Namen, letzte Prüfung zu alt).
+Restart=on-failure
+RestartSec=30s
+RestartSteps=6
+RestartMaxDelaySec=15min
