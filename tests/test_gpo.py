@@ -1086,8 +1086,10 @@ def test_admx_erste_pruefung_per_apply(tmp_path):
     # Bedingung zeigt auf die Ergebnisdatei von scripts/admx
     assert f"'{str(admx.STATE).removeprefix('/srv/hv/identity')}'" in hook["when"]
     e = jinja2.Environment(undefined=jinja2.StrictUndefined)
-    # Baum OU=Havora gemeldet: nur noch die ADMX-Bedingung zählt
-    e.globals.update(home=str(tmp_path), exists=lambda p: Path(p).exists(), directory_layout="havora")
+    # Baum OU=Havora gemeldet, Gruppen umgezogen (Vermerk von directory sync): nur noch die ADMX-Bedingung zählt
+    refreshed = "/var/lib/havora-identity/directory-refresh.json"
+    e.globals.update(home=str(tmp_path), exists=lambda p: p == refreshed or Path(p).exists(),
+                     directory_layout="havora")
     when = e.compile_expression(hook["when"])
     assert when()
     (tmp_path / "lib").mkdir()

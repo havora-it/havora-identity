@@ -23,6 +23,14 @@ tree (im Container havora-identity-samba-accounts zuerst, vor Authelia):
   nach System/Groups. Die leere OU Havora-System wird gelöscht. Scheitert
   der Umzug, scheitert der Lauf: Authelia bände sonst mit einem DN, den es
   nicht gibt.
+- Ebenso die Gruppen der Module, die dieses Skript selbst angelegt hat
+  (adminDescription = Kennzeichen havora:<modul>), aus CN=Users nach
+  Groups (Ticket identity#100: Bis 0.61 entstanden sie beim ersten apply
+  dort). Gruppen des Kunden bzw. ohne Kennzeichen bleiben (directory
+  migrate, ADR 0052 Frage 8). Ein Fehler hier (Namenskonflikt) ist ein
+  Problem, kein Abbruch. Die Zeit der letzten Bewegung steht in
+  havora-directory-moves.json und im Ergebnis (groups_moved_at); sync
+  startet dann die Abgleiche der Module neu (directory.refresh).
 - Standardcontainer umleiten (wellKnownObjects, wie redirusr/redircmp):
   Nutzer nach OU=Users,OU=Havora, Computer nach OU=Computers,OU=Havora.
   Nur im Modus dc (eigene Domäne) und mit identity.directory.redirect_defaults
@@ -31,7 +39,10 @@ tree (im Container havora-identity-samba-accounts zuerst, vor Authelia):
 
 groups (nach Dienstkonten und Platzhaltern, vor den Nutzern): fehlende
 Gruppen anlegen, in der OU ihrer Rolle (kind access: Groups, technical:
-System/Groups) mit Beschreibung und Kennzeichen havora:<modul>. Bestehende
+System/Groups) mit Beschreibung und Kennzeichen havora:<modul>. Steht der
+Baum OU=Havora, dort, auch wenn havora-core noch den alten Baum rendert
+(frische Installation, erster Durchgang): Die Module suchen ihre Gruppen
+über den Namen bzw. zur Laufzeit, nicht über den gerenderten DN. Bestehende
 Gruppen bleiben, wo sie sind, und unverändert (gesucht per sAMAccountName).
 Gelöscht wird nie.
 
@@ -51,6 +62,11 @@ havora-identity-directory, Timer und Hook von apply).
 sync (Host, root; Timer havora-identity-directory und hooks.apply): startet
 den Container havora-identity-directory und kopiert dessen Ergebnis (aus dem
 Home von hv-identity, per havora.safefs) nach /var/lib/havora-identity.
+Hat der Container (bzw. der Lauf vor Authelia) seit dem letzten sync
+Gruppen verschoben (groups_moved_at), startet sync die Abgleiche der Module
+(directory.json: refresh) ohne zu warten neu; Vermerk in
+/var/lib/havora-identity/directory-refresh.json (fehlt er, läuft der Hook
+von apply einmal, damit ein Update den Umzug gleich anstößt).
 
 status (havora status, module.yaml: status_checks über directory-status):
 eine Zeile im Format von Checkmk, Dienst Identity_Verzeichnis.
@@ -90,10 +106,16 @@ RESERVED = "/etc/havora/reserved.json"
 PRIVATE = Path(os.environ.get("HAVORA_DIRECTORY_PRIVATE", "/var/lib/samba/private"))
 RESULT = "havora-directory.json"
 MEMBERS = "havora-directory-members.json"
+# Letzte Bewegung von Gruppen in den Baum (time, groups)
+MOVES = "havora-directory-moves.json"
 LOCK = "havora-directory.lock"
 # Host: Ergebnis im Home von hv-identity bzw. Kopie für havora-core
 SOURCE = os.environ.get("HAVORA_DIRECTORY_SOURCE", "/srv/hv/identity/lib/private/" + RESULT)
 STATE = Path(os.environ.get("HAVORA_DIRECTORY_STATE", "/var/lib/havora-identity/directory.json"))
+# Vermerk von sync: bis zu welcher Bewegung die Abgleiche neu liefen
+REFRESHED = STATE.with_name("directory-refresh.json")
+# directory.json im Home von hv-identity (Liste refresh für sync)
+HOME_CONFIG = os.environ.get("HAVORA_DIRECTORY_HOME_CONFIG", "/srv/hv/identity/directory.json")
 USER = "hv-identity"
 UNIT = "havora-identity-directory.service"
 MAX_AGE = 2 * 3600
@@ -358,7 +380,7 @@ def placeholder_names(reserved):
     return {a["name"].lower() for a in reserved.get("accounts", []) if a.get("kind") != "ad"}
 
 
-def migrate(cfg, ad, ous, reserved, messages, problems):
+def migrate(cfg, ad, ous, reserved, messages, problems, moved=None):
     """Havoras eigene Objekte aus dem alten Baum in OU=Havora umziehen (idempotent)."""
     domain = cfg["base_dn"]
     legacy, old_servers = f"{LEGACY_OU},{domain}", f"{LEGACY_SERVERS},{domain}"
@@ -404,15 +426,61 @@ def migrate(cfg, ad, ous, reserved, messages, problems):
         else:
             ad.delete(legacy)
             messages.append(f"leere OU {legacy} gelöscht")
-    # Technische Gruppen aus dem Standardort CN=Users (vom Kunden verschobene bleiben)
-    technical = [cfg.get("service_group", "havora-service-accounts")]
-    technical += [g["name"] for g in cfg.get("groups", []) if g.get("kind") == "technical"]
-    users_container = f"CN=Users,{domain}"
-    for name in dict.fromkeys(technical):
-        found = ad.search(f"(&(objectClass=group)(sAMAccountName={escape(name)}))", ["1.1"], base=users_container,
-                          scope="one")
-        if found:
-            messages.append(f"Gruppe {name} nach {ad.move(found[0]['dn'], ous['system_groups'])} verschoben")
+    move_own_groups(cfg, ad, ous, messages, problems, moved)
+
+
+def own_groups(cfg, ad):
+    """Gruppen von Havora im Standardort CN=Users: [(Eintrag, Rolle)].
+
+    havora-service-accounts und technische Gruppen (kind technical) immer,
+    Zugangsgruppen nur mit dem Kennzeichen, mit dem dieses Skript sie angelegt
+    hat (adminDescription = marker). Vom Kunden verschobene bzw. eigene ohne
+    Kennzeichen fehlen hier.
+    """
+    service = cfg.get("service_group", "havora-service-accounts")
+    wanted = {service.lower(): ("system_groups", None)}
+    for group in cfg.get("groups", []):
+        role = "system_groups" if group.get("kind") == "technical" else group.get("role", "groups")
+        marker = None if group.get("kind") == "technical" else group.get("marker", "").lower()
+        wanted.setdefault(group["name"].lower(), (role, marker))
+    found = []
+    for entry in ad.search("(objectClass=group)", ["sAMAccountName", "adminDescription"],
+                           base=f"CN=Users,{cfg['base_dn']}", scope="one"):
+        name = (first(entry, "samaccountname") or "").lower()
+        if name not in wanted:
+            continue
+        role, marker = wanted[name]
+        if marker is not None and (first(entry, "admindescription") or "").lower() != marker:
+            continue
+        found.append((entry, role))
+    return found
+
+
+def move_own_groups(cfg, ad, ous, messages, problems, moved=None):
+    """Gruppen von Havora aus CN=Users in die OU ihrer Rolle (idempotent).
+
+    Scheitert havora-service-accounts, scheitert der Lauf (Authelia filtert
+    mit dem neuen DN); andere Gruppen: Problem, der nächste Lauf versucht es
+    wieder.
+    """
+    service = cfg.get("service_group", "havora-service-accounts").lower()
+    for entry, role in own_groups(cfg, ad):
+        name = first(entry, "samaccountname")
+        target = ous.get(role)
+        try:
+            if target is None:
+                raise RuntimeError(f"OU für {role} fehlt")
+            new_dn = f"{split_dn(entry['dn'])[0]},{target}"
+            if ad.exists(new_dn):
+                raise RuntimeError(f"{new_dn} gibt es schon (Namenskonflikt, von Hand lösen)")
+            messages.append(f"Gruppe {name} nach {ad.move(entry['dn'], target)} verschoben")
+        except Exception as e:  # ldb.LdbError, RuntimeError
+            if name.lower() == service:
+                raise
+            problems.append(f"Gruppe {name} bleibt in CN=Users: {str(e)[:200]}")
+            continue
+        if moved is not None:
+            moved.append(name)
 
 
 def redirect(cfg, ad, ous, messages, problems):
@@ -446,14 +514,18 @@ def redirect(cfg, ad, ous, messages, problems):
     return redirected
 
 
-def tree(cfg, ad, reserved, messages, problems):
+def complete(ous):
+    """Steht der Baum OU=Havora (alle Rollen aus REQUIRED)?"""
+    return all(role in ous for role in REQUIRED)
+
+
+def tree(cfg, ad, reserved, messages, problems, moved=None):
     ous = ensure_tree(cfg, ad, messages)
-    complete = all(role in ous for role in REQUIRED)
     if cfg.get("layout") == "havora":
-        if not complete:
+        if not complete(ous):
             raise RuntimeError("Baum OU=Havora unvollständig, Umzug nicht möglich: fehlt "
                                + ", ".join(r for r in REQUIRED if r not in ous))
-        migrate(cfg, ad, ous, reserved, messages, problems)
+        migrate(cfg, ad, ous, reserved, messages, problems, moved)
         redirect(cfg, ad, ous, messages, problems)
     return ous
 
@@ -467,8 +539,9 @@ def group_entry(ad, name):
 
 
 def target_ous(cfg, ous):
-    """OUs, in denen neue Objekte entstehen: Baum OU=Havora, solange core noch alt rendert der alte Baum."""
-    return ous if cfg.get("layout") == "havora" else cfg.get("ous", {})
+    """OUs, in denen neue Gruppen entstehen: der Baum OU=Havora, sobald er steht (auch wenn core noch alt
+    rendert, Ticket identity#100); sonst der gerenderte (alte) Baum."""
+    return ous if cfg.get("layout") == "havora" or complete(ous) else cfg.get("ous", {})
 
 
 def ensure_groups(cfg, ad, ous, messages, problems):
@@ -532,7 +605,7 @@ def initial_members(cfg, ad, known, messages):
             done.append(key)
 
 
-def result(cfg, ad, ous, redirected, problems, now):
+def result(cfg, ad, ous, redirected, problems, now, moved_at=0):
     domain = cfg["base_dn"]
     groups, missing = [], []
     for group in cfg.get("groups", []):
@@ -546,15 +619,22 @@ def result(cfg, ad, ous, redirected, problems, now):
     in_users = ad.search(f"(&(sAMAccountType={NORMAL_ACCOUNT})(!(isCriticalSystemObject=TRUE))"
                          "(!(sAMAccountName=havora-*)))", ["1.1"], base=f"CN=Users,{domain}", scope="one")
     # Objekte des Kunden, die havora-identity directory migrate umzöge (Hinweis in havora status)
+    # Gruppen von Havora, die noch in CN=Users liegen (WARN in havora status)
+    own = sorted(first(entry, "samaccountname") for entry, _ in own_groups(cfg, ad))
     customer = {"user": 0, "group": 0, "computer": 0}
-    if all(r in ous for r in REQUIRED):
+    if complete(ous):
         for move in classify(cfg, ad, ous, conflicts=False)[0]:
+            if move["kind"] == "group" and move["name"] in own:
+                continue
             customer[move["kind"]] += 1
-    return {"time": int(now), "layout": "havora" if all(r in ous for r in REQUIRED) else "legacy",
+    service = group_entry(ad, cfg.get("service_group", "havora-service-accounts"))
+    return {"time": int(now), "layout": "havora" if complete(ous) else "legacy",
             "rendered": cfg.get("layout", "legacy"), "migrated": not ad.exists(f"{LEGACY_OU},{domain}"),
             "ous": ous, "redirected": redirected, "groups": groups, "missing_groups": missing,
             "missing_ous": [r for r in REQUIRED if r not in ous], "users_in_cn_users": len(in_users),
-            "customer_objects": customer, "problems": problems}
+            "customer_objects": customer, "havora_groups_in_cn_users": own,
+            "service_group_dn": service["dn"] if service else None, "groups_moved_at": int(moved_at),
+            "problems": problems}
 
 
 def current_redirect(ad):
@@ -568,9 +648,11 @@ def current_redirect(ad):
 
 def run(command, cfg, ad, reserved, private=PRIVATE, now=time.time):
     """tree, groups, members oder apply; gibt (Meldungen, Probleme) zurück."""
-    messages, problems = [], []
-    ous = tree(cfg, ad, reserved, messages, problems) if command in ("tree", "apply") else \
+    messages, problems, moved = [], [], []
+    ous = tree(cfg, ad, reserved, messages, problems, moved) if command in ("tree", "apply") else \
         ensure_tree(cfg, ad, messages)
+    if moved:
+        write_json(private / MOVES, {"time": int(now()), "groups": moved})
     if command in ("groups", "apply"):
         ensure_groups(cfg, ad, ous, messages, problems)
     if command in ("members", "apply"):
@@ -578,7 +660,8 @@ def run(command, cfg, ad, reserved, private=PRIVATE, now=time.time):
         initial_members(cfg, ad, known, messages)
         write_json(private / MEMBERS, known)
     if command in ("tree", "members", "apply"):
-        write_json(private / RESULT, result(cfg, ad, ous, current_redirect(ad), problems, now()), 0o644)
+        moved_at = load_json(private / MOVES, {}).get("time", 0)
+        write_json(private / RESULT, result(cfg, ad, ous, current_redirect(ad), problems, now(), moved_at), 0o644)
     return messages, problems
 
 
@@ -806,7 +889,49 @@ def copy_result(source=SOURCE, state=STATE):
     return data
 
 
-def sync(runner=subprocess.run, source=SOURCE, state=STATE):
+def refresh_units(home_config=HOME_CONFIG):
+    """Units aus directory.json im Home von hv-identity (refresh, module.yaml: directory.refresh)."""
+    sys.path.insert(0, os.environ.get("HAVORA_CORE_LIB", "/usr/share/havora-core"))
+    from havora import safefs
+    try:
+        entries = json.loads(safefs.read_text(home_config)).get("refresh")
+    except (OSError, ValueError, AttributeError, safefs.SafeFsError):
+        return []
+    if not isinstance(entries, list):
+        return []
+    # Die eigene Unit (dieser Lauf) nicht
+    return [e["unit"] for e in entries if isinstance(e, dict) and isinstance(e.get("unit"), str)
+            and e["unit"] != UNIT]
+
+
+def refresh(data, runner=subprocess.run, refreshed=REFRESHED, units=refresh_units):
+    """Nach einer Bewegung von Gruppen (groups_moved_at neuer als der Vermerk) die Abgleiche der Module
+    neu starten, ohne zu warten; Vermerk immer schreiben."""
+    moved_at = int(data.get("groups_moved_at") or 0)
+    done_at = int(load_json(refreshed, {}).get("moved_at", 0))
+    started = []
+    if moved_at > done_at:
+        for unit in units():
+            known = runner(["systemctl", "show", "-P", "LoadState", unit], capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, timeout=30)
+            if known.stdout.strip() != "loaded":
+                continue
+            # restart: oneshot mit RemainAfterExit (archive setup) liefe bei start nicht erneut
+            run = runner(["systemctl", "restart", "--no-block", unit], capture_output=True, text=True,
+                         stdin=subprocess.DEVNULL, timeout=60)
+            if run.returncode == 0:
+                started.append(unit)
+            else:
+                log(f"WARNUNG {unit} nicht neu gestartet: {(run.stderr or run.stdout).strip()[-200:]}")
+        if started:
+            log("Verzeichnis: Gruppen verschoben, Abgleiche neu gestartet: " + ", ".join(started))
+    if moved_at > done_at or not refreshed.exists():
+        refreshed.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_json(refreshed, {"moved_at": max(moved_at, done_at)})
+    return started
+
+
+def sync(runner=subprocess.run, source=SOURCE, state=STATE, refreshed=REFRESHED, units=refresh_units):
     done = runner(["systemctl", "--user", "-M", f"{USER}@", "start", UNIT], capture_output=True, text=True,
                   stdin=subprocess.DEVNULL, timeout=600)
     if done.returncode != 0:
@@ -814,6 +939,8 @@ def sync(runner=subprocess.run, source=SOURCE, state=STATE):
     data = copy_result(source, state)
     log(f"Verzeichnis: Baum {data['layout']}, {len(data.get('groups', []))} Gruppe(n), "
         f"{len(data.get('problems', []))} Problem(e)")
+    if done.returncode == 0:
+        refresh(data, runner, refreshed, units)
     return 0 if done.returncode == 0 else 1
 
 
@@ -837,6 +964,10 @@ def status(state=STATE, now=time.time):
         warn.append("OU Havora-System noch da (Umzug beim nächsten apply)")
     if missing:
         warn.append("Gruppen fehlen: " + ", ".join(missing))
+    stuck = data.get("havora_groups_in_cn_users") or []
+    if stuck and data.get("layout") == "havora" and data.get("rendered") == "havora":
+        warn.append("Gruppen von Havora noch in CN=Users: " + ", ".join(stuck)
+                    + " (Umzug beim nächsten Lauf von havora-identity-directory)")
     warn += data.get("problems", [])
     if age > MAX_AGE:
         warn.append(f"letzte Prüfung vor {age // 60} min (havora-identity-directory.timer)")

@@ -1,3 +1,32 @@
+havora-identity (0.62.0) unstable; urgency=medium
+
+  * Verzeichnis (Ticket identity#100): Auf frischen Installationen lagen die
+    Gruppen der Module in CN=Users statt in OU=Groups,OU=Havora (Befund
+    Thorsten 2026-12-20, E2E 2026-12-22). Ursache: Der Hook von apply legte
+    sie im ersten Durchgang an, als havora-core noch den alten Baum
+    rendert (layout legacy); scripts/directory nahm dann die alten OUs.
+    Jetzt entstehen Gruppen im Baum OU=Havora, sobald er steht, ebenso die
+    Nutzer und Gruppen der Antwortdatei (scripts/users, OU über das
+    Kennzeichen havora:users bzw. havora:groups). havora-service-accounts
+    folgt weiter dem gerenderten Baum (Authelia und Stalwart filtern mit
+    seinem DN) und zieht wie bisher im zweiten Durchgang um.
+  * Umzug: Sobald havora-core den neuen Baum rendert, zieht scripts/directory
+    außer den technischen Gruppen auch die Gruppen der Module aus CN=Users
+    nach Groups, die es selbst angelegt hat (adminDescription =
+    havora:<modul>). Gruppen ohne Kennzeichen bleiben (directory migrate,
+    ADR 0052 Frage 8). Ein Namenskonflikt ist ein Problem, kein Abbruch
+    (außer bei havora-service-accounts). Nach einer Bewegung startet
+    scripts/directory sync die Abgleiche der Module neu (directory.refresh,
+    --no-block); der Hook von apply läuft nach dem Update einmal dafür
+    (Vermerk /var/lib/havora-identity/directory-refresh.json).
+  * havora status, Identity_Verzeichnis: WARN, wenn eine Gruppe von Havora
+    noch in CN=Users liegt (sobald core den neuen Baum rendert); Gruppen von
+    Havora zählen nicht mehr als Objekte des Kunden. Das Ergebnis nennt
+    zusätzlich havora_groups_in_cn_users, service_group_dn und
+    groups_moved_at.
+
+ -- Thorsten Spille <thorsten@spille-it.de>  Tue, 22 Dec 2026 23:30:00 +0100
+
 havora-identity (0.61.1) unstable; urgency=medium
 
   * Einladung, Fertig-Seite: Links zu den Anwendungen, zur Anmeldeseite und

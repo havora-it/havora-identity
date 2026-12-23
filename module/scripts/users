@@ -91,6 +91,14 @@ class SamAD:
     def create_group(self, group, ou=None):
         self.db.newgroup(group, groupou=ou, description="Havora: angelegt aus der Antwortdatei (users.groups)")
 
+    def marked_ou(self, marker):
+        """OU mit dem Kennzeichen adminDescription marker (scripts/directory, Baum OU=Havora) ohne
+        Domänenteil; None, wenn es sie nicht gibt."""
+        res = self.db.search(base=self.db.domain_dn(), scope=self.ldb.SCOPE_SUBTREE, attrs=["1.1"],
+                             expression="(&(objectClass=organizationalUnit)(adminDescription=%s))"
+                             % self.ldb.binary_encode(marker))
+        return relative(str(res[0].dn)) if len(res) else None
+
     def ou_exists(self, ou):
         """Gibt es die OU (ohne Domänenteil) in dieser Domäne?"""
         try:
@@ -202,12 +210,23 @@ def sync_user(ad, user, userou=None, groupou=None):
     return changes
 
 
+# OU im Baum OU=Havora je Schlüssel in users.json (Kennzeichen von scripts/directory)
+MARKERS = {"userou": "havora:users", "groupou": "havora:groups"}
+
+
 def target_ous(ad, data):
-    """(userou, groupou) aus users.json ohne Domänenteil; fehlt die OU im AD: None (Standardcontainer)."""
+    """(userou, groupou) ohne Domänenteil für neue Nutzer bzw. Gruppen.
+
+    Steht der Baum OU=Havora (OU mit Kennzeichen), dort, auch wenn havora-core
+    noch den alten Baum rendert (frische Installation, erster Durchgang,
+    Ticket identity#100); sonst die OU aus users.json; fehlt sie im AD: None
+    (Standardcontainer).
+    """
     result = []
     for key in ("userou", "groupou"):
+        marked = ad.marked_ou(MARKERS[key])
         ou = relative(data.get(key))
-        result.append(ou if ou and ad.ou_exists(ou) else None)
+        result.append(marked or (ou if ou and ad.ou_exists(ou) else None))
     return tuple(result)
 
 
