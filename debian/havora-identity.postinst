@@ -8,14 +8,6 @@ if [ "$1" = configure ]; then
 	if ! getent group hv-sso >/dev/null; then
 		groupadd --system hv-sso
 	fi
-	# Geänderte Units des Pakets (Restart, ExecStopPost …) gleich gelten
-	# lassen: Die Units aktiviert havora apply (debian/rules: --no-enable
-	# --no-start), dh_installsystemd lädt dann nicht neu, und apply nur bei
-	# Unit-Dateien, die es selbst schreibt (E2E id102: nach Update und apply
-	# galt noch die alte Unit). daemon-reload stoppt keinen Dienst.
-	if [ -d /run/systemd/system ]; then
-		systemctl --system daemon-reload >/dev/null 2>&1 || true
-	fi
 fi
 
 #DEBHELPER#
