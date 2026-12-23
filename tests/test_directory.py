@@ -553,21 +553,23 @@ def test_sync_refreshes_module_units_after_move(tmp_path):
         loaded = "not-found" if args[-1] == "havora-dms-sync.service" else "loaded"
         return subprocess.CompletedProcess(args, 0, loaded + "\n" if "show" in args else "", "")
     units = lambda: ["havora-archive-setup.service", "havora-dms-sync.service"]  # noqa: E731
+    sam = tmp_path / "sam.ldb"
+    sam.write_text("")
     # Kein Umzug: nur der Vermerk (der Hook von apply läuft danach nicht mehr)
     source.write_text(json.dumps({"time": 1, "layout": "havora", "groups": [], "groups_moved_at": 0}))
-    assert directory.sync(runner, str(source), state, refreshed, units) == 0
+    assert directory.sync(runner, str(source), state, refreshed, units, sam) == 0
     assert json.loads(refreshed.read_text()) == {"moved_at": 0}
     assert not [c for c in calls if "restart" in c]
     # Umzug: Abgleiche neu starten, ohne zu warten, nur geladene Units
     source.write_text(json.dumps({"time": 2, "layout": "havora", "groups": [], "groups_moved_at": 2000}))
     calls.clear()
-    assert directory.sync(runner, str(source), state, refreshed, units) == 0
+    assert directory.sync(runner, str(source), state, refreshed, units, sam) == 0
     assert ["systemctl", "restart", "--no-block", "havora-archive-setup.service"] in calls
     assert not [c for c in calls if "restart" in c and "havora-dms-sync.service" in c]
     assert json.loads(refreshed.read_text()) == {"moved_at": 2000}
     # Einmal je Umzug
     calls.clear()
-    assert directory.sync(runner, str(source), state, refreshed, units) == 0
+    assert directory.sync(runner, str(source), state, refreshed, units, sam) == 0
     assert not [c for c in calls if "restart" in c]
 
 
@@ -602,13 +604,42 @@ def test_sync_copies_result(tmp_path):
     def runner(args, **kw):
         calls.append(args)
         return subprocess.CompletedProcess(args, 0, "", "")
-    assert directory.sync(runner, str(source), state, tmp_path / "var" / "refresh.json", lambda: []) == 0
+    sam = tmp_path / "sam.ldb"
+    sam.write_text("")
+    assert directory.sync(runner, str(source), state, tmp_path / "var" / "refresh.json", lambda: [], sam) == 0
     assert calls == [["systemctl", "--user", "-M", "hv-identity@", "start", "havora-identity-directory.service"]]
     assert json.loads(state.read_text())["layout"] == "havora"
     assert oct(state.stat().st_mode & 0o777) == "0o600"
     source.write_text(json.dumps({"layout": "irgendwas"}))
     with pytest.raises(ValueError):
         directory.copy_result(str(source), state)
+
+
+def test_sync_before_provisioning(tmp_path, capsys):
+    """Ticket identity#102: vor der Provisionierung Meldung und Exit 0 statt Traceback (lib/private fehlt)."""
+    calls = []
+
+    def runner(args, **kw):
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 0, "", "")
+    state = tmp_path / "var" / "directory.json"
+    source = tmp_path / "private" / "havora-directory.json"
+    assert directory.sync(runner, str(source), state, tmp_path / "var" / "refresh.json", lambda: [],
+                          tmp_path / "private" / "sam.ldb") == 0
+    assert "noch nicht provisioniert" in capsys.readouterr().out
+    assert calls == [] and not state.exists()
+
+
+def test_sync_without_result_fails_without_traceback(tmp_path, capsys):
+    """Provisioniert, aber der Container hat (noch) kein Ergebnis geschrieben: Warnung, Exit 1."""
+    def runner(args, **kw):
+        return subprocess.CompletedProcess(args, 1, "", "Unit havora-identity-directory.service not found.")
+    sam = tmp_path / "sam.ldb"
+    sam.write_text("")
+    assert directory.sync(runner, str(tmp_path / "fehlt.json"), tmp_path / "var" / "d.json",
+                          tmp_path / "var" / "r.json", lambda: [], sam) == 1
+    out = capsys.readouterr().out
+    assert "noch kein Ergebnis" in out and "not found" in out
 
 
 def status(tmp_path, data, now=10_000):
