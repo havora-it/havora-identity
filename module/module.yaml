@@ -184,6 +184,12 @@ restart:
   default: window
   units:
     havora-identity-authelia: {class: session}
+    havora-identity-samba: {class: window, busy: [open-files]}
+# Belegt-Prüfung (ADR 0058 Schritt 2, havora-core >= 0.186.0): offene
+# Dateien auf sysvol/netlogon (smbstatus -L -j); offene Verzeichnisse
+# zählen nicht, Begründung in bin/busy-open-files
+busy:
+  - {id: open-files, kind: work, command: [bin/busy-open-files], timeout: "10s"}
 # Erste Prüfung der ADMX-Vorlagen gleich nach dem ersten apply anstoßen
 # (Dienst im Hintergrund), damit Identity_ADMX nicht bis zum Timer UNKNOWN
 # bleibt; danach Timer und Pfad-Unit (havora-core >= 0.44.0)
