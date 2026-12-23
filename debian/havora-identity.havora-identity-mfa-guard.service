@@ -2,6 +2,7 @@
 Description=Havora Workspace: zweiter Faktor (nie an ein neues AD-Konto vererben, TOTP-Erstausstattung, OIDC-Tokens gesperrter Konten)
 After=havora-unlock.service
 ConditionPathIsMountPoint=/srv/hv/identity
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
@@ -12,6 +13,18 @@ ExecStart=-/usr/share/havora/modules/identity/scripts/token-guard
 # TOTP für neue Nutzer der Antwortdatei vorab erzeugen (Einrichtungsblatt);
 # der Schlüssel erscheint dabei nie im Journal
 ExecStart=/usr/sbin/havora-identity user totp --provision
+# Ausgang jedes Laufs für havora status (Identity_Zweitfaktor: WARN, nach
+# einer Stunde ohne Erfolg CRIT)
+ExecStopPost=-/usr/share/havora/modules/identity/scripts/mfa-guard record
 StateDirectory=havora-identity
 StateDirectoryMode=0700
 TimeoutStartSec=600
+# Gescheiterter Lauf (Ersteinrichtung: Authelia startet beim ersten apply
+# noch bzw. neu, Ticket identity#102): Wiederholung mit wachsendem Abstand,
+# 30 s bis 5 min (Takt des Timers, RestartSteps, systemd >= 254), ohne
+# Startlimit. So steht die Unit nie auf failed und der Timer bleibt nicht
+# stehen; einen dauerhaft scheiternden Lauf meldet havora status.
+Restart=on-failure
+RestartSec=30s
+RestartSteps=4
+RestartMaxDelaySec=5min

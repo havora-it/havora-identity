@@ -95,7 +95,7 @@ def pause(seconds):
 
 def authelia(*args):
     """Befehl von Authelia im Container (als Dienstnutzer hv-identity)."""
-    out = subprocess.run(["systemd-run", "--quiet", "--machine=hv-identity@", "--user", "--pipe", "--wait",
+    out = subprocess.run(["systemd-run", "--quiet", "--collect", "--machine=hv-identity@", "--user", "--pipe", "--wait",
                           "podman", "exec", CONTAINER, "authelia", *args, "--config", "/config/configuration.yml"],
                          capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
     return out.returncode, (out.stdout + out.stderr).strip()

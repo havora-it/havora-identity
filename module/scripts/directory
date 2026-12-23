@@ -111,6 +111,8 @@ MOVES = "havora-directory-moves.json"
 LOCK = "havora-directory.lock"
 # Host: Ergebnis im Home von hv-identity bzw. Kopie für havora-core
 SOURCE = os.environ.get("HAVORA_DIRECTORY_SOURCE", "/srv/hv/identity/lib/private/" + RESULT)
+# sam.ldb des DC im Home von hv-identity: fehlt sie, ist der DC noch nicht provisioniert
+HOST_SAM = os.environ.get("HAVORA_DIRECTORY_SAM", "/srv/hv/identity/lib/private/sam.ldb")
 STATE = Path(os.environ.get("HAVORA_DIRECTORY_STATE", "/var/lib/havora-identity/directory.json"))
 # Vermerk von sync: bis zu welcher Bewegung die Abgleiche neu liefen
 REFRESHED = STATE.with_name("directory-refresh.json")
@@ -931,12 +933,21 @@ def refresh(data, runner=subprocess.run, refreshed=REFRESHED, units=refresh_unit
     return started
 
 
-def sync(runner=subprocess.run, source=SOURCE, state=STATE, refreshed=REFRESHED, units=refresh_units):
+def sync(runner=subprocess.run, source=SOURCE, state=STATE, refreshed=REFRESHED, units=refresh_units, sam=None):
+    # Vor der Provisionierung (erstes apply) gibt es weder Baum noch Ergebnis:
+    # kein Fehler, der Hook von apply bzw. der Timer holt es nach (Ticket identity#102)
+    if not Path(sam or HOST_SAM).exists():
+        log("Verzeichnis: DC noch nicht provisioniert, nichts zu tun (havora-identity-directory.timer holt es nach)")
+        return 0
     done = runner(["systemctl", "--user", "-M", f"{USER}@", "start", UNIT], capture_output=True, text=True,
                   stdin=subprocess.DEVNULL, timeout=600)
     if done.returncode != 0:
         log(f"WARNUNG {UNIT}: {(done.stderr or done.stdout).strip()[-300:]}")
-    data = copy_result(source, state)
+    try:
+        data = copy_result(source, state)
+    except FileNotFoundError:
+        log(f"WARNUNG Verzeichnis: noch kein Ergebnis von {UNIT} ({source})")
+        return 1
     log(f"Verzeichnis: Baum {data['layout']}, {len(data.get('groups', []))} Gruppe(n), "
         f"{len(data.get('problems', []))} Problem(e)")
     if done.returncode == 0:

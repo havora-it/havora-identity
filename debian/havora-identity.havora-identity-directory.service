@@ -2,6 +2,7 @@
 Description=Havora Workspace: Verzeichnis im AD abgleichen (OU-Baum, Gruppen der Module)
 After=havora-unlock.service
 ConditionPathIsMountPoint=/srv/hv/identity
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
@@ -11,3 +12,12 @@ ExecStart=/usr/bin/python3 /usr/share/havora/modules/identity/scripts/directory 
 StateDirectory=havora-identity
 StateDirectoryMode=0700
 TimeoutStartSec=900
+# Gescheiterter Lauf (Samba startet gerade, Ticket identity#102): Wiederholung
+# mit wachsendem Abstand, 30 s bis 15 min, ohne Startlimit; die Unit steht nie
+# auf failed. Vor der Provisionierung endet sync ohne Fehler. Einen
+# dauerhaft fehlenden Abgleich meldet havora status (Identity_Verzeichnis,
+# letzte Prüfung älter als 2 h).
+Restart=on-failure
+RestartSec=30s
+RestartSteps=6
+RestartMaxDelaySec=15min

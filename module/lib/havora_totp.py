@@ -44,9 +44,12 @@ class TotpError(Exception):
 
 
 def authelia(*args, run=subprocess.run):
-    """Befehl von Authelia im Container (als Dienstnutzer hv-identity); Ausgabe nur im Speicher."""
+    """Befehl von Authelia im Container (als Dienstnutzer hv-identity); Ausgabe nur im Speicher.
+
+    --collect: Scheitert der Befehl (Authelia startet beim ersten apply noch bzw. neu, Ticket
+    identity#102), bleibt im Dienste-Manager von hv-identity keine Unit auf failed liegen."""
     try:
-        out = run(["systemd-run", "--quiet", "--machine=hv-identity@", "--user", "--pipe", "--wait",
+        out = run(["systemd-run", "--quiet", "--collect", "--machine=hv-identity@", "--user", "--pipe", "--wait",
                    "podman", "exec", CONTAINER, "authelia", *args, "--config", CONFIG],
                   capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired) as e:
