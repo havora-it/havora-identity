@@ -236,6 +236,9 @@ status_checks:
   - run: scripts/certsync-status
   # Tägliches Backup des DC: Alter des Archivs (WARN > 26 h, CRIT > 50 h)
   - run: scripts/dc-backup-status
+  # Zweiter Faktor (scripts/mfa-guard, Timer havora-identity-mfa-guard):
+  # WARN, solange Läufe scheitern, nach einer Stunde ohne Erfolg CRIT
+  - run: scripts/mfa-guard-status
 files:
   - template: smb.conf.j2
     dest: "{{ home }}/etc/smb.conf"

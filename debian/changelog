@@ -5,6 +5,51 @@ havora-identity (0.63.0) unstable; urgency=medium
 
  -- Thorsten Spille <thorsten@spille-it.de>  Wed, 23 Dec 2026 14:00:00 +0100
 
+havora-identity (0.62.1) unstable; urgency=medium
+
+  * Ersteinrichtung (Ticket identity#102): havora-identity-mfa-guard.service
+    und ein systemd-run von „authelia storage user totp generate“ bei
+    hv-identity standen nach dem ersten apply auf failed. Die
+    TOTP-Erstausstattung lief, während Authelia noch bzw. neu startete;
+    podman exec scheiterte, der Lauf endete mit Fehler und die
+    transiente Unit blieb liegen. Jetzt wiederholt die Unit gescheiterte
+    Läufe mit wachsendem Abstand (30 s bis 5 min, Takt des Timers) ohne
+    Startlimit und steht nie auf failed; systemd-run bekommt --collect
+    (mfa-guard, TOTP, Offboarding).
+  * mfa-guard wird dabei strenger: Das Zurücksetzen des zweiten Faktors
+    eines gelöschten bzw. gleichnamig neu angelegten AD-Kontos gilt erst,
+    wenn die Datenbank von Authelia danach weder TOTP noch WebAuthn des
+    Namens kennt. Bis 0.62.0 galt jeder Fehler von Authelia als „nichts zu
+    löschen“ und der neue Stand wurde trotzdem gemerkt; lief der Lauf
+    während eines Neustarts von Authelia, hätte das neue Konto den alten
+    Faktor geerbt. Jetzt bleibt der alte Stand gemerkt und der nächste Lauf
+    versucht es wieder (Exit 1).
+  * Neuer Dienst Identity_Zweitfaktor in havora status
+    (scripts/mfa-guard-status): Ausgang der Läufe (ExecStopPost
+    „mfa-guard record“), WARN, solange sie scheitern, nach einer Stunde
+    ohne Erfolg CRIT, WARN auch, wenn der letzte Lauf älter als 30 min
+    ist. So bleibt ein dauerhaft scheiternder Wächter sichtbar, obwohl die
+    Unit nicht mehr auf failed geht.
+  * mfa-guard vor der Provisionierung des DC (keine sam.ldb): Meldung,
+    Exit 0.
+  * directory sync vor der Provisionierung: Meldung „DC noch nicht
+    provisioniert“ und Exit 0 statt Traceback (lib/private fehlt).
+    Provisioniert, aber noch ohne Ergebnis: Warnung, Exit 1 ohne
+    Traceback. havora-identity-directory.service wiederholt gescheiterte
+    Läufe mit wachsendem Abstand (30 s bis 15 min) ohne Startlimit.
+  * reserved scan vor der Provisionierung: Meldung, Exit 0; ein Fehler
+    (Samba startet noch) als FEHLER-Zeile mit Exit 1 statt Traceback.
+    havora-identity-reserved.service wiederholt gescheiterte Läufe mit
+    wachsendem Abstand (30 s bis 15 min) ohne Startlimit (E2E id102: stand
+    nach dem ersten apply auf failed).
+  * postinst lädt die Units neu (daemon-reload): Nach einem Update galt
+    bis zum nächsten Neustart bzw. daemon-reload noch die alte Unit (E2E
+    id102: Restart=no nach Update und apply), weil havora apply nur selbst
+    geschriebene Unit-Dateien neu einliest. daemon-reload stoppt keinen
+    Dienst.
+
+ -- Thorsten Spille <thorsten@spille-it.de>  Wed, 23 Dec 2026 10:39:38 +0100
+
 havora-identity (0.62.0) unstable; urgency=medium
 
   * Verzeichnis (Ticket identity#100): Auf frischen Installationen lagen die

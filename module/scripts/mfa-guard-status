@@ -1,0 +1,5 @@
+#!/bin/sh
+# Dienst „Identity_Zweitfaktor“ für havora status (module.yaml: status_checks):
+# Ausgang der Läufe von havora-identity-mfa-guard.service (WARN, solange sie
+# scheitern, nach einer Stunde ohne Erfolg CRIT)
+exec python3 "$(dirname "$0")/mfa-guard" status

@@ -350,6 +350,36 @@ def test_scan_ldbsearch_error(tmp_path):
     assert not (tmp_path / "reserved.json").exists()
 
 
+def test_scan_main_before_provisioning_and_on_error(tmp_path, monkeypatch, capsys):
+    """Ticket identity#102: vor der Provisionierung Exit 0, ein Fehler (Samba startet) Exit 1 ohne Traceback."""
+    monkeypatch.setattr(reserved, "HOST_SAM", tmp_path / "sam.ldb")
+    monkeypatch.setattr(reserved, "STATE", tmp_path / "reserved.json")
+    assert reserved.main(["reserved", "scan", str(tmp_path / "fehlt.json")]) == 0
+    assert "noch nicht provisioniert" in capsys.readouterr().out
+    (tmp_path / "sam.ldb").write_text("")
+    monkeypatch.setattr(reserved, "load_config", lambda path: CONFIG)
+
+    def broken(config):
+        raise RuntimeError('ldbsearch: Error: no container with name or ID "havora-identity-samba" found')
+    monkeypatch.setattr(reserved, "scan", broken)
+    assert reserved.main(["reserved", "scan"]) == 1
+    assert "FEHLER reservierte Namen nicht geprüft: ldbsearch" in capsys.readouterr().err
+
+
+def test_reserved_unit_retries_without_start_limit():
+    import configparser
+    unit = configparser.ConfigParser(strict=False, interpolation=None)
+    unit.optionxform = str
+    unit.read_string((ROOT / "debian" / "havora-identity.havora-identity-reserved.service").read_text())
+    assert unit["Unit"]["StartLimitIntervalSec"] == "0" and unit["Service"]["Restart"] == "on-failure"
+
+
+def test_postinst_reloads_units():
+    """E2E id102: nach Update und apply galt noch die alte Unit (kein daemon-reload)."""
+    text = (ROOT / "debian" / "havora-identity.postinst").read_text()
+    assert "systemctl --system daemon-reload" in text
+
+
 def test_status_lines(tmp_path):
     state = tmp_path / "reserved.json"
     assert reserved.status(state).startswith("3 \"Identity_Reservierte_Namen\" - noch nicht geprüft")

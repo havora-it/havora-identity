@@ -13,19 +13,51 @@ Stand je Name in /var/lib/havora-identity/mfa-guard.json; der erste Lauf
 merkt sich nur den Stand. Protokoll im Journal von
 havora-identity-mfa-guard.service. Timer alle 5 Minuten.
 
-Aufruf: mfa-guard [--dry-run]
+Ein Zurücksetzen gilt erst, wenn danach weder TOTP noch WebAuthn des Namens
+in der Datenbank von Authelia stehen (nur lesend geprüft). Scheitert es
+(etwa weil Authelia gerade neu startet), bleibt der alte Stand des Namens
+gemerkt, der Lauf endet mit Fehler und der nächste versucht es wieder
+(Ticket identity#102: bis 0.62.0 galt jeder Fehler als „nichts zu löschen“
+und der neue Stand wurde trotzdem gemerkt). Vor der Provisionierung des DC
+(keine sam.ldb) gibt es nichts zu prüfen: Meldung, Exit 0.
+
+Den Ausgang jedes Laufs von havora-identity-mfa-guard.service merkt sich
+"mfa-guard record" (ExecStopPost, /var/lib/havora-identity/mfa-guard-status.json);
+"mfa-guard status" meldet ihn für havora status (Identity_Zweitfaktor):
+WARN, solange Läufe scheitern, nach einer Stunde ohne Erfolg CRIT. Die
+Unit wiederholt gescheiterte Läufe mit wachsendem Abstand und steht dabei
+nie auf failed.
+
+Aufruf: mfa-guard [--dry-run] | mfa-guard record | mfa-guard status
 """
 import argparse
 import json
 import os
+import sqlite3
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 STATE = Path(os.environ.get("HAVORA_MFA_GUARD_STATE", "/var/lib/havora-identity/mfa-guard.json"))
+# Ausgang der Läufe der Unit (record, status)
+RESULT = Path(os.environ.get("HAVORA_MFA_GUARD_RESULT", "/var/lib/havora-identity/mfa-guard-status.json"))
 SAMBA_EXEC = os.environ.get("HAVORA_SAMBA_EXEC", "/usr/sbin/havora-samba-exec")
 SAM = "/var/lib/samba/private/sam.ldb"
+# Dieselbe Datei auf dem Host (Home von hv-identity): fehlt sie, ist der DC noch nicht provisioniert
+HOST_SAM = Path(os.environ.get("HAVORA_MFA_GUARD_SAM", "/srv/hv/identity/lib/private/sam.ldb"))
+DB = Path(os.environ.get("HAVORA_AUTHELIA_DB", "/srv/hv/identity/authelia/db.sqlite3"))
 CONTAINER = "havora-identity-authelia"
+UNIT = "havora-identity-mfa-guard.service"
+SERVICE = '"Identity_Zweitfaktor"'
+# Ohne erfolgreichen Lauf: WARN, nach einer Stunde CRIT; Timer alle 5 min,
+# Wiederholungen höchstens alle 5 min
+CRIT_AFTER = 3600
+STALE_AFTER = 1800
+
+
+class NotProvisioned(Exception):
+    """DC noch nicht provisioniert (keine sam.ldb)."""
 
 
 def accounts(run=subprocess.run):
@@ -47,26 +79,71 @@ def accounts(run=subprocess.run):
 
 
 def authelia(*args, run=subprocess.run):
-    """Befehl von Authelia im Container (als Dienstnutzer hv-identity)."""
-    out = run(["systemd-run", "--quiet", "--machine=hv-identity@", "--user", "--pipe", "--wait",
+    """Befehl von Authelia im Container (als Dienstnutzer hv-identity).
+
+    --collect: Scheitert der Befehl (Authelia startet gerade neu), bleibt im
+    Dienste-Manager von hv-identity keine Unit auf failed liegen; den Fehler
+    sieht der Aufrufer am Exit-Code."""
+    out = run(["systemd-run", "--quiet", "--collect", "--machine=hv-identity@", "--user", "--pipe", "--wait",
                "podman", "exec", CONTAINER, "authelia", *args, "--config", "/config/configuration.yml"],
               capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
     return out.returncode, (out.stdout + out.stderr).strip()
 
 
-def reset(name, why, run=subprocess.run, dry=False):
-    print(f"{'(Probelauf) ' if dry else ''}{name}: {why}; zweiter Faktor in Authelia zurückgesetzt", flush=True)
+def factors(name, db=None):
+    """(TOTP ja/nein, Anzahl WebAuthn) des Namens aus der Datenbank von Authelia, nur lesend."""
+    path = Path(db) if db else DB
+    if not path.exists():
+        raise RuntimeError(f"{path} fehlt (Authelia noch nicht gestartet?)")
+    try:
+        con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=10)
+        try:
+            totp = con.execute("SELECT COUNT(*) FROM totp_configurations WHERE lower(username) = ?",
+                               (name.lower(),)).fetchone()[0]
+            webauthn = con.execute("SELECT COUNT(*) FROM webauthn_credentials WHERE lower(username) = ?",
+                                   (name.lower(),)).fetchone()[0]
+        finally:
+            con.close()
+    except sqlite3.Error as e:
+        raise RuntimeError(f"Datenbank von Authelia nicht lesbar: {e}") from e
+    return bool(totp), int(webauthn)
+
+
+def reset(name, why, run=subprocess.run, dry=False, db=None):
+    """Zweiten Faktor des Namens löschen; True erst, wenn Authelia danach keinen mehr kennt."""
     if dry:
-        return
+        print(f"(Probelauf) {name}: {why}; zweiter Faktor in Authelia würde zurückgesetzt", flush=True)
+        return True
     for args in (("storage", "user", "totp", "delete", name),
                  ("storage", "user", "webauthn", "delete", name, "--all")):
         rc, text = authelia(*args, run=run)
-        # Ohne Gerät meldet Authelia einen Fehler: nichts zu löschen
-        print(f"  {' '.join(args[2:4])}: {'gelöscht' if rc == 0 else 'nichts zu löschen'}"
+        # Ohne Gerät meldet Authelia einen Fehler; ob wirklich nichts mehr da
+        # ist, zeigt erst die Datenbank
+        print(f"  {name}: {' '.join(args[2:4])}: {'gelöscht' if rc == 0 else 'Exit ' + str(rc)}"
               + (f" ({text.splitlines()[-1][:120]})" if rc and text else ""), flush=True)
+    try:
+        totp, webauthn = factors(name, db)
+    except RuntimeError as e:
+        print(f"FEHLER {name}: {why}; Zurücksetzen nicht prüfbar ({e}), nächster Lauf versucht es wieder",
+              flush=True)
+        return False
+    if totp or webauthn:
+        left = ", ".join((["TOTP"] if totp else []) + ([f"{webauthn} WebAuthn"] if webauthn else []))
+        print(f"FEHLER {name}: {why}; in Authelia noch vorhanden: {left}, nächster Lauf versucht es wieder",
+              flush=True)
+        return False
+    print(f"{name}: {why}; zweiter Faktor in Authelia zurückgesetzt", flush=True)
+    return True
 
 
-def guard(run=subprocess.run, dry=False):
+def provisioned(path=None):
+    return (Path(path) if path else HOST_SAM).exists()
+
+
+def guard(run=subprocess.run, dry=False, db=None):
+    """Konten vergleichen und zurücksetzen; gibt (geänderte, gescheiterte) zurück."""
+    if not provisioned():
+        raise NotProvisioned()
     now = accounts(run)
     if not now:
         raise RuntimeError("AD liefert keine Nutzerkonten, Abbruch ohne Änderungen")
@@ -81,28 +158,102 @@ def guard(run=subprocess.run, dry=False):
                 changed.append((name, "AD-Konto gelöscht"))
             elif now[name] != created:
                 changed.append((name, f"AD-Konto neu angelegt (whenCreated {created} → {now[name]})"))
-    for name, why in changed:
-        reset(name, why, run, dry)
+    failed = [name for name, why in changed if not reset(name, why, run, dry, db)]
     if not dry:
+        keep = dict(now)
+        for name in failed:
+            # Alten Stand behalten: Der nächste Lauf sieht die Änderung wieder
+            if before is not None and name in before:
+                keep[name] = before[name]
         STATE.parent.mkdir(parents=True, exist_ok=True)
         tmp = STATE.with_suffix(".tmp")
-        tmp.write_text(json.dumps(now, indent=1, sort_keys=True) + "\n")
+        tmp.write_text(json.dumps(keep, indent=1, sort_keys=True) + "\n")
         tmp.chmod(0o600)
         tmp.replace(STATE)
-    return changed
+    return changed, failed
+
+
+def load_result(path=None):
+    try:
+        data = json.loads((Path(path) if path else RESULT).read_text())
+        return data if isinstance(data, dict) else None
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        return {}
+
+
+def record(env=None, now=time.time, path=None):
+    """ExecStopPost der Unit: Ausgang des Laufs merken (SERVICE_RESULT, EXIT_CODE, EXIT_STATUS)."""
+    env = os.environ if env is None else env
+    path = Path(path) if path else RESULT
+    before = load_result(path) or {}
+    stamp = int(now())
+    result = env.get("SERVICE_RESULT", "")
+    data = {"time": stamp, "ok": result == "success", "last_ok": before.get("last_ok")}
+    if data["ok"]:
+        data["last_ok"] = stamp
+    else:
+        data["error"] = (f"{result or 'unbekannt'} ({env.get('EXIT_CODE', '?')} "
+                         f"{env.get('EXIT_STATUS', '?')})")
+        # Seit wann es scheitert: vom ersten gescheiterten Lauf an
+        data["error_since"] = before.get("error_since") if not before.get("ok", True) else stamp
+        data["error_since"] = data["error_since"] or stamp
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, sort_keys=True) + "\n")
+    tmp.chmod(0o600)
+    tmp.replace(path)
+    return data
+
+
+def when(stamp):
+    return time.strftime("%d.%m. %H:%M", time.localtime(int(stamp)))
+
+
+def status(now=time.time, path=None):
+    """Eine Zeile für havora status (Identity_Zweitfaktor)."""
+    data = load_result(path)
+    if data is None:
+        return f"3 {SERVICE} - noch kein Lauf von {UNIT} (Timer havora-identity-mfa-guard.timer)"
+    if not data or "time" not in data:
+        return f"3 {SERVICE} - Ergebnis {Path(path) if path else RESULT} unlesbar"
+    stamp = int(now())
+    if data.get("ok"):
+        age = stamp - int(data["time"])
+        if age > STALE_AFTER:
+            return (f"1 {SERVICE} - letzter Lauf vor {age // 60} min (Timer havora-identity-mfa-guard.timer "
+                    "aktiv?)")
+        return f"0 {SERVICE} - zweiter Faktor geprüft, letzter Lauf {when(data['time'])}"
+    since = int(data.get("error_since") or data["time"])
+    last = f"zuletzt erfolgreich {when(data['last_ok'])}" if data.get("last_ok") else "noch nie erfolgreich"
+    text = (f"Lauf gescheitert seit {when(since)}: {data.get('error', '?')}, {last}; Zurücksetzen des zweiten "
+            f"Faktors und TOTP-Erstausstattung wiederholen sich (journalctl -u {UNIT})")
+    return f"{2 if stamp - since >= CRIT_AFTER else 1} {SERVICE} - {text}"
 
 
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["record"]:
+        record()
+        return 0
+    if argv[:1] == ["status"]:
+        print(status())
+        return 0
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--dry-run", action="store_true")
     args = p.parse_args(argv)
     try:
-        changed = guard(dry=args.dry_run)
+        changed, failed = guard(dry=args.dry_run)
+    except NotProvisioned:
+        print("Zweiter Faktor: DC noch nicht provisioniert, nichts zu prüfen", flush=True)
+        return 0
     except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
         print(f"FEHLER {e}", file=sys.stderr)
         return 1
-    print(f"Zweiter Faktor geprüft: {len(changed)} zurückgesetzt", flush=True)
-    return 0
+    print(f"Zweiter Faktor geprüft: {len(changed) - len(failed)} zurückgesetzt"
+          + (f", {len(failed)} gescheitert ({', '.join(failed)})" if failed else ""), flush=True)
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

@@ -73,6 +73,8 @@ from pathlib import Path
 SAM = "/var/lib/samba/private/sam.ldb"
 SAMBA_EXEC = os.environ.get("HAVORA_SAMBA_EXEC", "/usr/sbin/havora-samba-exec")
 STATE = Path(os.environ.get("HAVORA_RESERVED_STATE", "/var/lib/havora-identity/reserved.json"))
+# sam.ldb des DC auf dem Host: fehlt sie, ist der DC noch nicht provisioniert (scan: nichts zu prüfen)
+HOST_SAM = Path(os.environ.get("HAVORA_RESERVED_SAM", "/srv/hv/identity/lib/private/sam.ldb"))
 SERVICE_GROUP = "havora-service-accounts"
 DEFAULTS = {"prefixes": ["havora-"], "names": ["havora"], "ou": "Havora-System", "accounts": []}
 # DNs aus havora-core (ADR 0052, reserved.json: ou_dn, service_ou_dn,
@@ -454,8 +456,18 @@ def main(argv):
         print("Dienstkonten in der OU")
         return 0
     if command == "scan":
+        # Vor der Provisionierung (erstes apply) gibt es nichts zu prüfen; ein
+        # Fehler (Samba startet noch) ohne Traceback, die Unit wiederholt den
+        # Lauf (Ticket identity#102)
+        if not HOST_SAM.exists():
+            print("Reservierte Namen: DC noch nicht provisioniert, nichts zu prüfen", flush=True)
+            return 0
         config = load_config(argv[2] if len(argv) > 2 else "/srv/hv/identity/reserved.json")
-        found = scan(config)
+        try:
+            found = scan(config)
+        except (OSError, RuntimeError, IndexError, KeyError, subprocess.SubprocessError) as e:
+            print(f"FEHLER reservierte Namen nicht geprüft: {str(e)[:300]}", file=sys.stderr)
+            return 1
         print(f"{len(found)} Objekt(e) mit reserviertem Namen außerhalb der OU")
         return 0
     if command == "status":
