@@ -374,10 +374,16 @@ def test_reserved_unit_retries_without_start_limit():
     assert unit["Unit"]["StartLimitIntervalSec"] == "0" and unit["Service"]["Restart"] == "on-failure"
 
 
-def test_postinst_reloads_units():
-    """E2E id102: nach Update und apply galt noch die alte Unit (kein daemon-reload)."""
-    text = (ROOT / "debian" / "havora-identity.postinst").read_text()
-    assert "systemctl --system daemon-reload" in text
+def test_units_reloaded_by_core():
+    """E2E id102, core#225: geänderte Units liest der dpkg-Trigger von havora-host (ab 0.185.1)
+    neu ein; der eigene daemon-reload im postinst entfällt."""
+    import re
+    control = (ROOT / "debian" / "control").read_text()
+    for package in ("havora-core", "havora-host"):
+        version = re.search(rf"{package} \(>= ([0-9.]+)\)", control).group(1)
+        assert tuple(map(int, version.split("."))) >= (0, 185, 1), package
+    postinst = ROOT / "debian" / "havora-identity.postinst"
+    assert not postinst.exists() or "daemon-reload" not in postinst.read_text()
 
 
 def test_status_lines(tmp_path):
