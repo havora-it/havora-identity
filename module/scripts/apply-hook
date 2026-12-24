@@ -13,5 +13,13 @@ here=$(dirname "$0")
 if [ ! -e "${HAVORA_HOME:-/srv/hv/identity}/lib/havora-admx.json" ]; then
 	sh "$here/admx-first"
 fi
-python3 "$here/directory" sync ||
+if python3 "$here/directory" sync; then
+	# Der Hook gleicht selbst ab, nicht über die Unit. Stand die Unit von
+	# einem früheren Lauf auf failed (z. B. Ersteinrichtung, bevor der DC
+	# bereit war), bliebe sie das bis zum nächsten Lauf des Timers stehen.
+	if systemctl is-failed --quiet havora-identity-directory.service 2>/dev/null; then
+		systemctl reset-failed havora-identity-directory.service || true
+	fi
+else
 	echo "WARNUNG Verzeichnis: Abgleich gescheitert, der Timer havora-identity-directory versucht es wieder"
+fi

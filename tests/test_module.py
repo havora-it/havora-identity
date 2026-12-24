@@ -10,6 +10,7 @@ import ipaddress
 import json
 import os
 import re
+import subprocess
 from pathlib import Path
 
 import jinja2
@@ -1276,3 +1277,36 @@ def test_rate_limits_for_offices_behind_nat():
     # Authelia verlangt mindestens 10 s und mindestens eine Anfrage je Bucket
     for value in limits.values():
         assert all(b["requests"] > 0 and b["period"][-1] in "mh" for b in value["buckets"])
+
+
+def _apply_hook(tmp_path, sync_rc, failed):
+    """apply-hook mit Attrappen für python3 (directory sync) und systemctl."""
+    home = tmp_path / "home"
+    (home / "lib").mkdir(parents=True)
+    (home / "lib" / "havora-admx.json").write_text("{}")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log = tmp_path / "systemctl.log"
+    (bin_dir / "python3").write_text(f"#!/bin/sh\nexit {sync_rc}\n")
+    (bin_dir / "systemctl").write_text(
+        f'#!/bin/sh\necho "$*" >>{log}\n[ "$1" = is-failed ] && exit {0 if failed else 1}\nexit 0\n')
+    for f in bin_dir.iterdir():
+        f.chmod(0o755)
+    env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", HAVORA_HOME=str(home))
+    r = subprocess.run(["sh", str(MODULE / "scripts" / "apply-hook")], env=env, capture_output=True, text=True)
+    return r, (log.read_text().splitlines() if log.exists() else [])
+
+
+def test_apply_hook_resets_failed_directory_unit(tmp_path):
+    # rel1223: directory failed aus der Ersteinrichtung, Hook gleicht erfolgreich ab -> reset-failed
+    r, calls = _apply_hook(tmp_path, 0, failed=True)
+    assert r.returncode == 0, r.stderr
+    assert "reset-failed havora-identity-directory.service" in calls
+
+
+def test_apply_hook_keeps_state_without_failure_or_on_error(tmp_path):
+    r, calls = _apply_hook(tmp_path / "a", 0, failed=False)
+    assert r.returncode == 0 and not any(c.startswith("reset-failed") for c in calls)
+    r, calls = _apply_hook(tmp_path / "b", 1, failed=True)
+    assert r.returncode == 0 and "WARNUNG Verzeichnis" in r.stdout
+    assert not any(c.startswith("reset-failed") for c in calls)
