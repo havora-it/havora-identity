@@ -32,6 +32,7 @@ test -f /etc/default/havora-identity
 test -f /usr/share/havora/modules/identity/module.yaml
 test -f /usr/share/havora/modules/identity/quadlet/havora-identity-samba.container
 test -f /usr/share/havora/modules/identity/quadlet/havora-identity-authelia.container
+test -x /usr/share/havora/modules/identity/bin/busy-open-files
 test -x /usr/share/havora/modules/identity/scripts/accounts
 test -x /usr/share/havora/modules/identity/scripts/mfa-guard
 test -x /usr/share/havora/modules/identity/scripts/token-guard

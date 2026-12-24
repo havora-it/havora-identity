@@ -1,3 +1,14 @@
+havora-identity (0.64.0) unstable; urgency=medium
+
+  * Belegt-Prüfung open-files (ADR 0058 Schritt 2, freehold-core#223):
+    bin/busy-open-files zählt offene Dateien auf sysvol/netlogon
+    (smbstatus -L -j im Container); offene Verzeichnisse (Change Notify)
+    zählen nicht. Ergebnis ohne Namen.
+  * restart.units: havora-identity-samba (window) mit busy open-files;
+    ausgewertet ab havora-core 0.186.0.
+
+ -- Thorsten Spille <thorsten@spille-it.de>  Thu, 24 Dec 2026 12:30:00 +0100
+
 havora-identity (0.63.2) unstable; urgency=medium
 
   * apply-hook: Nach erfolgreichem Abgleich setzt der Hook einen alten
