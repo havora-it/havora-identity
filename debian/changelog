@@ -1,3 +1,13 @@
+havora-identity (0.63.2) unstable; urgency=medium
+
+  * apply-hook: Nach erfolgreichem Abgleich setzt der Hook einen alten
+    failed-Zustand von havora-identity-directory.service zurück. Der Hook
+    gleicht direkt ab, nicht über die Unit; ein Fehlschlag aus der
+    Ersteinrichtung (DC noch nicht bereit) blieb so nach dem Update bis zum
+    nächsten Lauf des Timers als failed stehen (Update-Pfad rel1223).
+
+ -- Thorsten Spille <thorsten@spille-it.de>  Thu, 24 Dec 2026 12:00:00 +0100
+
 havora-identity (0.63.1) unstable; urgency=medium
 
   * daemon-reload im postinst entfällt: Geänderte Units liest jetzt der
