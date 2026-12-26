@@ -185,6 +185,9 @@ restart:
   units:
     havora-identity-authelia: {class: session}
     havora-identity-samba: {class: window, busy: [open-files]}
+    # Pod (havora-identity.pod, havora-core >= 0.196.0): startet Samba,
+    # Authelia und die übrigen Container mit
+    havora-identity-pod: {class: window, busy: [open-files]}
 # Belegt-Prüfung (ADR 0058 Schritt 2, havora-core >= 0.186.0): offene
 # Dateien auf sysvol/netlogon (smbstatus -L -j); offene Verzeichnisse
 # zählen nicht, Begründung in bin/busy-open-files
