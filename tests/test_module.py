@@ -859,7 +859,8 @@ def test_users_file():
     assert META["user_passwords"] is True
     entry = next(e for e in META["files"] if e["template"] == "users.json.j2")
     assert entry["dest"] == "{{ home }}/users.json" and entry["owner"] == "hv-identity"
-    assert entry["reload"] == ["havora-identity-authelia.service"] and entry["restart"] is True
+    # identity#109: Abgleich über havora-identity-accounts (ExecReload), kein Neustart von Authelia
+    assert entry["reload"] == ["havora-identity-accounts.service"] and not entry.get("restart")
     config = dict(CONFIG, users=[
         # wirksame Konfiguration von havora-core 0.15.0: display_name und email gesetzt
         {"username": "anna.muster", "given_name": "Anna", "surname": "Müller-Lüdenscheidt",
@@ -1256,7 +1257,45 @@ def test_directory_module_contract():
     directory = render("havora-identity-directory.container", quadlet=True)
     assert "Exec=python3 /usr/local/sbin/havora-directory apply" in directory
     entry = next(f for f in META["files"] if f["template"] == "directory.json.j2")
-    assert entry["reload"] == ["havora-identity-authelia.service"] and entry["restart"] is True
+    assert entry["reload"] == ["havora-identity-accounts.service"] and not entry.get("restart")
+
+
+def test_accounts_reload_without_authelia_restart():
+    """identity#109: Nutzer anlegen bzw. offboarden (users.json, directory.json) startet Authelia nicht neu.
+
+    havora apply lädt havora-identity-accounts.service neu (try-reload-or-restart, die Unit hat
+    ExecReload); das startet den Lauf havora-identity-samba-accounts beim Dienstnutzer und wartet
+    auf sein Ende. Keine Datei, die nur die Nutzer betrifft, nennt Authelia.
+    """
+    import configparser
+    for template in ("users.json.j2", "directory.json.j2"):
+        entry = next(e for e in META["files"] if e["template"] == template)
+        assert "havora-identity-authelia.service" not in entry["reload"], template
+        assert entry["reload"] == ["havora-identity-accounts.service"] and not entry.get("restart"), template
+    assert "havora-identity-accounts.service" in META["enable"]
+    # Stufe instant: niemand wird getrennt, auch außerhalb des Fensters
+    assert META["restart"]["units"]["havora-identity-accounts"] == {"class": "instant"}
+    unit = configparser.ConfigParser(interpolation=None, strict=False)
+    unit.optionxform = str
+    unit.read_string((ROOT / "debian/havora-identity.havora-identity-accounts.service").read_text())
+    service = unit["Service"]
+    # Aktiv nach dem Start (sonst überspränge try-reload-or-restart das Neuladen), ExecStart tut nichts
+    assert service["Type"] == "oneshot" and service["RemainAfterExit"] == "yes"
+    assert service["ExecStart"] == "/bin/true"
+    assert service["ExecReload"] == ("/usr/bin/systemctl --user -M hv-identity@ start "
+                                     "havora-identity-samba-accounts.service")
+    # Länger als der Lauf selbst (TimeoutStartSec=120), gilt auch für ExecReload
+    accounts = render("havora-identity-samba-accounts.container", quadlet=True)
+    assert "TimeoutStartSec=120" in accounts and int(service["TimeoutStartSec"]) > 120
+    assert unit["Install"]["WantedBy"] == "multi-user.target"
+    # Weiterhin vor jedem Start von Authelia (Ersteinrichtung, Neustart, Boot)
+    authelia_unit = render("havora-identity-authelia.container", quadlet=True)
+    assert "Requires=havora-identity-samba-accounts.service" in authelia_unit
+    # Ohne RemainAfterExit: ein Lauf von accounts startet Authelia nicht neu (Requires= greift nur bei
+    # Stop/Neustart einer aktiven Unit)
+    assert not [line for line in accounts.splitlines() if line.startswith("RemainAfterExit")]
+    assert "--name=havora-identity-accounts --no-enable --no-start --no-stop-on-upgrade" in \
+        (ROOT / "debian/rules").read_text()
 
 
 def test_regulation_per_ip():

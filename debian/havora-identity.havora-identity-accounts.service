@@ -1,0 +1,24 @@
+[Unit]
+Description=Havora Workspace: Nutzer und Verzeichnis im AD abgleichen, ohne Authelia neu zu starten
+Documentation=man:havora-identity(8)
+# havora apply lädt diese Unit neu, wenn sich users.json bzw. directory.json
+# ändern (Nutzer angelegt bzw. Offboarding, identity#109). Der Neustart von
+# Authelia (bis 0.64) zog den Lauf havora-identity-samba-accounts nur über
+# Requires= nach; SSO fiel dabei kurz aus. Authelia liest die Nutzer per
+# LDAP aus dem AD, ein neues bzw. gesperrtes Konto gilt sofort.
+After=havora-unlock.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Nichts beim Start: Beim Booten läuft der Abgleich ohnehin vor Authelia
+# (Requires= in havora-identity-authelia.container)
+ExecStart=/bin/true
+# Den Lauf beim Dienstnutzer starten und auf sein Ende warten; scheitert
+# er, scheitert das Neuladen (havora apply meldet es)
+ExecReload=/usr/bin/systemctl --user -M hv-identity@ start havora-identity-samba-accounts.service
+# Gilt auch für ExecReload (havora-identity-samba-accounts: 120 s)
+TimeoutStartSec=300
+
+[Install]
+WantedBy=multi-user.target
