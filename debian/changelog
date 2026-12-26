@@ -1,3 +1,17 @@
+havora-identity (0.65.0) unstable; urgency=medium
+
+  * Nutzer anlegen und Offboarding ohne Neustart von Authelia (#109):
+    Ändern sich users.json bzw. directory.json, lädt havora apply die neue
+    System-Unit havora-identity-accounts.service neu (Stufe instant). Ihr
+    ExecReload startet havora-identity-samba-accounts beim Dienstnutzer und
+    wartet auf das Ende. Authelia liest die Konten per LDAP aus dem AD, ein
+    neues Konto gilt sofort, ein gesperrtes ebenso. Das file-Backend mit
+    watch (Authelia 4.39) betrifft Havora nicht: Authelia nutzt das AD.
+    Sitzungen liegen seit 0.45.0 in Valkey und überstanden auch den
+    bisherigen Neustart; SSO fiel dabei aber kurz aus.
+
+ -- Thorsten Spille <thorsten@spille-it.de>  Sat, 26 Dec 2026 21:00:00 +0100
+
 havora-identity (0.64.0) unstable; urgency=medium
 
   * Belegt-Prüfung open-files (ADR 0058 Schritt 2, freehold-core#223):

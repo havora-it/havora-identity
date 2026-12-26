@@ -184,6 +184,8 @@ restart:
   default: window
   units:
     havora-identity-authelia: {class: session}
+    # Nur der Abgleich im AD (ExecReload), niemand wird getrennt
+    havora-identity-accounts: {class: instant}
     havora-identity-samba: {class: window, busy: [open-files]}
 # Belegt-Prüfung (ADR 0058 Schritt 2, havora-core >= 0.186.0): offene
 # Dateien auf sysvol/netlogon (smbstatus -L -j); offene Verzeichnisse
@@ -285,19 +287,23 @@ files:
     restart: true
   # Verzeichnis (ADR 0052): Zielbaum, gerenderter Baum, AD-Gruppen der
   # Module (directory.groups) und Nutzer für die Startmitglieder; liest
-  # scripts/directory vor Authelia und im Container havora-identity-directory
+  # scripts/directory vor Authelia und im Container havora-identity-directory.
+  # directory.json und users.json ändern sich beim Anlegen und beim
+  # Offboarding von Nutzern (havora user add/offboard, havora-admin). Ab
+  # 0.65.0 (identity#109) startet das nicht mehr Authelia neu, sondern lädt
+  # havora-identity-accounts.service neu: Dessen ExecReload lässt den Lauf
+  # havora-identity-samba-accounts einmal laufen. Authelia liest die Nutzer
+  # per LDAP aus dem AD und braucht keinen Neustart.
   - template: directory.json.j2
     dest: "{{ home }}/directory.json"
     mode: "0644"
     owner: hv-identity
-    reload: [havora-identity-authelia.service]
-    restart: true
+    reload: [havora-identity-accounts.service]
   - template: users.json.j2
     dest: "{{ home }}/users.json"
     mode: "0600"
     owner: hv-identity
-    reload: [havora-identity-authelia.service]
-    restart: true
+    reload: [havora-identity-accounts.service]
   # Mail-Vorlagen von Authelia in der Sprache aus customer.locale (de,
   # sonst en), Fußzeile mit dem Kundennamen, Farben und Bildmarke von Havora
   # (templates/authelia/mail/macros.j2); Authelia liest sie beim Start
@@ -523,3 +529,7 @@ enable:
   # Tägliches Backup des DC (scripts/dc-backup run): nachts und 15 min nach
   # dem Start des Timers (erstes apply, Neustart)
   - havora-identity-dc-backup.timer
+  # Abgleich von Nutzern und Verzeichnis im AD ohne Neustart von Authelia
+  # (identity#109): ExecStart tut nichts (bleibt aktiv), ExecReload startet
+  # havora-identity-samba-accounts beim Dienstnutzer
+  - havora-identity-accounts.service
