@@ -1,3 +1,14 @@
+havora-identity (0.66.0) unstable; urgency=medium
+
+  * WireGuard je Rolle (ADR 0056, freehold-core#213): Das DNAT auf Samba
+    gilt auch über wg_ifaces (WireGuard steht ab havora-core 0.198.0 nicht
+    mehr in internal_ifaces); was ein Absender erreicht, entscheidet die
+    Firewall nach seiner Rolle. Mitarbeiter-Geräte (Rolle user) bekommen nur
+    DNS (user_tcp/udp 53), Gerätetunnel (Rolle device) das AD für den
+    Domain-Join (device_tcp/udp). Braucht havora-firewall >= 0.5.0.
+
+ -- Thorsten Spille <thorsten@spille-it.de>  Sat, 26 Dec 2026 21:05:00 +0100
+
 havora-identity (0.65.0) unstable; urgency=medium
 
   * Nutzer anlegen und Offboarding ohne Neustart von Authelia (#109):

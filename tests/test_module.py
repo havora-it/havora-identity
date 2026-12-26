@@ -754,11 +754,12 @@ def test_firewall_dnat_to_service_ip():
     """Samba über jede interne Schnittstelle: DNAT auf die Dienst-Adresse statt redirect."""
     nft = render("identity.nft.j2")
     rules = [line for line in nft.splitlines() if line.startswith("add rule inet host nat_prerouting")]
-    assert len(rules) == 6
+    assert len(rules) == 9
     for rule in rules:
         assert " meta nfproto ipv4 fib daddr type local " in rule
         assert "dnat ip to 10.91.0.210" in rule and "redirect" not in rule
-        assert rule.split(" nat_prerouting ")[1].startswith(("iifname @internal_ifaces ", "ip saddr @internal_v4 "))
+        assert rule.split(" nat_prerouting ")[1].startswith(("iifname @internal_ifaces ", "iifname @wg_ifaces ",
+                                                             "ip saddr @internal_v4 "))
     assert any(": tcp dport map { 53 : 10053," in r and "445 : 10445" in r for r in rules)
     assert any(": udp dport map { 53 : 10053, 88 : 10088" in r for r in rules)
     assert any("tcp dport 50000-50100 dnat ip to 10.91.0.210" in r for r in rules)
@@ -788,8 +789,9 @@ def test_firewall_only_internal_interfaces():
     config.setdefault("access", {})["internal_interfaces"] = ["eth1"]
     nft = render("identity.nft.j2", config)
     rules = [line for line in nft.splitlines() if line.startswith("add rule inet host nat_prerouting")]
-    assert len(rules) == 3
-    assert all(r.split(" nat_prerouting ")[1].startswith("iifname @internal_ifaces ") for r in rules)
+    assert len(rules) == 6
+    assert all(r.split(" nat_prerouting ")[1].startswith(("iifname @internal_ifaces ", "iifname @wg_ifaces "))
+               for r in rules)
     assert "internal_v4" not in nft
 
 
@@ -1349,3 +1351,14 @@ def test_apply_hook_keeps_state_without_failure_or_on_error(tmp_path):
     r, calls = _apply_hook(tmp_path / "b", 1, failed=True)
     assert r.returncode == 0 and "WARNUNG Verzeichnis" in r.stdout
     assert not any(c.startswith("reset-failed") for c in calls)
+
+
+def test_firewall_rollen_ueber_wireguard():
+    """ADR 0056: DNAT auch über wg_ifaces; Mitarbeiter-Geräte nur DNS, Gerätetunnel das ganze AD."""
+    lines = render("identity.nft.j2").splitlines()
+    assert "add element inet host user_tcp { 53 }" in lines and "add element inet host user_udp { 53 }" in lines
+    device_tcp = next(line for line in lines if line.startswith("add element inet host device_tcp"))
+    for port in ("88", "389", "445", "636", "3268", "50000-50100"):
+        assert port in device_tcp
+    user = [line for line in lines if line.startswith("add element inet host user_")]
+    assert all("389" not in line and "445" not in line and "88" not in line for line in user)
