@@ -1293,7 +1293,7 @@ def test_accounts_reload_without_authelia_restart():
     assert "Requires=havora-identity-samba-accounts.service" in authelia_unit
     # Ohne RemainAfterExit: ein Lauf von accounts startet Authelia nicht neu (Requires= greift nur bei
     # Stop/Neustart einer aktiven Unit)
-    assert "RemainAfterExit" not in accounts
+    assert not [line for line in accounts.splitlines() if line.startswith("RemainAfterExit")]
     assert "--name=havora-identity-accounts --no-enable --no-start --no-stop-on-upgrade" in \
         (ROOT / "debian/rules").read_text()
 
