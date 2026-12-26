@@ -1,3 +1,12 @@
+havora-identity (0.64.1) unstable; urgency=medium
+
+  * Modulvertrag: Pod havora-identity-pod unter restart.units (Stufe
+    window, Belegt-Prüfung open-files; freehold-core#228). Ein vorgemerkter
+    Neustart des Pods startet Samba mit und wartet jetzt ausdrücklich auf
+    offene Dateien.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Sat, 26 Dec 2026 19:56:42 +0100
+
 havora-identity (0.64.0) unstable; urgency=medium
 
   * Belegt-Prüfung open-files (ADR 0058 Schritt 2, freehold-core#223):
