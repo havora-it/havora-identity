@@ -1,4 +1,4 @@
-havora-identity (0.66.0) unstable; urgency=medium
+havora-identity (0.67.0) unstable; urgency=medium
 
   * Offboarding beendet bestehende Anmeldungen sofort (#113): Die Phase
     lock löscht nach dem Sperren die Sitzungen des Nutzers in Valkey
@@ -12,7 +12,18 @@ havora-identity (0.66.0) unstable; urgency=medium
     Nutzer mit dem neuen Passwort normal an.
   * Neue Abhängigkeiten python3-cryptography (AES-GCM) und python3-yaml.
 
- -- Thorsten Spille <thorsten@spille-it.de>  Sat, 26 Dec 2026 22:00:00 +0100
+ -- Thorsten Spille <thorsten@spille-it.de>  Sat, 26 Dec 2026 23:00:00 +0100
+
+havora-identity (0.66.0) unstable; urgency=medium
+
+  * WireGuard je Rolle (ADR 0056, freehold-core#213): Das DNAT auf Samba
+    gilt auch über wg_ifaces (WireGuard steht ab havora-core 0.198.0 nicht
+    mehr in internal_ifaces); was ein Absender erreicht, entscheidet die
+    Firewall nach seiner Rolle. Mitarbeiter-Geräte (Rolle user) bekommen nur
+    DNS (user_tcp/udp 53), Gerätetunnel (Rolle device) das AD für den
+    Domain-Join (device_tcp/udp). Braucht havora-firewall >= 0.5.0.
+
+ -- Thorsten Spille <thorsten@spille-it.de>  Sat, 26 Dec 2026 21:05:00 +0100
 
 havora-identity (0.65.0) unstable; urgency=medium
 
