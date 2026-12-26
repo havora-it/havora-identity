@@ -12,7 +12,7 @@
     >= 0.21.0) nur über diese Karten und WireGuard, nie über eine andere
     Karte, auch nicht mit privater Absenderadresse; sonst wie die Kette
     internal der Host-Firewall (Karten oder interne Netze). WireGuard steht ab
-    havora-core 0.195.0 nicht mehr in internal_ifaces, sondern in wg_ifaces
+    havora-core 0.198.0 nicht mehr in internal_ifaces, sondern in wg_ifaces
     (havora-firewall >= 0.5.0, ADR 0056). Das DNAT gilt für jeden Absender
     über wg0; was er erreicht, entscheidet die Firewall nach seiner Rolle -#}
 {% if config.get("access", {}).get("internal_interfaces") -%}
