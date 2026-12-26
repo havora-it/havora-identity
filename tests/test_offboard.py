@@ -80,6 +80,7 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(mod, "running", lambda: True)
     monkeypatch.setattr(mod, "authelia", lambda *a: authelia.append(a) or (0, ""))
     monkeypatch.setattr(mod, "revoke_tokens", lambda: authelia.append(("token-guard",)) or True)
+    monkeypatch.setattr(mod, "end_sessions", lambda name: authelia.append(("session-end", name)) or 2)
     monkeypatch.setattr(mod, "STATE", tmp_path / "offboard")
     return mod, ad, authelia, tmp_path
 
@@ -153,6 +154,10 @@ def test_lock_undo_delete(world):
     # Authelia: Tokens widerrufen, zweiter Faktor gelöscht
     assert ("token-guard",) in authelia
     assert ("storage", "user", "totp", "delete", "ben.beispiel") in authelia
+    # identity#113: Sitzungen sofort beenden, nach dem Sperren und den Tokens
+    assert authelia[-1] == ("session-end", "ben.beispiel")
+    assert {"step": "sitzungen", "result": "done", "detail": "Anmeldungen bei Authelia beendet",
+            "count": 2} in steps
     saved = json.loads((tmp / "offboard" / "ben.beispiel-20261101093000.json").read_text())
     assert saved["groups"] == ["Buchhaltung", "Domain Admins"]
     assert oct((tmp / "offboard" / "ben.beispiel-20261101093000.json").stat().st_mode & 0o777) == "0o600"
@@ -186,6 +191,31 @@ def test_dry_run_changes_nothing(world):
     mod, ad, authelia, _ = world
     rc, steps = run(mod, "lock", dry_run=True)
     assert rc == 0 and ad.calls == [] and authelia == [] and all(s["result"] == "planned" for s in steps)
+
+
+def test_lock_sessions_unreachable_does_not_block(world, monkeypatch):
+    """identity#113: Valkey weg: Sitzungen enden beim LDAP-Abgleich, der Fall läuft weiter."""
+    mod, ad, authelia, _ = world
+    monkeypatch.setattr(mod, "end_sessions", lambda name: None)
+    rc, steps = run(mod, "lock")
+    assert rc == 0 and ad.users["ben.beispiel"]["useraccountcontrol"] == ["514"]
+    assert {s["step"]: s["result"] for s in steps}["sitzungen"] == "skipped"
+
+
+def test_end_sessions_calls_script(world, monkeypatch, tmp_path):
+    """end_sessions ruft scripts/session-end mit dem Namen auf und liest die Anzahl."""
+    loader = importlib.machinery.SourceFileLoader("offboard_plain", str(ROOT / "module/bin/offboard"))
+    spec = importlib.util.spec_from_loader("offboard_plain", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    script = tmp_path / "session-end"
+    script.write_text('#!/bin/sh\necho "{\\"ended\\": {\\"$1\\": 3}, \\"sessions\\": 5}"\n')
+    script.chmod(0o755)
+    monkeypatch.setattr(mod, "SCRIPTS", tmp_path)
+    assert mod.end_sessions("ben.beispiel") == 3
+    script.write_text("#!/bin/sh\necho kaputt >&2\nexit 1\n")
+    assert mod.end_sessions("ben.beispiel") is None
+    assert (ROOT / "module/scripts/session-end").stat().st_mode & 0o111
 
 
 def test_dc_not_running(world, monkeypatch):
