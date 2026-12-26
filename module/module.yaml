@@ -220,7 +220,7 @@ hooks:
     when: "not exists(home ~ '/lib/havora-admx.json') or directory_layout != 'havora' or not exists('/var/lib/havora-identity/directory-refresh.json')"
 offboard:
   phases: [lock, delete, undo]
-  data: "AD-Konto, Gruppen, Authelia (Tokens, TOTP, WebAuthn)"
+  data: "AD-Konto, Gruppen, Authelia (Tokens, TOTP, WebAuthn, Sitzungen)"
 # Domain, Realm und NetBIOS-Name stehen mit der Provisionierung fest
 # (sam.ldb); eine Änderung in der Antwortdatei weisen validate und apply ab
 checks:

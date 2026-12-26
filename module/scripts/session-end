@@ -1,0 +1,200 @@
+#!/usr/bin/python3 -I
+"""Authelia-Sitzungen einzelner Nutzer sofort beenden (als root, Ticket identity#113).
+
+Authelia 4.39 hat dafür weder Befehl noch API: Ein im AD gesperrtes Konto
+verliert seine Sitzung erst beim nächsten LDAP-Abgleich (refresh_interval,
+5 min). Die Sitzungen liegen im gemeinsamen Valkey unter authelia-session:<id>
+(ab 0.45.0), verschlüsselt mit AES-256-GCM, Schlüssel SHA-256 des
+session.secret (Authelia internal/session/encrypting_serializer.go,
+internal/utils/aes.go: Nonce 12 Byte vorn). Darin steht die Sitzung als JSON
+mit dem Feld Username (internal/session/types.go, UserSession).
+
+Der Lauf liest session.secret und den Zugang zu Valkey (session.redis: Socket,
+ACL-Nutzer identity) aus der gerenderten Konfiguration von Authelia, geht alle
+Schlüssel authelia-session:* durch (SCAN), entschlüsselt sie und löscht die
+der genannten Nutzer (Groß-/Kleinschreibung egal). Eine Anfrage, die gerade
+läuft, kann ihre Sitzung danach noch einmal speichern; deshalb folgt nach
+PAUSE Sekunden ein zweiter Durchgang. Andere Sitzungen bleiben unberührt, die
+Nutzer können sich (mit freigegebenem Konto) sofort wieder anmelden.
+
+Aufruf: session-end [--dry-run] <nutzer> …
+Ausgabe: eine JSON-Zeile {"ended": {nutzer: anzahl}, "sessions": gesamt}; nie
+Inhalte der Sitzungen. Exit 1, wenn Konfiguration oder Valkey nicht erreichbar.
+Umgebung für Tests: HAVORA_AUTHELIA_CONFIG.
+"""
+import argparse
+import hashlib
+import json
+import os
+import socket
+import sys
+import time
+
+import yaml
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+CONFIG = os.environ.get("HAVORA_AUTHELIA_CONFIG", "/srv/hv/identity/authelia/configuration.yml")
+PREFIX = "authelia-session:"
+NONCE = 12
+PAUSE = 2
+MARK = b'{"CookieDomain":'
+
+
+class ValkeyError(RuntimeError):
+    pass
+
+
+class Valkey:
+    """Kleinster RESP2-Client über den Unix-Socket (nur Debian-Pakete, kein redis-py)."""
+
+    def __init__(self, path, user, password, timeout=10):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(timeout)
+        try:
+            self.sock.connect(path)
+        except OSError as e:
+            raise ValkeyError(f"Valkey {path}: {e.strerror or e}") from e
+        self.buf = b""
+        if password:
+            self.call("AUTH", *([user] if user else []), password)
+
+    def close(self):
+        self.sock.close()
+
+    def call(self, *args):
+        out = b"*%d\r\n" % len(args)
+        for a in args:
+            a = a if isinstance(a, bytes) else str(a).encode()
+            out += b"$%d\r\n%s\r\n" % (len(a), a)
+        self.sock.sendall(out)
+        return self._reply()
+
+    def _fill(self):
+        chunk = self.sock.recv(65536)
+        if not chunk:
+            raise ValkeyError("Valkey: Verbindung beendet")
+        self.buf += chunk
+
+    def _line(self):
+        while b"\r\n" not in self.buf:
+            self._fill()
+        line, self.buf = self.buf.split(b"\r\n", 1)
+        return line
+
+    def _exact(self, n):
+        while len(self.buf) < n + 2:
+            self._fill()
+        data, self.buf = self.buf[:n], self.buf[n + 2:]
+        return data
+
+    def _reply(self):
+        line = self._line()
+        kind, rest = line[:1], line[1:]
+        if kind == b"+":
+            return rest.decode()
+        if kind == b"-":
+            raise ValkeyError(f"Valkey: {rest.decode(errors='replace')[:200]}")
+        if kind == b":":
+            return int(rest)
+        if kind == b"$":
+            n = int(rest)
+            return None if n < 0 else self._exact(n)
+        if kind == b"*":
+            n = int(rest)
+            return None if n < 0 else [self._reply() for _ in range(n)]
+        raise ValkeyError(f"Valkey: unbekannte Antwort {kind!r}")
+
+
+def load_config(path=None):
+    path = path or CONFIG
+    with open(path) as f:
+        conf = yaml.safe_load(f) or {}
+    session = conf.get("session") or {}
+    redis = session.get("redis") or {}
+    if not session.get("secret") or not redis.get("host"):
+        raise ValkeyError(f"{path}: session.secret bzw. session.redis fehlt (Sitzungen nicht in Valkey)")
+    return {"secret": session["secret"], "socket": redis["host"], "user": redis.get("username") or "",
+            "password": redis.get("password") or ""}
+
+
+def connect(conf):
+    return Valkey(conf["socket"], conf["user"], conf["password"])
+
+
+def session_user(blob, key):
+    """Nutzername einer verschlüsselten Sitzung oder None (leer, fremd verschlüsselt, ohne Anmeldung)."""
+    if not blob or len(blob) <= NONCE:
+        return None
+    try:
+        plain = AESGCM(key).decrypt(blob[:NONCE], blob[NONCE:], None)
+    except Exception:  # InvalidTag: anderes secret, beschädigt
+        return None
+    # msgpack der fasthttp-Session; der Wert UserSession ist das JSON von
+    # Authelia (bin), es beginnt immer mit dem ersten Feld CookieDomain
+    start = plain.find(MARK)
+    if start < 0:
+        return None
+    try:
+        data, _ = json.JSONDecoder().raw_decode(plain[start:].decode("utf-8", errors="replace"))
+    except ValueError:
+        return None
+    return data.get("Username") or None
+
+
+def keys(conn):
+    cursor = "0"
+    while True:
+        cursor, batch = conn.call("SCAN", cursor, "MATCH", PREFIX + "*", "COUNT", "500")
+        cursor = cursor.decode() if isinstance(cursor, bytes) else str(cursor)
+        yield from batch
+        if cursor == "0":
+            break
+
+
+def sweep(conn, key, names, dry_run=False):
+    """Ein Durchgang: {nutzer: gelöschte Sitzungen}, Anzahl aller Sitzungen."""
+    wanted = {n.lower(): n for n in names}
+    ended, total = {}, 0
+    for k in list(keys(conn)):
+        total += 1
+        who = session_user(conn.call("GET", k), key)
+        if who and who.lower() in wanted:
+            name = wanted[who.lower()]
+            if not dry_run:
+                conn.call("DEL", k)
+            ended[name] = ended.get(name, 0) + 1
+    return ended, total
+
+
+def end_sessions(names, dry_run=False, conf=None, pause=time.sleep):
+    conf = conf or load_config()
+    key = hashlib.sha256(conf["secret"].encode()).digest()
+    conn = connect(conf)
+    try:
+        ended, total = sweep(conn, key, names, dry_run)
+        if not dry_run:
+            pause(PAUSE)
+            again, _ = sweep(conn, key, names)
+            for name, n in again.items():
+                ended[name] = ended.get(name, 0) + n
+    finally:
+        conn.close()
+    return {"ended": {n: ended.get(n, 0) for n in names}, "sessions": total}
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description="Authelia-Sitzungen von Nutzern beenden")
+    p.add_argument("--dry-run", action="store_true")
+    p.add_argument("users", nargs="+")
+    args = p.parse_args(argv)
+    try:
+        result = end_sessions(args.users, args.dry_run)
+    except (OSError, ValkeyError, yaml.YAMLError) as e:
+        print(f"session-end: {e}", file=sys.stderr)
+        return 1
+    print(json.dumps(result, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

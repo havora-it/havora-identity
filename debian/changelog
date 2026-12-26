@@ -1,3 +1,19 @@
+havora-identity (0.66.0) unstable; urgency=medium
+
+  * Offboarding beendet bestehende Anmeldungen sofort (#113): Die Phase
+    lock löscht nach dem Sperren die Sitzungen des Nutzers in Valkey
+    (scripts/session-end). Authelia 4.39 bietet dafür weder Befehl noch
+    API; das Skript entschlüsselt die Sitzungen wie Authelia (AES-256-GCM,
+    Schlüssel SHA-256 von session.secret) und löscht nur die des Nutzers,
+    mit zweitem Durchgang nach 2 s. Andere Nutzer bleiben angemeldet, kein
+    Dienst startet neu. Bisher galt die Sitzung bis zum LDAP-Abgleich
+    (refresh_interval 5 min) weiter; ist Valkey nicht erreichbar, bleibt
+    es dabei (Schritt sitzungen: skipped). Nach --undo meldet sich der
+    Nutzer mit dem neuen Passwort normal an.
+  * Neue Abhängigkeiten python3-cryptography (AES-GCM) und python3-yaml.
+
+ -- Thorsten Spille <thorsten@spille-it.de>  Sat, 26 Dec 2026 22:00:00 +0100
+
 havora-identity (0.65.0) unstable; urgency=medium
 
   * Nutzer anlegen und Offboarding ohne Neustart von Authelia (#109):

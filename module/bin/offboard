@@ -11,10 +11,12 @@ lock: AD-Konto sperren, Zufallspasswort (über stdin), alle Gruppen außer der
   primären (Domain Users) entziehen; die Gruppen sichert der Hook in
   /var/lib/havora-identity/offboard/<fall>.json (0600) für undo. Authelia:
   Refresh- und Access-Tokens widerrufen (scripts/token-guard), TOTP und
-  WebAuthn löschen. Sitzungen beendet Authelia selbst beim nächsten
-  LDAP-Abgleich (refresh_interval 5 min).
+  WebAuthn löschen, bestehende Sitzungen in Valkey sofort beenden
+  (scripts/session-end, identity#113). Ist Valkey nicht erreichbar, beendet
+  Authelia sie selbst beim nächsten LDAP-Abgleich (refresh_interval 5 min).
 undo: Konto freigeben, Gruppen zurück. Passwort, Tokens und zweiter Faktor
-  kommen nicht zurück (havora-identity user invite).
+  kommen nicht zurück (havora-identity user invite); beendete Sitzungen auch
+  nicht, die Anmeldung gelingt mit dem neuen Passwort sofort.
 delete: AD-Konto löschen (zuletzt, nach allen Modulen), Sicherung entfernen.
   Vorübergehende Fehler (DC beschäftigt oder neu gestartet, z. B. während
   havora apply in derselben Phase) wiederholt der Hook (ATTEMPTS, PAUSE);
@@ -99,6 +101,15 @@ def authelia(*args):
                           "podman", "exec", CONTAINER, "authelia", *args, "--config", "/config/configuration.yml"],
                          capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
     return out.returncode, (out.stdout + out.stderr).strip()
+
+
+def end_sessions(name):
+    """Sitzungen in Valkey beenden (scripts/session-end): Anzahl oder None bei Fehler."""
+    try:
+        out = subprocess.run([str(SCRIPTS / "session-end"), name], capture_output=True, text=True, timeout=120)
+        return json.loads(out.stdout)["ended"][name] if out.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError):
+        return None
 
 
 def revoke_tokens():
@@ -237,7 +248,8 @@ def plan(data, out):
         step(out, "konto", "failed", f"{name} ist der letzte aktive Admin (Domain Admins)")
     step(out, "konto-sperren", "planned", "AD-Konto sperren, Zufallspasswort")
     step(out, "gruppen", "planned", "alle außer Domain Users entziehen (Sicherung im Fall)", len(groups(entry)))
-    step(out, "authelia", "planned", "Tokens widerrufen, TOTP und WebAuthn löschen; Sitzungen enden binnen 5 min")
+    step(out, "authelia", "planned", "Tokens widerrufen, TOTP und WebAuthn löschen")
+    step(out, "sitzungen", "planned", "Anmeldungen bei Authelia sofort beenden")
     return 0
 
 
@@ -252,6 +264,7 @@ def lock(data, out, dry_run):
         step(out, "konto-sperren", "planned")
         step(out, "gruppen", "planned", count=len(current))
         step(out, "authelia", "planned")
+        step(out, "sitzungen", "planned")
         return 0
     path = state_file(case)
     saved = json.loads(path.read_text()) if path.exists() else None
@@ -275,6 +288,13 @@ def lock(data, out, dry_run):
         removed += rc == 0
     step(out, "authelia", "done" if ok else "failed",
          f"Tokens widerrufen, {removed} Faktor-Arten gelöscht" if ok else "token-guard gescheitert")
+    # Nach dem Sperren: eine neue Anmeldung ist schon unmöglich. Scheitert
+    # es, enden die Sitzungen beim LDAP-Abgleich; das hält den Fall nicht auf
+    ended = end_sessions(name)
+    if ended is None:
+        step(out, "sitzungen", "skipped", "Valkey nicht erreichbar: Sitzungen enden binnen 5 min")
+    else:
+        step(out, "sitzungen", "done", "Anmeldungen bei Authelia beendet", count=ended)
     return 0 if ok else 1
 
 
